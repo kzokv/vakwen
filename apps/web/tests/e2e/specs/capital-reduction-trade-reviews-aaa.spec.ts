@@ -35,7 +35,7 @@ test("ordinary reviewed buy: actual B receipt invalidates proof → rejected wri
   await review.actions.click("tx-submit-button");
   await review.assert.comparison("main", `${scene.ticker}-B`, "whole", 340, 397.14);
   await review.arrange.receiveTen(scene); await review.assert.checkpoint(scene);
-  await review.actions.click("tx-submit-button");
+  await review.actions.submitOrdinaryAndWait();
   await review.assert.rejectedTrade();
   await review.assert.tradeAttempts(1); await review.assert.unchangedFinancial(scene);
   await review.assert.financial(scene, { tradeCount: 1, bWhole: 340, bCash: 10, bReceivable: 20 });
