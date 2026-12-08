@@ -442,7 +442,7 @@ async function runPreflight(
       trade.unitPrice,
       trade.priceCurrency,
       trade.tradeDate,
-      trade.tradeTimestamp ?? "",
+      trade.tradeTimestamp ? normalizeExecutableAccountingTimestamp(trade.tradeTimestamp) : "",
       trade.bookingSequence ?? "",
     ].join("|"));
     existingSameDayKeys.add([
@@ -479,7 +479,7 @@ async function runPreflight(
       row.normalized.unitPrice ?? "",
       row.normalized.priceCurrency ?? "",
       row.normalized.tradeDate ?? "",
-      row.normalized.tradeTimestamp ?? "",
+      row.normalized.tradeTimestamp ? normalizeExecutableAccountingTimestamp(row.normalized.tradeTimestamp) : "",
       row.normalized.bookingSequence ?? "",
     ].join("|");
     if (exactDuplicateKeys.has(duplicateKey)) {

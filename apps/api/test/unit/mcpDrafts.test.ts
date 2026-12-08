@@ -195,6 +195,59 @@ describe("mcp draft services", () => {
     );
   });
 
+  it("posted trade precision: preflight the original timestamp again → block an exact duplicate", async () => {
+    const store = await app.persistence.loadStore("user-1");
+    store.accounting.facts.tradeEvents.push({
+      id: "posted-microsecond-trade",
+      userId: "user-1",
+      accountId: "acc-1",
+      ticker: "2330",
+      marketCode: "TW",
+      instrumentType: "STOCK",
+      type: "BUY",
+      quantity: 1,
+      unitPrice: 100,
+      priceCurrency: "TWD",
+      tradeDate: "2026-01-04",
+      tradeTimestamp: "2026-01-04T01:00:00.123457Z",
+      commissionAmount: 0,
+      taxAmount: 0,
+      isDayTrade: false,
+      feeSnapshot: store.feeProfiles[0]!,
+    });
+    await app.persistence.saveStore(store);
+    const tradeTimestamp = "2026-01-04T09:00:00.1234567+08:00";
+    const candidate = {
+      rowNumber: 1,
+      recordType: "trade",
+      accountId: "acc-1",
+      type: "BUY",
+      ticker: "2330",
+      quantity: 1,
+      unitPrice: 100,
+      tradeDate: "2026-01-04",
+      tradeTimestamp,
+    } as const;
+
+    const result = await preflightTransactionDraftCandidates(
+      { app, requestContext: createRequestContext() },
+      {
+        candidates: [
+          candidate,
+          { ...candidate, rowNumber: 2, tradeTimestamp: "2026-01-04T09:00:00.1234581+08:00" },
+        ],
+      },
+    );
+
+    expect(result.summary.blockingRowCount).toBe(1);
+    expect(result.rows[0]).toMatchObject({
+      state: "duplicate_blocked",
+      normalized: { tradeTimestamp },
+      issues: [expect.objectContaining({ code: "exact_duplicate" })],
+    });
+    expect(result.rows[1]?.state).toBe("ready");
+  });
+
   it("creates an MCP draft batch with persisted rows and unsupported items", async () => {
     const created = await createTransactionDraftBatch(
       { app, requestContext: createRequestContext() },
