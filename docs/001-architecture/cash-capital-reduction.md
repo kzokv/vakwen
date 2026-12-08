@@ -64,7 +64,18 @@ Confirmation contract: bind an expiring, single-use preview to the authenticated
 
 Persistence contract: commit source facts and affected accounting projections atomically in memory and Postgres implementations. Make the action recoverable through replay; never persist only an edited holding balance. Invalidate affected snapshots and caches without presenting stale results as current. Add durable reconciliation and amendment history, with current and superseded versions distinguishable.
 
-Web surface: holding-detail capital-reduction entry, sourced announcement fields, expected-versus-actual preview, confirmation, timeline entry, suspension/reference valuation labels, and a later settlement/reconciliation view. Mirror these capabilities in MCP; final operation names remain to be chosen.
+The holding detail page provides announcement entry, expected-versus-actual preview, confirmation, action history, suspension and reference valuation labels, and settlement reconciliation.
+
+## Application interfaces
+
+| Task | HTTP under `/portfolio/capital-reductions` | MCP |
+| --- | --- | --- |
+| Read account actions and published terms | `GET /portfolio/capital-reductions` | `get_capital_reductions` |
+| Register a published announcement | `POST /announcements/preview`, then `POST /announcements/confirm` | `preview_capital_reduction_announcement`, then `confirm_capital_reduction_announcement` |
+| Post, reconcile, amend, void, or restore an account action | `POST /preview`, then `POST /confirm` | `preview_capital_reduction`, then `confirm_capital_reduction` |
+| Retry valuation generation | `POST /announcements/retry-generation` or `POST /:actionId/retry-generation` | `retry_capital_reduction_announcement_generation` or `retry_capital_reduction_generation` |
+
+Use the exact issued confirmation fields after reviewing the preview. The account action workflow uses `POST`, `RECONCILE`, `AMEND`, `VOID`, and `RESTORE` as input operations. Announcement registration can happen during the published closure period. Account conversion becomes eligible at its conversion-effective instant. If related accounting changes invalidate an outstanding posting review, refresh the figures and confirm the new preview explicitly.
 
 ## Affected areas
 

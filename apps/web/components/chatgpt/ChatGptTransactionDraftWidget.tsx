@@ -382,6 +382,7 @@ export function ChatGptTransactionDraftWidget({
     setMessage("");
     try {
       const result = await bridge.callTool(toolName, args);
+      if (result.isError) throw new Error(copy.widgetActionFailed);
       const payload = extractToolPayload(result);
       let nextMessage = successMessage;
       if (payload.widget) {
@@ -453,6 +454,7 @@ export function ChatGptTransactionDraftWidget({
     setBusyAction(data.tools.previewPosting);
     try {
       const result = await bridge.callTool(data.tools.previewPosting, { batchId: data.batch.id, rowIds: readySelectedRows.map(row => row.id), expectedBatchVersion: data.batch.version });
+      if (result.isError) throw new Error(capitalCopy.dependentPreviewUnavailable);
       const preview = extractToolPayload(result).draftPostingPreview;
       if (draftSelectionKeyRef.current !== draftSelectionKey) return null;
       if (!preview || preview.batchId !== data.batch.id || preview.batchVersion !== data.batch.version || JSON.stringify([...preview.selectedRowIds].sort()) !== JSON.stringify(readySelectedRows.map(row => row.id).sort()) || (preview.dependentCapitalReductions?.length && !preview.capitalReductionDependencyDigest)) throw new Error(capitalCopy.dependentPreviewUnavailable);
@@ -487,7 +489,10 @@ export function ChatGptTransactionDraftWidget({
     );
     if (!accepted && reviewed.dependentCapitalReductions?.length) {
       const refreshed = await readDraftPreview();
-      if (refreshed) setMessage(capitalCopy.dependentPreviewReady);
+      if (refreshed) {
+        setError("");
+        setMessage(capitalCopy.postingPreviewRefreshed);
+      }
     }
   }
 

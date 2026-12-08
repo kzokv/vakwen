@@ -21,11 +21,11 @@ test("ordinary edit: inspect real mutation preview page → confirm price 110 wi
   await review.assert.comparison("edit-confirmation-dialog", `${scene.ticker}-A`, "whole", 540, 600);
   await review.assert.comparison("edit-confirmation-dialog", `${scene.ticker}-B`, "whole", 340, 380);
   await review.assert.comparison("edit-confirmation-dialog", `${scene.ticker}-B`, "fraction", 170, 190);
-  await review.actions.openInspection();
+  const previewId = await review.actions.openInspection();
   await review.assert.comparison("main", `${scene.ticker}-B`, "whole", 340, 380, "en", true);
   await review.assert.comparison("main", `${scene.ticker}-B`, "fraction", 170, 190, "en", true);
   await review.assert.financial(scene, { bWhole: 340, tradeCount: 1 });
-  await review.actions.click("edit-confirm-button");
+  await review.actions.confirmEditAfterInspection(previewId);
   await review.assert.financial(scene, { aWhole: 600, bWhole: 380, bFraction: 190, stockCost: 380, acquisitionCost: 660, tradeCount: 1 });
   await review.assert.unchangedSources(scene, true); await review.assert.stableCash(scene);
 });

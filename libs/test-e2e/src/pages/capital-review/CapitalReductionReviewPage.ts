@@ -11,7 +11,6 @@ interface Elements extends TElementLocatorHelpers {
   postDraft: Locator;
   widgetPost: Locator;
   alert: Locator;
-  priceLookupSettled: Locator;
   deductionRemoveButtons: Locator;
 }
 export class CapitalReductionReviewPage extends BasePage<Elements> {
@@ -31,7 +30,6 @@ export class CapitalReductionReviewPage extends BasePage<Elements> {
       postDraft: this.locate("ai-inbox-panel").getByRole("button", { name: /Post selected|Confirm posting with reviewed changes|確認入帳|入帳選取/i }),
       widgetPost: this.locate("chatgpt-widget-post-button"),
       alert: this.page.getByRole("alert"),
-      priceLookupSettled: this.locate("price-source-hint").or(this.locate("price-unavailable-hint")),
       deductionRemoveButtons: this.locate("dividend-posting-form").getByTestId(/^dividend-remove-deduction-/),
     };
   }
@@ -80,4 +78,10 @@ export class CapitalReductionReviewPage extends BasePage<Elements> {
   }
   async pageText(): Promise<string> { return this.page.getByRole("main").first().innerText(); }
   async openInspection(url: string): Promise<void> { const page = await this.page.context().newPage(); await page.goto(url); this.inspection = new CapitalReductionReviewPage(page); }
+  async closeInspection(): Promise<void> {
+    if (!this.inspection) throw new Error("Mutation preview inspection is not open");
+    await this.inspection.page.close();
+    delete this.inspection;
+    await this.page.bringToFront();
+  }
 }

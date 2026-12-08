@@ -109,10 +109,11 @@ export class TransactionsActions extends AppBaseActions {
   }
 
   @Step()
-  async submitTransactionAndWaitForResponse(): Promise<Response> {
+  async submitTransactionAndWaitForResponse(phase: "post" | "preview" = "post"): Promise<Response> {
+    const path = phase === "preview" ? "/portfolio/transactions/preview" : "/portfolio/transactions";
     const responsePromise = this.mxWaitForResponse((response) => {
       const url = new URL(response.url());
-      return response.request().method() === "POST" && url.pathname.endsWith("/portfolio/transactions");
+      return response.request().method() === "POST" && url.pathname.endsWith(path);
     });
     await this.uiActions.click.perform(this.el.transactionForm.submitButton);
     const response = await responsePromise;

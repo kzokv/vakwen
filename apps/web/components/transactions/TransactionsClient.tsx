@@ -323,7 +323,7 @@ export function TransactionsClient({
         </Button>
       </div>
 
-      <TabsRoot value={activeTab} onValueChange={handleTabChange}>
+      <TabsRoot className="min-w-0" value={activeTab} onValueChange={handleTabChange}>
         <TabsList data-testid="transactions-tabs">
           <TabsTrigger value="posted" data-testid="transactions-tab-posted">Posted</TabsTrigger>
           {canReadAiDrafts ? (

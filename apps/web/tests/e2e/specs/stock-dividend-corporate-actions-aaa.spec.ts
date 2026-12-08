@@ -1,4 +1,5 @@
 import { test } from "@vakwen/test-e2e/fixtures/appPages";
+import type { CapitalReductionSourceMutationPreviewDto } from "@vakwen/shared-types";
 
 test("[stock-dividend]: post-sell correction → adjusted review row renders on desktop and mobile", async ({
   dashboard,
@@ -196,17 +197,30 @@ test("[holding-actions]: reverse split preview blocks fractions until cash-in-li
   await page.getByTestId("holding-split-old-shares").fill("2");
   await page.getByTestId("holding-split-new-shares").fill("1");
 
-  await page.getByTestId("holding-split-blocked-preview").waitFor({ state: "visible" });
-  await portfolio.assert.mxAssertEqual(await page.getByTestId("holding-split-submit").isDisabled(), true, "split submit disabled before cash-in-lieu");
+  const blockedResponse = page.waitForResponse((response) =>
+    response.request().method() === "POST"
+    && new URL(response.url()).pathname === "/corporate-actions/preview");
+  await page.getByTestId("holding-split-submit").click();
+  const blockedPreview = await blockedResponse;
+  await portfolio.assert.mxAssertEqual(blockedPreview.status(), 422, "dated fractional share blocks confirmation");
+  await portfolio.assert.mxAssertEqual((await blockedPreview.json()).error, "position_action_fractional_cash_in_lieu_required", "cash-in-lieu requirement");
+  await page.getByTestId("holding-split-submit-error").waitFor({ state: "visible" });
 
   await page.getByTestId("holding-split-cash-in-lieu").fill("25");
-  await page.getByTestId("holding-split-impact-preview").waitFor({ state: "visible" });
   await portfolio.assert.mxAssertEqual(await page.getByTestId("holding-split-submit").isEnabled(), true, "split submit enabled after cash-in-lieu");
 
+  const resolvedResponse = page.waitForResponse((response) =>
+    response.request().method() === "POST"
+    && new URL(response.url()).pathname === "/corporate-actions/preview");
   const corporateActionResponse = page.waitForResponse((response) =>
     response.request().method() === "POST"
-    && response.url().includes("/corporate-actions"));
+    && new URL(response.url()).pathname === "/corporate-actions");
   await page.getByTestId("holding-split-submit").click();
+  const resolvedPreview = await resolvedResponse;
+  await portfolio.assert.mxAssertTruthy(resolvedPreview.ok(), "reverse split proof response ok");
+  const resolved = await resolvedPreview.json() as CapitalReductionSourceMutationPreviewDto;
+  await portfolio.assert.mxAssertEqual(resolved.positionActionPreview?.fractionalQuantity, 0.5, "dated fractional share");
+  await portfolio.assert.mxAssertEqual(resolved.positionActionPreview?.blocked, false, "cash-in-lieu resolves the fractional share");
   await portfolio.assert.mxAssertTruthy((await corporateActionResponse).ok(), "corporate action response ok");
   await page.getByTestId("holding-split-submit-success").waitFor({ state: "visible" });
 

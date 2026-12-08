@@ -402,6 +402,56 @@ describe("ChatGptTransactionDraftWidget", () => {
     await act(async () => { postButton!.click(); await Promise.resolve(); }); await flushEffects();
     expect(callTool).toHaveBeenCalledWith(initial.tools.postRows, expect.objectContaining({ rowIds: ["row-1"], expectedRowVersions: [{ rowId: "row-1", expectedVersion: initial.rows[0]!.version }], capitalReductionDependencyDigest: canonical.capitalReductionDependencyDigest }));
   });
+  it("dependent draft posting: MCP rejects a stale proof → refresh and require another explicit confirmation", async () => {
+    const initial = buildMockTransactionDraftWidgetData();
+    initial.selectedRowIds = ["row-1"];
+    const reviewed = {
+      ...selectedPreview(initial),
+      dependentCapitalReductions: [dependentChange()],
+      capitalReductionDependencyDigest: "d".repeat(64),
+    };
+    const refreshed = { ...reviewed, capitalReductionDependencyDigest: "e".repeat(64) };
+    const rejected = {
+      isError: true,
+      structuredContent: {
+        code: "capital_reduction_confirmation_mismatch",
+        statusCode: 409,
+        message: "Review the exact dependent capital reduction effects before posting draft rows",
+      },
+    };
+    const callTool = vi.fn()
+      .mockResolvedValueOnce({ structuredContent: reviewed })
+      .mockResolvedValueOnce(rejected)
+      .mockResolvedValueOnce({ structuredContent: refreshed })
+      .mockResolvedValue({ structuredContent: initial, _meta: { widget: initial } });
+    window.openai = {
+      toolOutput: initial,
+      toolResponseMetadata: { widget: initial },
+      widgetState: { mode: "post", selectedRowIds: ["row-1"], editRowId: null, confirmText: "POST 1 TRADES" },
+      callTool,
+      setWidgetState: vi.fn(),
+      notifyIntrinsicHeight: vi.fn(),
+    };
+    await act(async () => root.render(<ChatGptTransactionDraftWidget />));
+    await flushEffects();
+    await act(async () => buttonByText("Post selected").click());
+    await flushEffects();
+    await act(async () => buttonByText("Confirm posting with reviewed changes").click());
+    await flushEffects();
+
+    expect(callTool.mock.calls.map(([name]) => name)).toEqual([
+      initial.tools.previewPosting, initial.tools.postRows, initial.tools.previewPosting,
+    ]);
+    expect(document.body.textContent).toContain("The posting preview was refreshed. Review it and confirm again.");
+    expect(document.body.textContent).not.toContain("Selected rows posted.");
+    await act(async () => buttonByText("Confirm posting with reviewed changes").click());
+    await flushEffects();
+    expect(callTool).toHaveBeenNthCalledWith(4, initial.tools.postRows, expect.objectContaining({
+      rowIds: ["row-1"],
+      capitalReductionDependencyDigest: refreshed.capitalReductionDependencyDigest,
+    }));
+  });
+
   it("[dependent draft selection]: canonical response for another selected row → rejects without posting", async () => {
     const initial = buildMockTransactionDraftWidgetData(); initial.selectedRowIds = ["row-2"];
     const canonical = selectedPreview(initial); canonical.selectedRowIds = ["row-1"];

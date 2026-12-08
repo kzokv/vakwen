@@ -9,6 +9,7 @@ import type { ChatGptAccountManagerWidgetPayload } from "./chatGptWidgetTypes";
 import { readAccountManagerPayload } from "./chatGptWidgetTypes";
 
 export interface OpenAiToolCallResult {
+  isError?: boolean;
   structuredContent?: unknown;
   content?: unknown;
   _meta?: Record<string, unknown>;

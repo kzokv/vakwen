@@ -19,11 +19,10 @@ export class CapitalReductionReviewActions extends AppBaseActions {
     await this.mxFill(this.el.testId("tx-trade-date-input"), date);
     await this.mxFill(this.el.testId("tx-ticker-combobox"), ticker);
     await this.mxClick(this.el.testId(`tx-ticker-option-${ticker}-TW`));
-    await this.mxFill(this.el.testId("tx-quantity-input"), String(quantity));
-    await expect(this.el.priceLookupSettled).toBeVisible();
     await this.mxFill(this.el.testId("unit-price-input"), String(price));
-    await expect(this.el.testId("unit-price-input")).toHaveValue(String(price));
+    await this.mxFill(this.el.testId("tx-quantity-input"), String(quantity));
     await this.mxFill(this.el.testId("commission-override-input"), "0");
+    await expect(this.el.testId("unit-price-input")).toHaveValue(String(price));
     // BUY tax is automatically zero; its override is a SELL-only control.
   }
   @Step()
@@ -52,6 +51,15 @@ export class CapitalReductionReviewActions extends AppBaseActions {
   async preserveRecordedEditFees(): Promise<void> {
     await this.mxClick(this.el.testId("fee-keep-manual-button"));
     await expect(this.el.testId("fee-recalc-dialog")).toBeHidden();
+  }
+  @Step()
+  async confirmEditAfterInspection(previewId: string): Promise<void> {
+    await this._instance.closeInspection();
+    const path = `/portfolio/transactions/mutations/previews/${encodeURIComponent(previewId)}/confirm`;
+    const response = this.mxWaitForResponse(row => row.request().method() === "POST" && new URL(row.url()).pathname === path);
+    await this.mxClick(this.el.testId("edit-confirm-button"));
+    const result = await response;
+    expect(result.ok(), await result.text()).toBe(true);
   }
   @Step()
   async prepareHistoricalSplit(ticker: string): Promise<void> {

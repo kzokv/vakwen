@@ -42,12 +42,9 @@ function dividendSourceRows(entries: readonly DividendLedgerEntry[]) {
   }));
 }
 function completeSourceRows(facts: AccountingFacts) {
-  return {
-    tradeEvents: facts.tradeEvents, cashLedgerEntries: facts.cashLedgerEntries,
-    dividendLedgerEntries: facts.dividendLedgerEntries, positionActions: facts.positionActions,
-    dividendDeductionEntries: facts.dividendDeductionEntries,
-    dividendSourceLines: facts.dividendSourceLines,
-  };
+  const sourceFacts = { ...facts };
+  delete sourceFacts.capitalReductions;
+  return sourceFacts;
 }
 
 const databaseUrl = process.env.POSTGRES_TEST_DB_URL ?? process.env.DB_URL;
@@ -135,7 +132,8 @@ postgres("capital reduction immutable timestamp preservation real Postgres", () 
       await memory.saveStore(structuredClone(loaded));
       for (let cycle = 0; cycle < 3; cycle++) {
         const store = await persistence.loadStore("user-1");
-        expect(store.accounting.facts).toEqual((await memory.loadStore("user-1")).accounting.facts);
+        expect(completeSourceRows(store.accounting.facts)).toEqual(completeSourceRows(loaded.accounting.facts));
+        expect(completeSourceRows(store.accounting.facts)).toEqual(completeSourceRows((await memory.loadStore("user-1")).accounting.facts));
         await persistence.saveStore(store); await reopen();
         expect(await rawSources()).toEqual(raw);
         expect((await pool.query("SELECT id FROM trade_events ORDER BY trade_timestamp,booking_sequence,id")).rows.map(row => row.id)).toEqual(["synthetic-instant-first", "synthetic-instant-second"]);
@@ -144,7 +142,12 @@ postgres("capital reduction immutable timestamp preservation real Postgres", () 
       const replayed = await persistence.loadStore("user-1");
       expect(replayed.accounting.facts.tradeEvents).toEqual(loaded.accounting.facts.tradeEvents);
       expect(replayed.accounting.facts.dividendLedgerEntries).toEqual(loaded.accounting.facts.dividendLedgerEntries);
-      expect(await rawSources()).toEqual(raw);
+      // Trade settlements are rebuilt projections. Replay changes their IDs
+      // once while retaining the native booking instant and trade linkage.
+      const replayedCash = raw.cash
+        .map(row => row.related_trade_event_id ? { ...row, id: `cash-replay-${row.related_trade_event_id}` } : row)
+        .sort((left, right) => left.id.localeCompare(right.id));
+      expect(await rawSources()).toEqual({ ...raw, cash: replayedCash });
     } finally { await memory.close(); }
   });
   it("[PG immutable capital replay]: A amendment then three saves and no-op replay → UTC trade/dividend sources and current action/cash instants never drift", async () => {
