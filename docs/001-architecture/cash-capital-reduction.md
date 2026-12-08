@@ -1,6 +1,6 @@
 # Cash capital reduction — implementation proposal
 
-Status: Accepted 2026-11-16. Shared understanding confirmed; design interview complete. Accepted decisions and source provenance are recorded in [ADR-0002](../003-adr/0002-capital-reduction-posting-before-reconciliation.md). The engineering contracts below are accepted as the implementation design. Implementation is requested under KZO-270; production posting is not authorized.
+The design was accepted on 2026-11-16 under KZO-270. [ADR-0002](../003-adr/0002-capital-reduction-posting-before-reconciliation.md) records the decision to allow posting before reconciliation. Each announcement version stores its public source reference.
 
 ## Problem and scope
 
@@ -15,7 +15,7 @@ Accepted market boundary: Taiwan-listed stocks on TWSE and TPEx, with TWD-denomi
 - Reuse security announcement terms while posting each brokerage account separately.
 - Permit only one active account action per announced event. Link all receipts, fractional settlement, amendments, and void history to that record. New announcement versions do not silently change posted account actions.
 - Preserve reduction, suspension, exchange-record, conversion-effective, scheduled-payment, and actual-receipt dates independently.
-- During suspension before conversion, carry forward the last position value with suspension status and its original valuation date.
+- During suspension before conversion, carry forward the last position value with suspension status and its original valuation date. For successive events, the carried quote must match the share basis that entered the current suspension.
 - Calculate entitlement over the entire eligible account holding before allocating to original lots. Preserve purchase identities and aggregate quantities and cost.
 - Retain existing weighted-average cost accounting for adjusted holdings and subsequent sales. Original purchase identities and conversion lineage remain auditable; do not introduce independent lot-cost or FIFO costing.
 - Allocate whole shares by largest fractional remainder after assigning each lot its whole theoretical portion. Break ties by opening date, opening sequence, then lot ID. Lot quantities sum to the account's expected whole-share total; track the remaining account fraction separately.
@@ -124,7 +124,7 @@ Preview amendments and voids against the complete linked conversion and settleme
 
 ### Confirmation, persistence, and reporting
 
-Every mutation is previewed and explicitly confirmed through the shared service. Bind preview to actor, effective portfolio access, account/security/event, input and evidence digest, linked event revisions, and relevant accounting revisions. Expiry or relevant changes require another preview. Validate under a write lock, commit source facts and immediate accounting effects atomically, and record a single-use preview/result mapping for safe retry. Different requests for the same event cannot create two conversions. Later announcement publication does not invalidate an action pinned to an earlier version unless adopting the new version is requested.
+Announcement and account action changes require a preview and explicit confirmation through the shared service. Generation retries regenerate valuations from committed source facts. Bind the preview to the actor, effective portfolio access, account, security, event, input and evidence digest, linked event revisions, and relevant accounting revisions. Expiry or relevant changes require another preview. Validate under a write lock, commit source facts and immediate accounting effects atomically, and record a single-use preview/result mapping for safe retry. Different requests for the same event cannot create two conversions. Later announcement publication does not invalidate an action pinned to an earlier version unless adopting the new version is requested.
 
 Extend the existing ledger/replay stream with the new action and settlement types rather than passing them through a generic split fallback. Audit all action consumers, including PostgreSQL replay/eligibility SQL, snapshots, holdings, lot allocation, cash, fee, receivable, and performance calculations. Replaying must rebuild the same source-linked effects without duplication. Retain existing event behavior and backfill/default new collections for historical stores.
 

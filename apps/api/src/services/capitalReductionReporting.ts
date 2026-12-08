@@ -1,12 +1,11 @@
 import { roundToDecimal, type QuoteSnapshot } from "@vakwen/domain";
 import type { AccountCapitalReductionDto, CapitalReductionAnnouncementDto, CapitalReductionGenerationDto, CapitalReductionPortfolioSummaryDto, CapitalReductionValuationDto } from "@vakwen/shared-types";
 import type { Store } from "../types/store.js";
-import { buildCapitalReductionValuation, capitalReductionAccountApplicability, capitalReductionComponentsAtDate, capitalReductionInput, capitalReductionIsEffective, capitalReductionAsOfDate, capitalReductionLotsAtDate, capitalReductionPreConversionEvidence, registeredCapitalReductionValuation, registeredCapitalReductionValuationKey } from "./capitalReductionValuation.js";
+import { buildCapitalReductionValuation, capitalReductionAccountApplicability, capitalReductionComponentsAtDate, capitalReductionInput, capitalReductionIsEffective, capitalReductionAsOfDate, capitalReductionLotsAtDate, capitalReductionPreConversionEvidence, registeredCapitalReductionValuation, registeredCapitalReductionValuationKey, selectCapitalReductionValuationAction } from "./capitalReductionValuation.js";
 
 export function selectCapitalReductionAction(store: Store, accountId: string, ticker: string, date: string): AccountCapitalReductionDto | undefined {
-  const actions = (store.accounting?.facts?.capitalReductions?.actions ?? []).filter((row) => row.status === "POSTED" && row.accountId === accountId && row.ticker === ticker);
-  const converted = actions.filter((row) => capitalReductionIsEffective(row, date)).sort((a, b) => capitalReductionInput(b).announcement.conversionDate.localeCompare(capitalReductionInput(a).announcement.conversionDate));
-  return converted[0] ?? actions.filter((row) => capitalReductionInput(row).announcement.suspensionStartDate <= capitalReductionAsOfDate(date)).sort((a, b) => capitalReductionInput(a).announcement.conversionDate.localeCompare(capitalReductionInput(b).announcement.conversionDate))[0];
+  const actions = (store.accounting?.facts?.capitalReductions?.actions ?? []).filter((row) => row.accountId === accountId && row.ticker === ticker);
+  return selectCapitalReductionValuationAction(actions, date);
 }
 
 export function selectRegisteredCapitalReductionAnnouncement(store: Store, accountId: string, ticker: string, date: string): CapitalReductionAnnouncementDto | undefined {

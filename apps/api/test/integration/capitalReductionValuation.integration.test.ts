@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { MemoryPersistence } from "../../src/persistence/memory.js";
 import { retryCapitalReductionGeneration, previewCapitalReductionAnnouncement, confirmCapitalReductionAnnouncement, retryCapitalReductionAnnouncementGeneration } from "../../src/services/capitalReduction.js";
+import { selectCapitalReductionAction } from "../../src/services/capitalReductionReporting.js";
 import { capitalReductionInput, confirmation, ownerContext, postCapitalReduction, seedCapitalReductionHolding, syntheticFraction, syntheticFeePayment } from "../helpers/capitalReductionFixtures.js";
 
 describe("capital reduction dated valuation and reporting", () => {
@@ -32,6 +33,46 @@ describe("capital reduction dated valuation and reporting", () => {
     bars([["2026-02-09", 60.25]]); current = (await listed()).actions[0];
     expect(current.valuation).toMatchObject({ status: "MARKET", sharePrice: 60.25, deliveredShareValue: 32655.5 });
     expect(current.revisions[0].input.announcement.officialReferencePrice).toBe(action.revisions[0]!.input.announcement.officialReferencePrice);
+  });
+  it.each([
+    { caseName: "a matching quote → carry its value and date", priorClose: 60.25, value: 32655.5, valuationDate: "2026-02-27" },
+    { caseName: "only an older share basis → report incomplete valuation", priorClose: null, value: null, valuationDate: "unknown" },
+  ])("sequential reductions: second suspension with $caseName", async ({ priorClose, value, valuationDate }) => {
+    const prices: Array<[string, number]> = [["2026-01-30", 31], ["2026-03-09", 121]];
+    if (priorClose !== null) prices.push(["2026-02-27", priorClose]);
+    bars(prices);
+    const first = await postCapitalReduction(app.persistence, capitalReductionInput());
+    const secondInput = capitalReductionInput("acc-1", { confirmedWholeQuantity: 271, evidenceReference: "synthetic-second-delivery" });
+    secondInput.announcement = {
+      ...secondInput.announcement,
+      eventId: "synthetic-second-conversion",
+      officialReference: "synthetic-second-conversion-notice",
+      reductionDate: "2026-03-01",
+      suspensionStartDate: "2026-03-02",
+      suspensionEndDate: "2026-03-05",
+      exchangeRecordDate: "2026-03-04",
+      conversionDate: "2026-03-06",
+      scheduledPaymentDate: "2026-03-10",
+      ratioNumerator: "1",
+      ratioDenominator: "2",
+      repaymentPerOldShare: "2",
+    };
+    const second = await postCapitalReduction(app.persistence, secondInput);
+    const store = await app.persistence.loadStore("user-1");
+    expect(selectCapitalReductionAction(store, "acc-1", "SYNTH", "2026-02-27")?.id).toBe(first.id);
+    expect(selectCapitalReductionAction(store, "acc-1", "SYNTH", "2026-03-04")?.id).toBe(second.id);
+    expect(selectCapitalReductionAction(store, "acc-1", "SYNTH", "2026-03-09")?.id).toBe(second.id);
+
+    await retryCapitalReductionGeneration(app.persistence, ownerContext(), second.id);
+    const snapshots = await app.persistence.listHoldingSnapshots("user-1", { accountIds: ["acc-1"], startDate: "2026-03-04", endDate: "2026-03-09", includeProvisional: true, limit: 100, offset: 0 });
+    expect(snapshots.rows.find(row => row.snapshotDate === "2026-03-04")).toMatchObject({
+      quantity: 542,
+      closePrice: priorClose,
+      valueNative: value,
+      providerSource: `capital_reduction:suspended:${valuationDate}`,
+    });
+    expect(snapshots.rows.find(row => row.snapshotDate === "2026-03-09")).toMatchObject({ quantity: 271, closePrice: 121 });
+    expect(await summaryAt("2026-03-04")).toMatchObject({ deliveredStockValueAmount: value, valuationComplete: value !== null });
   });
   it("[R21 R22]: missing new basis and fraction formula → incomplete NAV and affected returns", async () => {
     bars([["2026-01-30", 31]]); const input = capitalReductionInput(); delete input.announcement.officialReferencePrice; delete input.announcement.fractionReferencePrice;

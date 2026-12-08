@@ -22,6 +22,28 @@ export function capitalReductionIsEffective(action: AccountCapitalReductionDto, 
   const terms = capitalReductionInput(action).announcement;
   return action.status === "POSTED" && capitalReductionConversionIsEffective(terms, asOf);
 }
+
+export function selectCapitalReductionValuationAction(actions: readonly AccountCapitalReductionDto[], asOf: string): AccountCapitalReductionDto | undefined {
+  const date = capitalReductionAsOfDate(asOf);
+  const suspended = actions.filter(action => action.status === "POSTED"
+    && capitalReductionInput(action).announcement.suspensionStartDate <= date
+    && !capitalReductionIsEffective(action, asOf));
+  suspended.sort((a, b) => {
+    const left = capitalReductionInput(a).announcement;
+    const right = capitalReductionInput(b).announcement;
+    return right.suspensionStartDate.localeCompare(left.suspensionStartDate) || left.conversionDate.localeCompare(right.conversionDate);
+  });
+  return suspended[0] ?? actions.filter(action => capitalReductionIsEffective(action, asOf))
+    .sort((a, b) => capitalReductionInput(b).announcement.conversionDate.localeCompare(capitalReductionInput(a).announcement.conversionDate))[0];
+}
+
+/** A carried quote must use the share basis that entered this suspension. */
+export function capitalReductionSuspensionEvidenceMatches(actions: readonly AccountCapitalReductionDto[], terms: CapitalReductionAnnouncementDto, date: string): boolean {
+  return capitalReductionAsOfDate(date) < terms.suspensionStartDate && actions.every(action =>
+    action.eventId === terms.eventId
+    || !capitalReductionIsEffective(action, terms.suspensionStartDate)
+    || capitalReductionIsEffective(action, date));
+}
 export function capitalReductionComponentsAtDate(action: AccountCapitalReductionDto, asOf: string) {
   const input = capitalReductionInput(action), calculation = action.calculation;
   const zero = { repayment: 0, receivable: 0, pendingCost: 0, pendingValue: 0 as number | null, settledCost: 0, fractionalResult: 0, fees: 0, unpaidFees: 0, unpaidProceeds: 0, cash: 0, unresolvedFees: false };
@@ -107,7 +129,8 @@ export function capitalReductionPreConversionEvidence(
 ): CapitalReductionValuationContext["preConversion"] {
   if (valuation?.status !== "SUSPENDED" || !valuation.valuationDate || valuation.sharePrice === null || !Number.isFinite(valuation.sharePrice) || valuation.sharePrice < 0) return undefined;
   const date = capitalReductionAsOfDate(valuation.valuationDate);
-  if (date >= announcement.suspensionStartDate || date >= announcement.conversionDate || date > capitalReductionAsOfDate(asOf)
+  const actions = (store.accounting.facts.capitalReductions?.actions ?? []).filter(action => action.accountId === accountId && action.ticker === announcement.ticker);
+  if (!capitalReductionSuspensionEvidenceMatches(actions, announcement, valuation.valuationDate) || date > capitalReductionAsOfDate(asOf)
     || (asOf.length > 10 && valuation.valuationDate.length > 10 && compareAccountingTimestamps(valuation.valuationDate, asOf) > 0)) return undefined;
   const quantity = capitalReductionLotsAtDate(store, accountId, announcement.ticker, valuation.valuationDate).reduce((sum, lot) => sum + lot.openQuantity, 0);
   return { price: valuation.sharePrice, date: valuation.valuationDate, value: roundToDecimal(quantity * valuation.sharePrice, 2) };
@@ -131,7 +154,8 @@ export async function loadCapitalReductionValuations(store: Store, persistence: 
       barsByTicker.set(action.ticker, bars);
     }
     const quoteBar = bars.filter((row) => row.barDate <= capitalReductionAsOfDate(asOf)).sort((a, b) => b.barDate.localeCompare(a.barDate))[0];
-    const preBar = bars.filter((row) => row.barDate < terms.suspensionStartDate && row.barDate < terms.conversionDate).sort((a, b) => b.barDate.localeCompare(a.barDate))[0];
+    const accountActions = (store.accounting.facts.capitalReductions?.actions ?? []).filter(row => row.accountId === action.accountId && row.ticker === action.ticker);
+    const preBar = bars.filter(row => capitalReductionSuspensionEvidenceMatches(accountActions, terms, row.barDate)).sort((a, b) => b.barDate.localeCompare(a.barDate))[0];
     const preQuantity = preBar ? capitalReductionLotsAtDate(store, action.accountId, action.ticker, preBar.barDate).reduce((sum, lot) => sum + lot.openQuantity, 0) : 0;
     result.set(action.id, buildCapitalReductionValuation(store, action, asOf,
       quoteBar ? { price: quoteBar.close, date: quoteBar.barDate } : undefined,
@@ -151,7 +175,8 @@ export async function loadCapitalReductionValuations(store: Store, persistence: 
         bars = await persistence.getDailyBarsForTickerMarket(announcement.ticker, "TW", first, capitalReductionAsOfDate(asOf));
         barsByTicker.set(announcement.ticker, bars);
       }
-      const preBar = bars.filter((row) => row.barDate < announcement.suspensionStartDate && row.barDate < announcement.conversionDate).sort((a, b) => b.barDate.localeCompare(a.barDate))[0];
+      const accountActions = (store.accounting.facts.capitalReductions?.actions ?? []).filter(row => row.accountId === account.id && row.ticker === announcement.ticker);
+      const preBar = bars.filter(row => capitalReductionSuspensionEvidenceMatches(accountActions, announcement, row.barDate)).sort((a, b) => b.barDate.localeCompare(a.barDate))[0];
       const quantity = preBar ? capitalReductionLotsAtDate(store, account.id, announcement.ticker, preBar.barDate).reduce((sum, lot) => sum + lot.openQuantity, 0) : 0;
       result.set(registeredCapitalReductionValuationKey(account.id, announcement), registeredCapitalReductionValuation(announcement, asOf, preBar ? { price: preBar.close, date: preBar.barDate, value: roundToDecimal(quantity * preBar.close, 2) } : undefined));
     }

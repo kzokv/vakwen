@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { applyBuyToLots, allocateSellLots, roundToDecimal, type Lot } from "@vakwen/domain";
-import { capitalReductionInput, capitalReductionValuation, registeredCapitalReductionValuation } from "./capitalReductionValuation.js";
+import { capitalReductionInput, capitalReductionSuspensionEvidenceMatches, capitalReductionValuation, registeredCapitalReductionValuation, selectCapitalReductionValuationAction } from "./capitalReductionValuation.js";
 import { applyPositionActionToLots, buildReplayLotsBeforeBoundary, compareReplayEntries } from "./replayPositionHistory.js";
 import { getCapitalReductionApplicability } from "./capitalReductionApplicability.js";
 import { generateSnapshotReplacement } from "./capitalReductionSnapshotOrchestration.js";
@@ -235,14 +235,18 @@ export function walkPositionHistory(params: WalkerParams): HoldingSnapshot[] {
     }
 
     const bar = barByDate.get(date);
-    const related = capitalActions.filter((action) => capitalReductionInput(action).announcement.suspensionStartDate <= date);
-    const capitalAction = related.filter((action) => capitalReductionInput(action).announcement.conversionDate <= date).sort((a, b) => capitalReductionInput(b).announcement.conversionDate.localeCompare(capitalReductionInput(a).announcement.conversionDate))[0]
-      ?? related.sort((a, b) => capitalReductionInput(a).announcement.conversionDate.localeCompare(capitalReductionInput(b).announcement.conversionDate))[0];
-    if (capitalAction && !suspensionValues.has(capitalAction.id) && lastDatedValue) suspensionValues.set(capitalAction.id, { ...lastDatedValue });
+    const capitalAction = selectCapitalReductionValuationAction(capitalActions, date);
+    if (capitalAction && !suspensionValues.has(capitalAction.id) && lastDatedValue
+      && capitalReductionSuspensionEvidenceMatches(capitalActions, capitalReductionInput(capitalAction).announcement, lastDatedValue.date)) {
+      suspensionValues.set(capitalAction.id, { ...lastDatedValue });
+    }
     const registered = registeredAnnouncements.filter((row) => row.suspensionStartDate <= date && registrationIsApplicable(row, date)).sort((a, b) => b.suspensionStartDate.localeCompare(a.suspensionStartDate) || b.version - a.version)[0];
     const registrationApplies = registered && (!capitalAction || registered.suspensionStartDate > capitalReductionInput(capitalAction).announcement.suspensionStartDate);
     const registeredKey = registered ? `${registered.eventId}:${registered.version}` : undefined;
-    if (registeredKey && !suspensionValues.has(registeredKey) && lastDatedValue) suspensionValues.set(registeredKey, { ...lastDatedValue });
+    if (registered && registeredKey && !suspensionValues.has(registeredKey) && lastDatedValue
+      && capitalReductionSuspensionEvidenceMatches(capitalActions, registered, lastDatedValue.date)) {
+      suspensionValues.set(registeredKey, { ...lastDatedValue });
+    }
     const componentDate = !!(registered && date <= registered.conversionDate) || capitalActions.some((action) => {
       const input = capitalReductionInput(action);
       return date >= input.announcement.suspensionStartDate && date <= input.announcement.conversionDate
