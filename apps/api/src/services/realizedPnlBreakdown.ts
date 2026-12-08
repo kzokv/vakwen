@@ -1,3 +1,4 @@
+import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import { allocateSellLots, applyBuyToLots, roundToDecimal, type Lot } from "@vakwen/domain";
 import type { RealizedPnlBreakdownDto, RealizedPnlBreakdownUnavailableReason } from "@vakwen/shared-types";
 import type { AccountingStore, PositionAction, Transaction } from "../types/store.js";
@@ -254,8 +255,8 @@ function compareTradesForReplay(left: Transaction, right: Transaction): number {
   return (
     left.tradeDate.localeCompare(right.tradeDate)
     || (left.bookingSequence ?? 0) - (right.bookingSequence ?? 0)
-    || (left.tradeTimestamp ?? "").localeCompare(right.tradeTimestamp ?? "")
-    || (left.bookedAt ?? "").localeCompare(right.bookedAt ?? "")
+    || compareAccountingTimestamps(left.tradeTimestamp, right.tradeTimestamp)
+    || compareAccountingTimestamps(left.bookedAt, right.bookedAt)
     || left.id.localeCompare(right.id)
   );
 }
@@ -263,8 +264,8 @@ function compareTradesForReplay(left: Transaction, right: Transaction): number {
 function comparePositionActionsForReplay(left: PositionAction, right: PositionAction): number {
   return (
     left.actionDate.localeCompare(right.actionDate)
-    || (left.actionTimestamp ?? "").localeCompare(right.actionTimestamp ?? "")
-    || (left.bookedAt ?? "").localeCompare(right.bookedAt ?? "")
+    || compareAccountingTimestamps(left.actionTimestamp, right.actionTimestamp)
+    || compareAccountingTimestamps(left.bookedAt, right.bookedAt)
     || left.id.localeCompare(right.id)
   );
 }
@@ -280,8 +281,9 @@ function compareReplayTimelineEntries(left: ReplayTimelineEntry, right: ReplayTi
 
   const leftTimestamp = left.kind === "trade" ? left.trade.tradeTimestamp ?? null : left.action.actionTimestamp ?? null;
   const rightTimestamp = right.kind === "trade" ? right.trade.tradeTimestamp ?? null : right.action.actionTimestamp ?? null;
-  if (leftTimestamp && rightTimestamp && leftTimestamp !== rightTimestamp) {
-    return leftTimestamp.localeCompare(rightTimestamp);
+  if (leftTimestamp && rightTimestamp) {
+    const timestampOrder = compareAccountingTimestamps(leftTimestamp, rightTimestamp);
+    if (timestampOrder !== 0) return timestampOrder;
   }
   if (left.kind !== right.kind && (!leftTimestamp || !rightTimestamp)) {
     return left.kind === "action" ? -1 : 1;

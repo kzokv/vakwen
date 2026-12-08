@@ -445,6 +445,7 @@ export function TransactionsClient({
                         priceHint={transactionSubmission.priceHint}
                         showPriceUnavailableHint={transactionSubmission.showPriceUnavailableHint}
                         feeEstimate={transactionSubmission.feeEstimate}
+                        capitalReductionPreview={transactionSubmission.capitalReductionPreview}
                         sellAvailability={transactionSubmission.sellAvailability}
                         sellAvailabilityRequestKey={transactionSubmission.sellAvailabilityRequestKey}
                         isSellAvailabilityLoading={transactionSubmission.isSellAvailabilityLoading}

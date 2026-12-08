@@ -108,6 +108,7 @@ async function resolveSharedContext(
   app: FastifyInstance,
   sessionUserId: string,
   requestedContextUserId: string | undefined,
+  reader: import("../persistence/types.js").TransactionAuthorizationReader = app.persistence,
 ): Promise<McpResolvedContext> {
   if (!requestedContextUserId || requestedContextUserId === sessionUserId) {
     return {
@@ -118,13 +119,13 @@ async function resolveSharedContext(
     };
   }
 
-  const inbound = await app.persistence.listInboundSharesForGrantee(sessionUserId);
+  const inbound = await reader.listInboundSharesForGrantee(sessionUserId);
   const share = inbound.active.find((candidate) => candidate.ownerUserId === requestedContextUserId) ?? null;
   if (!share) {
     throw routeError(403, "mcp_shared_context_denied", "Shared portfolio MCP access is not available for that context");
   }
 
-  const shareCapabilities = await app.persistence.getShareCapabilities(share.id);
+  const shareCapabilities = await reader.getShareCapabilities(share.id);
   return {
     sessionUserId,
     portfolioContextUserId: requestedContextUserId,
@@ -170,6 +171,7 @@ export class DefaultMcpPolicyService implements McpPolicyService {
     toolName: string,
     accessKind: AiConnectorAccessKind,
     requestedContextUserId?: string,
+    reader: import("../persistence/types.js").TransactionAuthorizationReader = app.persistence,
   ): Promise<McpResolvedContext> {
     const toolScope = this.toolScopes[toolName];
     if (!toolScope) {
@@ -178,7 +180,7 @@ export class DefaultMcpPolicyService implements McpPolicyService {
     if (auth.toolToggles[toolName] === false) {
       throw routeError(403, "mcp_tool_disabled", `MCP tool ${toolName} is disabled for this connection`);
     }
-    const settings = await app.persistence.getAiConnectorPolicySettings();
+    const settings = await reader.getAiConnectorPolicySettings();
     if (!settings.enabled) {
       throw routeError(403, "mcp_deployment_disabled", "AI connector deployment is disabled");
     }
@@ -203,7 +205,7 @@ export class DefaultMcpPolicyService implements McpPolicyService {
     }
     const requiredScopes = scopesForToolAccess(accessKind, toolName, toolScope);
     requireAnyScope(auth, requiredScopes);
-    const resolvedContext = await resolveSharedContext(app, auth.sessionUserId, requestedContextUserId);
+    const resolvedContext = await resolveSharedContext(app, auth.sessionUserId, requestedContextUserId, reader);
     requireShareCapability(resolvedContext, requiredScopes);
     enforceRateLimit(auth, accessKind, resolvedContext, req.ip);
     return resolvedContext;

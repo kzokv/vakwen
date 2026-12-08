@@ -2410,6 +2410,8 @@ export interface RecomputeCurrencyImpactDto {
 }
 
 export interface RecomputePreviewDto {
+  dependentCapitalReductions?: import("./capital-reduction.js").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?: string;
   id: string;
   jobId: string;
   status: RecomputeJobStatus;
@@ -3519,6 +3521,7 @@ export interface AiConnectorImportProvenanceDto {
 }
 
 export interface McpPostTransactionDraftRowsInputDto {
+  capitalReductionDependencyDigest?: string;
   batchId: string;
   rowIds: string[];
   expectedBatchVersion: number;
@@ -3682,6 +3685,8 @@ export interface PostedTransactionMutationPreviewQueryDto {
 }
 
 export interface PostedTransactionMutationPreviewDto {
+  dependentCapitalReductions?: import("./capital-reduction.js").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?: string;
   previewId: string;
   previewVersion: number;
   status: PostedTransactionMutationPreviewStatus;
@@ -3836,6 +3841,7 @@ export interface TransactionDraftUnsupportedItemDto {
 }
 
 export interface TransactionDraftBatchDetailDto {
+  postingPreview?: McpTransactionDraftPostingPreviewDto;
   batch: TransactionDraftBatchDto;
   rows: TransactionDraftRowDto[];
   unsupportedItems: TransactionDraftUnsupportedItemDto[];
@@ -3938,6 +3944,8 @@ export interface McpTransactionDraftPostingPreviewGroupDto {
 }
 
 export interface McpTransactionDraftPostingPreviewDto {
+  dependentCapitalReductions?: import("./capital-reduction.js").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?: string;
   batchId: string;
   batchVersion: number;
   selectedRowIds: string[];

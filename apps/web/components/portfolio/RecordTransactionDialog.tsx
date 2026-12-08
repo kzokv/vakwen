@@ -6,6 +6,7 @@ import type { AppDictionary } from "../../lib/i18n";
 import type { TransactionPriceHint } from "../../features/portfolio/hooks/useTransactionSubmission";
 import type { TransactionEstimateResponse } from "../../features/portfolio/services/portfolioService";
 import type { TransactionInput } from "./types";
+import type { CapitalReductionTradePreviewDto } from "@vakwen/shared-types";
 import { AddTransactionCard, type TransactionAccountOption } from "./AddTransactionCard";
 
 interface RecordTransactionDialogProps {
@@ -28,6 +29,7 @@ interface RecordTransactionDialogProps {
   priceHint: TransactionPriceHint | null;
   showPriceUnavailableHint: boolean;
   feeEstimate: TransactionEstimateResponse | null;
+  capitalReductionPreview?: CapitalReductionTradePreviewDto | null;
   sellAvailability?: SellAvailabilityDto | null;
   sellAvailabilityRequestKey?: string | null;
   isSellAvailabilityLoading?: boolean;
@@ -52,6 +54,7 @@ export function RecordTransactionDialog({
   priceHint,
   showPriceUnavailableHint,
   feeEstimate,
+  capitalReductionPreview = null,
   sellAvailability = null,
   sellAvailabilityRequestKey = null,
   isSellAvailabilityLoading = false,
@@ -80,6 +83,7 @@ export function RecordTransactionDialog({
             priceHint={priceHint}
             showPriceUnavailableHint={showPriceUnavailableHint}
             feeEstimate={feeEstimate}
+            capitalReductionPreview={capitalReductionPreview}
             sellAvailability={sellAvailability}
             sellAvailabilityRequestKey={sellAvailabilityRequestKey}
             isSellAvailabilityLoading={isSellAvailabilityLoading}

@@ -16,15 +16,18 @@ const USER_ID = "user-1";
 async function seedAccount(id: string, name: string): Promise<void> {
   const store = await app.persistence.loadStore(USER_ID);
   if (store.accounts.some((a) => a.id === id)) return;
+  const feeProfile = { ...store.feeProfiles[0]!, id: `fp-${id}`, accountId: id };
+  store.feeProfiles.push(feeProfile);
   store.accounts.push({
     id,
     name,
     userId: USER_ID,
-    feeProfileId: store.feeProfiles[0]!.id,
+    feeProfileId: feeProfile.id,
     // KZO-167: AccountDto requires defaultCurrency + accountType.
     defaultCurrency: "TWD",
     accountType: "broker",
   });
+  await app.persistence.saveStore(store);
 }
 
 async function seedDividendEvent(overrides: Partial<DividendEvent> = {}): Promise<DividendEvent> {
@@ -42,6 +45,7 @@ async function seedDividendEvent(overrides: Partial<DividendEvent> = {}): Promis
     ...overrides,
   };
   store.marketData.dividendEvents.push(evt);
+  await app.persistence.saveStore(store);
   return evt;
 }
 
@@ -65,6 +69,7 @@ async function seedLedgerEntry(
     ...overrides,
   };
   store.accounting.facts.dividendLedgerEntries.push(entry);
+  await app.persistence.saveStore(store);
   return entry;
 }
 
@@ -88,6 +93,7 @@ async function seedReceipt(
     source: "test_seed",
   };
   store.accounting.facts.cashLedgerEntries.push(entry);
+  await app.persistence.saveStore(store);
 }
 
 async function seedOpenLot(overrides: Partial<Lot> = {}): Promise<Lot> {
@@ -104,6 +110,7 @@ async function seedOpenLot(overrides: Partial<Lot> = {}): Promise<Lot> {
     ...overrides,
   };
   store.accounting.projections.lots.push(lot);
+  await app.persistence.saveStore(store);
   return lot;
 }
 
@@ -623,6 +630,7 @@ describe("MemoryPersistence.listDividendLedgerYears", () => {
     await seedAccount("acc-inactive", "Inactive");
     const store = await app.persistence.loadStore(USER_ID);
     store.accounts = store.accounts.filter((item) => item.id !== "acc-inactive");
+    await app.persistence.saveStore(store);
     await seedOpenLot({ accountId: "acc-inactive", openedAt: "2018-01-01" });
     await seedOpenLot({ openedAt: "2024-03-15" });
 

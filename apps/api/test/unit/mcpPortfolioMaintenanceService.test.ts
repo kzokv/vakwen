@@ -15,6 +15,7 @@ import {
   confirmPostedTransactionMutation,
   previewPostedTransactionUpdateBatch,
 } from "../../src/services/postedTransactionMutations.js";
+import type { TransactionWriteContext } from "../../src/persistence/types.js";
 import type { McpToolHandlerContext } from "../../src/mcp/types.js";
 
 function buildDeps(
@@ -369,15 +370,22 @@ describe("MCP portfolio maintenance service", () => {
         this.snapshotAttempts = 0;
       }
 
-      override async deleteHoldingSnapshotsForTicker(
-        ...args: Parameters<MemoryPersistence["deleteHoldingSnapshotsForTicker"]>
-      ): Promise<number> {
-        if (this.armed) {
-          this.snapshotAttempts += 1;
-          if (this.snapshotAttempts < 3) throw new Error("transient snapshot failure");
-          this.armed = false;
-        }
-        return super.deleteHoldingSnapshotsForTicker(...args);
+      override async withTransactionWriteLock<T>(
+        ownerUserId: string,
+        execute: (writer: TransactionWriteContext) => Promise<T>,
+      ): Promise<T> {
+        return super.withTransactionWriteLock(ownerUserId, writer => execute({
+          ...writer,
+          commitCapitalReductionGeneration: async (userId, batch) => {
+            if (this.armed && "replacement" in batch && batch.holdingScopes.some(scope =>
+              scope.accountId === "acc-1" && scope.ticker === "2330" && scope.marketCode === "TW")) {
+              this.snapshotAttempts += 1;
+              if (this.snapshotAttempts < 3) throw new Error("transient snapshot failure");
+              this.armed = false;
+            }
+            return writer.commitCapitalReductionGeneration(userId, batch);
+          },
+        }));
       }
     }
 

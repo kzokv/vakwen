@@ -37,6 +37,7 @@ describe("portfolio capability read paths", () => {
     store.accounts.splice(0, store.accounts.length);
     store.feeProfiles.splice(0, store.feeProfiles.length);
     store.feeProfileBindings.splice(0, store.feeProfileBindings.length);
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({
       method: "GET",
@@ -92,6 +93,7 @@ describe("portfolio capability read paths", () => {
       { ...defaultFeeProfile, id: "fee-au-1", accountId: "acc-au-1", commissionCurrency: "AUD", name: "AU Fee" },
       { ...defaultFeeProfile, id: "fee-us-2", accountId: "acc-us-2", commissionCurrency: "USD", name: "US Wallet Fee" },
     );
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({
       method: "GET",
@@ -119,6 +121,7 @@ describe("portfolio capability read paths", () => {
     store.accounts.splice(0, store.accounts.length);
     store.feeProfiles.splice(0, store.feeProfiles.length);
     store.feeProfileBindings.splice(0, store.feeProfileBindings.length);
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({
       method: "GET",
@@ -162,6 +165,7 @@ describe("portfolio capability read paths", () => {
       { ...defaultFeeProfile, id: "fee-us-1", accountId: "acc-us-1", commissionCurrency: "USD", name: "US Fee" },
       { ...defaultFeeProfile, id: "fee-us-2", accountId: "acc-us-2", commissionCurrency: "USD", name: "US Wallet Fee" },
     );
+    await app.persistence.saveStore(store);
 
     for (const url of ["/portfolio/primary", "/portfolio/enrichment"]) {
       const response = await app.inject({
@@ -216,6 +220,7 @@ describe("portfolio capability read paths", () => {
       { ...defaultFeeProfile, id: "fee-au-1", accountId: "acc-au-1", commissionCurrency: "AUD", name: "AU Fee" },
       { ...defaultFeeProfile, id: "fee-us-2", accountId: "acc-us-2", commissionCurrency: "USD", name: "US Wallet Fee" },
     );
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({
       method: "GET",

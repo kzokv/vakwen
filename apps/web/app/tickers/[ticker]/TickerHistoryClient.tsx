@@ -912,6 +912,8 @@ export function TickerHistoryClient({
   );
 
   const submission = useTransactionSubmission({
+    locale,
+    contextKey: sharedContextOwnerId ?? sessionUserId,
     initialValue: initialTransaction,
     noAccountsMessage: dict.feedback.noAccounts,
     tickerRequiredMessage: dict.transactions.tickerRequired,
@@ -1920,6 +1922,7 @@ export function TickerHistoryClient({
         priceHint={submission.priceHint}
         showPriceUnavailableHint={submission.showPriceUnavailableHint}
         feeEstimate={submission.feeEstimate}
+        capitalReductionPreview={submission.capitalReductionPreview}
         sellAvailability={submission.sellAvailability}
         sellAvailabilityRequestKey={submission.sellAvailabilityRequestKey}
         isSellAvailabilityLoading={submission.isSellAvailabilityLoading}

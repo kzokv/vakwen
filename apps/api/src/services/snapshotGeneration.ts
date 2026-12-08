@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { applyBuyToLots, allocateSellLots, roundToDecimal, type Lot } from "@vakwen/domain";
 import { capitalReductionInput, capitalReductionValuation, registeredCapitalReductionValuation } from "./capitalReductionValuation.js";
-import { applyPositionActionToLots, compareReplayEntries } from "./replayPositionHistory.js";
+import { applyPositionActionToLots, buildReplayLotsBeforeBoundary, compareReplayEntries } from "./replayPositionHistory.js";
+import { getCapitalReductionApplicability } from "./capitalReductionApplicability.js";
+import { generateSnapshotReplacement } from "./capitalReductionSnapshotOrchestration.js";
 import type { PositionAction } from "../types/store.js";
 import type { AccountCapitalReductionDto, CapitalReductionAnnouncementDto } from "@vakwen/shared-types";
 import type { DailyBar, MarketCode } from "@vakwen/domain";
@@ -10,11 +12,14 @@ import type {
   HoldingSnapshot,
   SnapshotDividendInput,
   SnapshotTradeInput,
+  SnapshotGenerationInputs,
 } from "../persistence/types.js";
 import { routeError } from "../lib/routeError.js";
 
 export interface SnapshotGenerationOptions {
   generationRunId?: string;
+  /** Wallet jobs reuse the same guarded publication path without a runtime cycle. */
+  mode?: "holdings" | "wallets";
 }
 
 export interface SnapshotGenerationResult {
@@ -22,11 +27,50 @@ export interface SnapshotGenerationResult {
   provisionalRows: number;
   dateRange: { from: string; to: string } | null;
   generationRunId: string;
+  walletRows?: number;
   // KZO-185: walker emits (ticker, marketCode) pairs so producers can stamp
   // `marketCode` on enqueued backfill jobs without per-ticker resolution.
   // Same-ticker-different-market (e.g. BHP/AU + BHP/US in one user) surfaces
   // as two distinct entries because the Map key is composite.
   tickersNeedingBackfill: { ticker: string; marketCode: string }[];
+}
+
+export interface BuildHoldingSnapshotBatchInput {
+  userId: string;
+  accountId: string;
+  ticker: string;
+  marketCode: MarketCode;
+  inputs: SnapshotGenerationInputs;
+  bars: DailyBar[];
+  generationRunId: string;
+  generatedAt: string;
+  fromDate: string | null;
+}
+
+/** Compute from captured inputs; the caller atomically publishes the resulting batch. */
+export function buildHoldingSnapshotBatch(input: BuildHoldingSnapshotBatchInput): {
+  snapshots: HoldingSnapshot[];
+  result: SnapshotGenerationResult;
+} {
+  const snapshots = walkPositionHistory({
+    ...input,
+    trades: input.inputs.trades.filter((trade) => trade.accountId === input.accountId && trade.ticker === input.ticker && trade.marketCode === input.marketCode),
+    dividends: input.inputs.postedDividends.filter((dividend) => dividend.accountId === input.accountId && dividend.ticker === input.ticker && dividend.marketCode === input.marketCode),
+    positionActions: input.inputs.positionActions,
+    capitalReductions: input.inputs.capitalReductions,
+    capitalReductionAnnouncements: input.inputs.capitalReductionAnnouncements,
+  });
+  const dates = snapshots.map((snapshot) => snapshot.snapshotDate).sort();
+  return {
+    snapshots,
+    result: {
+      totalRows: snapshots.length,
+      provisionalRows: snapshots.filter((snapshot) => snapshot.isProvisional).length,
+      dateRange: dates.length ? { from: dates[0], to: dates[dates.length - 1] } : null,
+      generationRunId: input.generationRunId,
+      tickersNeedingBackfill: input.bars.length === 0 || snapshots.some((snapshot) => snapshot.isProvisional) ? [{ ticker: input.ticker, marketCode: input.marketCode }] : [],
+    },
+  };
 }
 
 /**
@@ -39,97 +83,21 @@ export async function generateHoldingSnapshots(
   persistence: Persistence,
   options: SnapshotGenerationOptions = {},
 ): Promise<SnapshotGenerationResult> {
-  const generationRunId = options.generationRunId ?? randomUUID();
-  const now = new Date().toISOString();
-  const today = now.slice(0, 10);
-
-  // Delete all existing snapshots for full regeneration
-  await persistence.deleteAllHoldingSnapshots(userId);
-
-  // Fetch only the inputs the walker needs — avoids loadStore's full blast radius.
-  const inputs = await persistence.getSnapshotGenerationInputs(userId);
-
-  // Group trades by (accountId, ticker, marketCode). Nested Map keeps the
-  // account boundary explicit while the inner key prevents cross-listed tickers
-  // from sharing price history or overwriting snapshots.
-  const tradesByAccountTicker = groupTrades(inputs.trades);
-  const dividendsByAccountTicker = groupDividends(inputs.postedDividends);
-
-  // Batch-fetch daily bars for every unique (ticker, market) up-front to avoid
-  // N+1 while preserving market identity.
-  const uniquePairs = uniqueTickerMarketPairs(inputs.trades);
-  const earliestTradeDate = inputs.trades.length > 0
-    ? inputs.trades.reduce((min, t) => t.tradeDate < min ? t.tradeDate : min, inputs.trades[0].tradeDate)
-    : today;
-  const barsByTickerMarket = uniquePairs.length > 0
-    ? await persistence.getDailyBarsForTickerMarkets(uniquePairs, earliestTradeDate, today)
-    : new Map<string, DailyBar[]>();
-
-  const allSnapshots: HoldingSnapshot[] = [];
-  // KZO-185: composite key `${ticker}:${marketCode}` so cross-listed tickers
-  // (BHP/AU + BHP/US in one user) surface as TWO distinct entries instead of
-  // collapsing on `ticker`. Producers (snapshots/generate, recompute/confirm)
-  // stamp `marketCode` on each enqueued backfill job from these entries.
-  const tickersNeedingBackfill = new Map<string, { ticker: string; marketCode: string }>();
-
-  for (const [accountId, byTicker] of tradesByAccountTicker) {
-    for (const [pairKey, groupTrades] of byTicker) {
-      // KZO-185: the (account, ticker) pair has a single marketCode by the
-      // currency-coupling rule (walkPositionHistory enforces single
-      // priceCurrency at line 193 below; marketCode tracks priceCurrency 1:1).
-      const ticker = groupTrades[0].ticker;
-      const marketCode = groupTrades[0].marketCode;
-      const bars = barsByTickerMarket.get(pairKey) ?? [];
-      const dividends = dividendsByAccountTicker.get(accountId)?.get(pairKey) ?? [];
-      const compositeKey = `${ticker}:${marketCode}`;
-
-      const snapshots = walkPositionHistory({
-        userId,
-        accountId,
-        ticker,
-        trades: groupTrades,
-        marketCode,
-        bars,
-        dividends,
-        positionActions: inputs.positionActions,
-        capitalReductions: inputs.capitalReductions,
-        capitalReductionAnnouncements: inputs.capitalReductionAnnouncements,
-        generationRunId,
-        generatedAt: now,
-        fromDate: null,
-      });
-
-      for (const s of snapshots) {
-        if (s.isProvisional) tickersNeedingBackfill.set(compositeKey, { ticker, marketCode });
-        allSnapshots.push(s);
-      }
-
-      // If the ticker has no bars at all, flag for backfill even when the
-      // walker didn't emit a provisional row (e.g., no dates to walk).
-      if (bars.length === 0) tickersNeedingBackfill.set(compositeKey, { ticker, marketCode });
-    }
-  }
-
-  if (allSnapshots.length > 0) {
-    await persistence.bulkUpsertHoldingSnapshots(userId, allSnapshots);
-  }
-
-  const dates = allSnapshots.map(s => s.snapshotDate).sort();
-  return {
-    totalRows: allSnapshots.length,
-    provisionalRows: allSnapshots.filter(s => s.isProvisional).length,
-    dateRange: dates.length > 0 ? { from: dates[0], to: dates[dates.length - 1] } : null,
-    generationRunId,
-    tickersNeedingBackfill: [...tickersNeedingBackfill.values()],
-  };
+  const replacement = await generateSnapshotReplacement(persistence, {
+    ownerUserId: userId,
+    fromDate: null,
+    generationRunId: options.generationRunId ?? randomUUID(),
+    generatedAt: new Date().toISOString(),
+    force: true,
+    mode: options.mode ?? "holdings",
+  }, { buildHoldingSnapshotBatch, buildReplayLotsBeforeBoundary });
+  if (!replacement.published) throw routeError(409, "snapshot_generation_obsolete", "Snapshot sources or generation changed; retry with current inputs", { retryable: true });
+  return { ...replacement.holdingResult, walletRows: replacement.walletRows };
 }
 
 /**
- * Scoped recompute: delete snapshots for a specific (account, ticker) from
- * `fromDate`, then regenerate from that date forward. Position state is
- * rebuilt by walking all trades from the beginning so cumulative values at
- * `fromDate` are correct, but only snapshots on or after `fromDate` are
- * written back.
+ * Rebuild a scope from captured source history. Replacement is published only
+ * after the owner-locked source/token check; obsolete work cannot delete rows.
  */
 export async function recomputeSnapshotsForTicker(
   userId: string,
@@ -139,61 +107,17 @@ export async function recomputeSnapshotsForTicker(
   persistence: Persistence,
   marketCode?: MarketCode,
 ): Promise<SnapshotGenerationResult> {
-  const generationRunId = randomUUID();
-  const now = new Date().toISOString();
-  const today = now.slice(0, 10);
-
-  // Delete existing snapshots from the affected date forward
-  const inputs = await persistence.getSnapshotGenerationInputs(userId, { accountId, ticker, marketCode });
-  const inputMarketCode = inputs.trades[0]?.marketCode ?? marketCode;
-  await persistence.deleteHoldingSnapshotsForTicker(userId, accountId, ticker, fromDate, inputMarketCode);
-
-  if (inputs.trades.length === 0) {
-    return { totalRows: 0, provisionalRows: 0, dateRange: null, generationRunId, tickersNeedingBackfill: [] };
-  }
-
-  const scopedMarketCode = inputs.trades[0].marketCode;
-  const firstTradeDate = inputs.trades[0].tradeDate;
-  const bars = await persistence.getDailyBarsForTickerMarket(ticker, scopedMarketCode, firstTradeDate, today);
-
-  const snapshots = walkPositionHistory({
-    userId,
-    accountId,
-    ticker,
-    trades: inputs.trades,
-    marketCode: scopedMarketCode,
-    bars,
-    positionActions: inputs.positionActions,
-    capitalReductions: inputs.capitalReductions,
-        capitalReductionAnnouncements: inputs.capitalReductionAnnouncements,
-    dividends: inputs.postedDividends.filter((dividend) => dividend.marketCode === scopedMarketCode),
-    generationRunId,
-    generatedAt: now,
+  const replacement = await generateSnapshotReplacement(persistence, {
+    ownerUserId: userId,
+    scope: { accountId, ticker, marketCode },
     fromDate,
-  });
-
-  // KZO-185: composite-key Map mirrors the full-regen walker. We know
-  // `inputs.trades.length > 0` from the early return above, so reading
-  // `inputs.trades[0].marketCode` is safe.
-  const compositeKey = `${ticker}:${scopedMarketCode}`;
-  const tickersNeedingBackfill = new Map<string, { ticker: string; marketCode: string }>();
-  if (bars.length === 0) tickersNeedingBackfill.set(compositeKey, { ticker, marketCode: scopedMarketCode });
-  for (const s of snapshots) {
-    if (s.isProvisional) tickersNeedingBackfill.set(compositeKey, { ticker, marketCode: scopedMarketCode });
-  }
-
-  if (snapshots.length > 0) {
-    await persistence.bulkUpsertHoldingSnapshots(userId, snapshots);
-  }
-
-  const dates = snapshots.map(s => s.snapshotDate).sort();
-  return {
-    totalRows: snapshots.length,
-    provisionalRows: snapshots.filter(s => s.isProvisional).length,
-    dateRange: dates.length > 0 ? { from: dates[0], to: dates[dates.length - 1] } : null,
-    generationRunId,
-    tickersNeedingBackfill: [...tickersNeedingBackfill.values()],
-  };
+    generationRunId: randomUUID(),
+    generatedAt: new Date().toISOString(),
+    force: true,
+    mode: "holdings",
+  }, { buildHoldingSnapshotBatch, buildReplayLotsBeforeBoundary });
+  if (!replacement.published) throw routeError(409, "snapshot_generation_obsolete", "Snapshot sources or generation changed; retry with current inputs", { retryable: true });
+  return { ...replacement.holdingResult, walletRows: replacement.walletRows };
 }
 
 // ── Walker ──────────────────────────────────────────────────────────────────
@@ -257,8 +181,15 @@ export function walkPositionHistory(params: WalkerParams): HoldingSnapshot[] {
     return dates.filter((date) => date <= generatedAt.slice(0, 10));
   })]);
   const registeredAnnouncements = (params.capitalReductionAnnouncements ?? []).filter((row) => marketCode === "TW" && row.ticker === ticker && !capitalActions.some((action) => action.eventId === row.eventId));
+  const registrationIsApplicable = (announcement: CapitalReductionAnnouncementDto, asOf: string) => getCapitalReductionApplicability({
+    accountId, ticker, announcement, asOf, actions: capitalActions,
+    lotsBeforeBoundary: (boundary) => buildReplayLotsBeforeBoundary(trades, actions.filter((action) => action.capitalReduction?.announcement.eventId !== announcement.eventId), boundary),
+  }).applicable;
   for (const announcement of registeredAnnouncements) {
-    for (let cursor = new Date(`${announcement.suspensionStartDate}T00:00:00Z`); cursor.toISOString().slice(0, 10) <= announcement.conversionDate && cursor.toISOString().slice(0, 10) <= generatedAt.slice(0, 10); cursor.setUTCDate(cursor.getUTCDate() + 1)) allDates.add(cursor.toISOString().slice(0, 10));
+    for (let cursor = new Date(`${announcement.suspensionStartDate}T00:00:00Z`); cursor.toISOString().slice(0, 10) <= announcement.conversionDate && cursor.toISOString().slice(0, 10) <= generatedAt.slice(0, 10); cursor.setUTCDate(cursor.getUTCDate() + 1)) {
+      const date = cursor.toISOString().slice(0, 10);
+      if (registrationIsApplicable(announcement, date)) allDates.add(date);
+    }
   }
   const stream = [...trades.map((trade) => ({ kind: "trade" as const, trade })), ...actions.map((action) => ({ kind: "action" as const, action }))].sort(compareReplayEntries);
   let lots: Lot[] = [];
@@ -308,7 +239,7 @@ export function walkPositionHistory(params: WalkerParams): HoldingSnapshot[] {
     const capitalAction = related.filter((action) => capitalReductionInput(action).announcement.conversionDate <= date).sort((a, b) => capitalReductionInput(b).announcement.conversionDate.localeCompare(capitalReductionInput(a).announcement.conversionDate))[0]
       ?? related.sort((a, b) => capitalReductionInput(a).announcement.conversionDate.localeCompare(capitalReductionInput(b).announcement.conversionDate))[0];
     if (capitalAction && !suspensionValues.has(capitalAction.id) && lastDatedValue) suspensionValues.set(capitalAction.id, { ...lastDatedValue });
-    const registered = registeredAnnouncements.filter((row) => row.suspensionStartDate <= date).sort((a, b) => b.suspensionStartDate.localeCompare(a.suspensionStartDate) || b.version - a.version)[0];
+    const registered = registeredAnnouncements.filter((row) => row.suspensionStartDate <= date && registrationIsApplicable(row, date)).sort((a, b) => b.suspensionStartDate.localeCompare(a.suspensionStartDate) || b.version - a.version)[0];
     const registrationApplies = registered && (!capitalAction || registered.suspensionStartDate > capitalReductionInput(capitalAction).announcement.suspensionStartDate);
     const registeredKey = registered ? `${registered.eventId}:${registered.version}` : undefined;
     if (registeredKey && !suspensionValues.has(registeredKey) && lastDatedValue) suspensionValues.set(registeredKey, { ...lastDatedValue });
@@ -376,53 +307,4 @@ export function walkPositionHistory(params: WalkerParams): HoldingSnapshot[] {
   }
 
   return snapshots;
-}
-
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
-function groupTrades(trades: SnapshotTradeInput[]): Map<string, Map<string, SnapshotTradeInput[]>> {
-  const result = new Map<string, Map<string, SnapshotTradeInput[]>>();
-  for (const trade of trades) {
-    let byTicker = result.get(trade.accountId);
-    if (!byTicker) {
-      byTicker = new Map();
-      result.set(trade.accountId, byTicker);
-    }
-    const key = snapshotPairKey(trade.ticker, trade.marketCode);
-    const list = byTicker.get(key) ?? [];
-    list.push(trade);
-    byTicker.set(key, list);
-  }
-  return result;
-}
-
-function groupDividends(dividends: SnapshotDividendInput[]): Map<string, Map<string, SnapshotDividendInput[]>> {
-  const result = new Map<string, Map<string, SnapshotDividendInput[]>>();
-  for (const div of dividends) {
-    let byTicker = result.get(div.accountId);
-    if (!byTicker) {
-      byTicker = new Map();
-      result.set(div.accountId, byTicker);
-    }
-    const key = snapshotPairKey(div.ticker, div.marketCode);
-    const list = byTicker.get(key) ?? [];
-    list.push(div);
-    byTicker.set(key, list);
-  }
-  return result;
-}
-
-function uniqueTickerMarketPairs(trades: SnapshotTradeInput[]): { ticker: string; marketCode: MarketCode }[] {
-  const byKey = new Map<string, { ticker: string; marketCode: MarketCode }>();
-  for (const trade of trades) {
-    byKey.set(snapshotPairKey(trade.ticker, trade.marketCode), {
-      ticker: trade.ticker,
-      marketCode: trade.marketCode,
-    });
-  }
-  return [...byKey.values()];
-}
-
-function snapshotPairKey(ticker: string, marketCode: MarketCode): string {
-  return `${ticker}\0${marketCode}`;
 }

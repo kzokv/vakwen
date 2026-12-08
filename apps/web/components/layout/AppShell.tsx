@@ -215,6 +215,8 @@ export function AppShell({
   }, [bumpContextRefreshSignal, portfolioConfig]);
 
   const transactionSubmission = useTransactionSubmission({
+    locale,
+    contextKey: currentContextOwnerId ?? sessionUserId,
     initialValue: DEFAULT_TRANSACTION,
     noAccountsMessage: dict.feedback.noAccounts,
     tickerRequiredMessage: dict.transactions.tickerRequired,
@@ -575,6 +577,7 @@ export function AppShell({
               priceHint={transactionSubmission.priceHint}
               showPriceUnavailableHint={transactionSubmission.showPriceUnavailableHint}
               feeEstimate={transactionSubmission.feeEstimate}
+              capitalReductionPreview={transactionSubmission.capitalReductionPreview}
               sellAvailability={transactionSubmission.sellAvailability}
               sellAvailabilityRequestKey={transactionSubmission.sellAvailabilityRequestKey}
               isSellAvailabilityLoading={transactionSubmission.isSellAvailabilityLoading}

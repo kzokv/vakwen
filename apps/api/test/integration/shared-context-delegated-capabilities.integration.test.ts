@@ -256,6 +256,8 @@ describe("shared-context delegated capabilities", () => {
       name: "Owner US Fee",
     });
 
+    await app.persistence.saveStore(ownerStore);
+
     const response = await app.inject({
       method: "GET",
       url: "/settings/fee-config",

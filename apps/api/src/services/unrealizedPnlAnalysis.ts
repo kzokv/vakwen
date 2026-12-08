@@ -1,3 +1,4 @@
+import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import type { FastifyInstance } from "fastify";
 import { derivePortfolioCapabilities, roundToDecimal, resolveRangeBounds } from "@vakwen/domain";
 import {
@@ -249,7 +250,7 @@ function tradeSortKey(
 ): number {
   return left.tradeDate.localeCompare(right.tradeDate)
     || (left.bookingSequence ?? 0) - (right.bookingSequence ?? 0)
-    || (left.tradeTimestamp ?? "").localeCompare(right.tradeTimestamp ?? "")
+    || compareAccountingTimestamps(left.tradeTimestamp, right.tradeTimestamp)
     || left.id.localeCompare(right.id);
 }
 

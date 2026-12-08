@@ -1,8 +1,11 @@
+import { compareAccountingTimestamps, normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
 import { roundToDecimal } from "@vakwen/domain";
 import type { AccountCapitalReductionDto, CapitalReductionAnnouncementDto, CapitalReductionValuationDto } from "@vakwen/shared-types";
 import type { Persistence } from "../persistence/types.js";
 import type { Store } from "../types/store.js";
 import { buildReplayLotsBeforeBoundary } from "./replayPositionHistory.js";
+import { capitalReductionAsOfDate, capitalReductionConversionIsEffective, getCapitalReductionApplicability } from "./capitalReductionApplicability.js";
+export { capitalReductionAsOfDate } from "./capitalReductionApplicability.js";
 
 export interface CapitalReductionQuote { price: number; date: string }
 export interface CapitalReductionValuationContext {
@@ -10,11 +13,6 @@ export interface CapitalReductionValuationContext {
   quote?: CapitalReductionQuote;
   preConversion?: { value: number; date: string; price?: number };
 }
-/** Event calendar dates belong to the Taiwan exchange, regardless of timestamp offset. */
-export function capitalReductionAsOfDate(asOf: string): string {
-  return asOf.length === 10 ? asOf : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(asOf));
-}
-
 export function capitalReductionInput(action: AccountCapitalReductionDto) {
   // Amendments explicitly restate history at source effective dates; confirmation time
   // is audit metadata, never the recognition date of conversion or settlement.
@@ -22,8 +20,7 @@ export function capitalReductionInput(action: AccountCapitalReductionDto) {
 }
 export function capitalReductionIsEffective(action: AccountCapitalReductionDto, asOf: string): boolean {
   const terms = capitalReductionInput(action).announcement;
-  return action.status === "POSTED" && terms.conversionDate <= capitalReductionAsOfDate(asOf)
-    && (asOf.length === 10 || !terms.conversionTimestamp || Date.parse(terms.conversionTimestamp) <= Date.parse(asOf));
+  return action.status === "POSTED" && capitalReductionConversionIsEffective(terms, asOf);
 }
 export function capitalReductionComponentsAtDate(action: AccountCapitalReductionDto, asOf: string) {
   const input = capitalReductionInput(action), calculation = action.calculation;
@@ -62,9 +59,9 @@ export function capitalReductionValuation(
   const suspended = action.status === "POSTED" && date >= terms.suspensionStartDate && !effective;
   const quote = context.quote;
   const bounded = quote && Number.isFinite(quote.price) && quote.price >= 0 && capitalReductionAsOfDate(quote.date) <= date
-    && (asOf.length === 10 || (quote.date.length === 10 ? quote.date < date : Date.parse(quote.date) <= Date.parse(asOf)));
+    && (asOf.length === 10 || (quote.date.length === 10 ? quote.date < date : compareAccountingTimestamps(quote.date, asOf) <= 0));
   const matching = bounded && (!effective || (capitalReductionAsOfDate(quote.date) >= terms.conversionDate
-    && (!terms.conversionTimestamp || (quote.date.length > 10 && Date.parse(quote.date) >= Date.parse(terms.conversionTimestamp)) || capitalReductionAsOfDate(quote.date) > terms.conversionDate || (quote.date.length === 10 && asOf.length === 10))));
+    && (!terms.conversionTimestamp || (quote.date.length > 10 && compareAccountingTimestamps(quote.date, normalizeExecutableAccountingTimestamp(terms.conversionTimestamp)) >= 0) || capitalReductionAsOfDate(quote.date) > terms.conversionDate || (quote.date.length === 10 && asOf.length === 10))));
   const reference = effective && terms.officialReferencePrice !== undefined ? Number(terms.officialReferencePrice) : null;
   const price = suspended ? context.preConversion?.price ?? null : matching ? quote.price : reference !== null && Number.isFinite(reference) && reference >= 0 ? reference : null;
   // A missing quantity context must not silently reuse the original entitlement after sales.
@@ -86,9 +83,34 @@ export function capitalReductionValuation(
 export function capitalReductionLotsAtDate(store: Store, accountId: string, ticker: string, asOf: string) {
   const trades = store.accounting.facts.tradeEvents.filter((row) => row.accountId === accountId && row.ticker === ticker && row.marketCode === "TW");
   const actions = store.accounting.facts.positionActions.filter((row) => row.accountId === accountId && row.ticker === ticker && row.marketCode === "TW");
-  if (asOf.length > 10) return buildReplayLotsBeforeBoundary(trades, actions, { tradeDate: capitalReductionAsOfDate(asOf), tradeTimestamp: new Date(asOf).toISOString() });
+  if (asOf.length > 10) return buildReplayLotsBeforeBoundary(trades, actions, { tradeDate: capitalReductionAsOfDate(asOf), tradeTimestamp: normalizeAccountingTimestamp(asOf) });
   const tomorrow = new Date(`${asOf}T00:00:00Z`); tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
   return buildReplayLotsBeforeBoundary(trades, actions, { tradeDate: tomorrow.toISOString().slice(0, 10) });
+}
+
+export function capitalReductionAccountApplicability(store: Store, accountId: string, announcement: CapitalReductionAnnouncementDto, asOf: string) {
+  return getCapitalReductionApplicability({
+    accountId, ticker: announcement.ticker, announcement, asOf,
+    actions: store.accounting.facts.capitalReductions?.actions ?? [],
+    lotsBeforeBoundary: (boundary) => buildReplayLotsBeforeBoundary(
+      store.accounting.facts.tradeEvents.filter((trade) => trade.accountId === accountId && trade.ticker === announcement.ticker && trade.marketCode === "TW"),
+      store.accounting.facts.positionActions.filter((action) => action.accountId === accountId && action.ticker === announcement.ticker && action.marketCode === "TW" && action.capitalReduction?.announcement.eventId !== announcement.eventId),
+      boundary,
+    ),
+  });
+}
+
+/** Loaded values carry quote evidence, never authority over a different as-of quantity. */
+export function capitalReductionPreConversionEvidence(
+  store: Store, accountId: string, announcement: CapitalReductionAnnouncementDto, asOf: string,
+  valuation?: CapitalReductionValuationDto,
+): CapitalReductionValuationContext["preConversion"] {
+  if (valuation?.status !== "SUSPENDED" || !valuation.valuationDate || valuation.sharePrice === null || !Number.isFinite(valuation.sharePrice) || valuation.sharePrice < 0) return undefined;
+  const date = capitalReductionAsOfDate(valuation.valuationDate);
+  if (date >= announcement.suspensionStartDate || date >= announcement.conversionDate || date > capitalReductionAsOfDate(asOf)
+    || (asOf.length > 10 && valuation.valuationDate.length > 10 && compareAccountingTimestamps(valuation.valuationDate, asOf) > 0)) return undefined;
+  const quantity = capitalReductionLotsAtDate(store, accountId, announcement.ticker, valuation.valuationDate).reduce((sum, lot) => sum + lot.openQuantity, 0);
+  return { price: valuation.sharePrice, date: valuation.valuationDate, value: roundToDecimal(quantity * valuation.sharePrice, 2) };
 }
 export function buildCapitalReductionValuation(store: Store, action: AccountCapitalReductionDto, asOf: string, quote?: CapitalReductionQuote, preConversion?: CapitalReductionValuationContext["preConversion"]) {
   const remainingQuantity = capitalReductionLotsAtDate(store, action.accountId, action.ticker, asOf).reduce((sum, lot) => sum + lot.openQuantity, 0);
@@ -117,7 +139,10 @@ export async function loadCapitalReductionValuations(store: Store, persistence: 
   }
   for (const announcement of store.accounting.facts.capitalReductions?.announcements ?? []) {
     if (announcement.suspensionStartDate > capitalReductionAsOfDate(asOf)) continue;
-    const accounts = store.accounts.filter((account) => store.accounting.facts.tradeEvents.some((row) => row.accountId === account.id && row.ticker === announcement.ticker && row.marketCode === "TW"));
+    const accounts = store.accounts.filter((account) => {
+      const applicability = capitalReductionAccountApplicability(store, account.id, announcement, asOf);
+      return applicability.applicable && !applicability.postedAction;
+    });
     for (const account of accounts) {
       if (store.accounting.facts.capitalReductions?.actions.some((row) => row.accountId === account.id && row.eventId === announcement.eventId && row.status === "POSTED")) continue;
       let bars = barsByTicker.get(announcement.ticker);
@@ -140,7 +165,7 @@ export function registeredCapitalReductionValuationKey(accountId: string, announ
 export function registeredCapitalReductionValuation(announcement: CapitalReductionAnnouncementDto, asOf: string, preConversion?: CapitalReductionValuationContext["preConversion"]): CapitalReductionValuationDto {
   // Public terms establish a suspension, never an account conversion or receivable.
   // Once conversion is due, withhold old-quantity/new-price mixtures until posting.
-  const converted = announcement.conversionDate <= capitalReductionAsOfDate(asOf) && (asOf.length === 10 || !announcement.conversionTimestamp || Date.parse(announcement.conversionTimestamp) <= Date.parse(asOf));
+  const converted = capitalReductionConversionIsEffective(announcement, asOf);
   return {
     status: converted ? "INCOMPLETE" : "SUSPENDED", valuationDate: converted ? null : preConversion?.date ?? null,
     sharePrice: converted ? null : preConversion?.price ?? null, deliveredShareValue: converted ? null : preConversion?.value ?? null,

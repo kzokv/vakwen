@@ -1242,7 +1242,7 @@ export async function getTransactionDraftPostingPreviewByName(
 
 export async function postTransactionDraftRowsByName(
   deps: McpDraftServiceDeps,
-  input: { batchLabel: string; rowNumbers?: number[]; typedConfirmation?: string; idempotencyKey: string } & Required<ConfirmationFields>,
+  input: { capitalReductionDependencyDigest?: string; batchLabel: string; rowNumbers?: number[]; typedConfirmation?: string; idempotencyKey: string } & Required<ConfirmationFields>,
 ): Promise<{
   outcome: string;
   portfolio: NameFirstPortfolioRef;
@@ -1279,6 +1279,7 @@ export async function postTransactionDraftRowsByName(
     rowIds: meta.rowIds,
     idempotencyKey: input.idempotencyKey,
     typedConfirmation: input.typedConfirmation,
+    capitalReductionDependencyDigest:input.capitalReductionDependencyDigest,
   });
   const rowNumbersByRowId = meta.rowIds.reduce<Record<string, number>>((accumulator, rowId, index) => {
     const rowNumber = preview.rowNumbers[index];

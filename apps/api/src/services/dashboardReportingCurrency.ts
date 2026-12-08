@@ -1,3 +1,4 @@
+import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import { capitalReductionEffectsAtDate, capitalReductionGenerationStates } from "./capitalReductionReporting.js";
 /**
  * KZO-180: FX-aware dashboard aggregation service.
@@ -1229,7 +1230,7 @@ function sortPerformanceCoverageTrades<T extends PerformanceCoverageTrade>(trade
     (a, b) =>
       a.tradeDate.localeCompare(b.tradeDate) ||
       (a.bookingSequence ?? 0) - (b.bookingSequence ?? 0) ||
-      (a.tradeTimestamp ?? "").localeCompare(b.tradeTimestamp ?? "") ||
+      compareAccountingTimestamps(a.tradeTimestamp, b.tradeTimestamp) ||
       a.id.localeCompare(b.id),
   );
 }

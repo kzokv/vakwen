@@ -339,7 +339,47 @@ export interface ReplayedPositionScopeInput {
   dividendLedgerChanges?: DividendLedgerRecomputeChange[];
 }
 
-export interface TransactionWriteContext {
+export interface CapitalReductionGenerationCommit {
+  announcement?: { eventId: string; version: number };
+  accountId: string;
+  ticker: string;
+  sourceDigest: string;
+  projectionDigest: string;
+  token: string;
+  fromDate: string;
+  holdingSnapshots: HoldingSnapshot[];
+  walletSnapshots: CurrencyWalletSnapshot[];
+  completedAt: string;
+}
+export interface SnapshotReplacementCommit {
+  replacement: true;
+  token: string;
+  sourceDigest: string;
+  projectionDigest: string;
+  replaceAllHoldings: boolean;
+  holdingScopes: Array<{accountId:string;ticker:string;marketCode:MarketCode;fromDate?:string|null}>;
+  fromDate: string | null;
+  walletAccountIds: string[];
+  holdingSnapshots: HoldingSnapshot[];
+  walletSnapshots: CurrencyWalletSnapshot[];
+  actionTargets: Array<{id:string;sourceDigest:string}>;
+  announcementTargets: Array<{accountId:string;eventId:string;version:number;sourceDigest:string}>;
+  completedAt: string;
+}
+/** Authorization reads available on the already-held transaction client. */
+export type TransactionAuthorizationReader = Pick<Persistence,
+  "getAuthUserById" | "validateActiveShare" | "listSharesForOwner" | "listInboundSharesForGrantee" | "getShareCapabilities" |
+  "getAiConnectorConnection" | "getAiConnectorPolicySettings">;
+
+export interface TransactionWriteContext extends TransactionAuthorizationReader {
+  getAccountMarketDividendSettings:Persistence["getAccountMarketDividendSettings"];
+  getLatestDividendCalculation:Persistence["getLatestDividendCalculation"];
+  appendAuditLog(input:AuditLogInput):Promise<void>;
+  getDailyBarsForTickerMarket: Persistence["getDailyBarsForTickerMarket"];
+  listHoldingSnapshots: Persistence["listHoldingSnapshots"];
+  getAccountAccountingRevision(userId: string, accountId: string): Promise<number>;
+  commitCapitalReductionGeneration(userId: string, batch: CapitalReductionGenerationCommit | SnapshotReplacementCommit): Promise<boolean>;
+
   saveCapitalReductionStore(userId: string, store: Store, commitAccounting?: boolean): Promise<void>;
   loadStore(userId: string): Promise<Store>;
   getInstrument(ticker: string, marketCode?: string): Promise<InstrumentRow | null>;
@@ -957,6 +997,8 @@ export interface AiTransactionDraftBatchAggregate {
 }
 
 export interface ConfirmAiTransactionDraftPostingInput {
+  authorize?: (reader: TransactionAuthorizationReader) => Promise<void>;
+  expectedAccountRevisions?: Record<string, number>;
   ownerUserId: string;
   accounting: AccountingStore;
   rows: SaveAiTransactionDraftRowInput[];
@@ -1101,6 +1143,8 @@ export interface DividendDestructiveDividendImpactRecord {
 }
 
 export interface DividendDestructivePreviewRecord {
+  dependentCapitalReductions?:import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?:string;
   previewId: string;
   previewVersion: number;
   fingerprint: string;
@@ -2445,6 +2489,9 @@ export interface PostedTransactionMutationPreviewItemRecord {
 }
 
 export interface PostedTransactionMutationPreviewRecord {
+  reservedRunId?: string;
+  dependentCapitalReductions?: import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?: string;
   id: string;
   ownerUserId: string;
   actorUserId: string | null;

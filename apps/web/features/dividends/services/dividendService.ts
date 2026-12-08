@@ -1,4 +1,6 @@
 import type {
+  CapitalReductionSourceMutationPreviewDto,
+  TradeConfirmationProofDto,
   DividendDailyHighlightsDto,
   DividendLedgerAggregates,
   DividendReviewEnrichmentDto,
@@ -177,10 +179,14 @@ export async function fetchDividendDailyHighlights(
   };
 }
 
-export async function submitDividendPosting(payload: DividendPostingPayload): Promise<DividendPostingResult> {
+export async function previewDividendPosting(payload: DividendPostingPayload): Promise<CapitalReductionSourceMutationPreviewDto> {
+  return postJson<CapitalReductionSourceMutationPreviewDto>("/portfolio/dividends/postings/preview", payload);
+}
+
+export async function submitDividendPosting(payload: DividendPostingPayload, proof?: TradeConfirmationProofDto): Promise<DividendPostingResult> {
   const result = await postJson<DividendPostingResult>(
     "/portfolio/dividends/postings",
-    payload,
+    { ...payload, ...proof },
     { "idempotency-key": `dividend-${payload.dividendLedgerEntryId ?? payload.dividendEventId}-${Date.now()}` },
   );
   clearDividendReviewCaches();

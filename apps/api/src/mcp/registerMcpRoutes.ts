@@ -440,6 +440,19 @@ export async function registerMcpRoutes(
         requestedContextUserId,
       );
       const requestContext: McpRequestContext = {
+        authorizeTransaction:async reader=>{
+          const user=await reader.getAuthUserById(auth.sessionUserId);
+          if(!user || user.deactivatedAt || user.deletedAt) throw routeError(403,"user_disabled","Account access is disabled");
+          let currentAuth=auth;
+          if(auth.connection){
+            const connection=await reader.getAiConnectorConnection(auth.connection.id);
+            if(!connection || connection.revokedAt || connection.status!=="active" || connection.expiresAt && Date.parse(connection.expiresAt)<=Date.now()) throw routeError(403,"mcp_connection_revoked","Connector authorization changed");
+            currentAuth={...auth,connection,scopes:connection.scopes,toolToggles:connection.toolToggles};
+          }
+          const active=await policyService.assertToolAccess(app,pending.req,currentAuth,toolName,tool.accessKind,resolvedContext!.portfolioContextUserId,reader);
+          if(tool.accessKind!=="read" && !active.shareId && user.role!=="admin" && user.role!=="member") throw routeError(403,"writer_role_required","Writer role required");
+          return JSON.stringify({actor:active.sessionUserId,owner:active.portfolioContextUserId,share:active.shareId,capabilities:active.shareCapabilities,scopes:currentAuth.scopes});
+        },
         auth,
         resolvedContext,
         ...(selectedPortfolio.descriptor
@@ -473,14 +486,17 @@ export async function registerMcpRoutes(
               await app.eventBus.publishEvent(resolvedContext!.portfolioContextUserId,"capital_reduction_changed",change);
               if (change.kind==="action" && change.generationStatus==="current") await app.eventBus.publishEvent(resolvedContext!.portfolioContextUserId,"currency_wallet_recomputed",{accountId:change.accountId,reason:"capital_reduction"});
             },
-            authorize: async () => {
+            authorize: async (reader: import("../persistence/types.js").TransactionAuthorizationReader = app.persistence) => {
+              const user=await reader.getAuthUserById(auth.sessionUserId);
+              if(!user || user.deactivatedAt || user.deletedAt) throw routeError(403,"user_disabled","Account access is disabled");
+              if(tool.accessKind!=="read" && user && user.role!=="admin" && user.role!=="member" && !resolvedContext!.shareId) throw routeError(403,"writer_role_required","Writer role required");
               let currentAuth = auth;
               if (auth.connection) {
-                const connection = await app.persistence.getAiConnectorConnection(auth.connection.id);
+                const connection = await reader.getAiConnectorConnection(auth.connection.id);
                 if (!connection || connection.revokedAt || connection.status !== "active" || (connection.expiresAt && Date.parse(connection.expiresAt) <= Date.now())) throw routeError(403,"mcp_connection_revoked","Connector authorization changed");
                 currentAuth = { ...auth, connection, scopes: connection.scopes, toolToggles: connection.toolToggles };
               }
-              const active = await policyService.assertToolAccess(app, pending.req, currentAuth, toolName, tool.accessKind, resolvedContext!.portfolioContextUserId);
+              const active = await policyService.assertToolAccess(app, pending.req, currentAuth, toolName, tool.accessKind, resolvedContext!.portfolioContextUserId, reader);
               if (tool.accessKind !== "read") {
                 assertMcpScopesGranted(currentAuth, ["transaction:write"]);
                 assertMcpShareCapabilities(active, ["transaction:write"]);

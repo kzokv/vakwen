@@ -8,7 +8,7 @@ import { routeError } from "../lib/routeError.js";
 import { capitalReductionConfirmSchema, capitalReductionInputSchema, capitalReductionAnnouncementInputSchema } from "../validation/capitalReduction.js";
 import { regenerateCapitalReductionAnnouncement, retryCapitalReductionAnnouncementGeneration, confirmCapitalReductionAnnouncement, previewCapitalReductionAnnouncement, confirmCapitalReduction, listCapitalReductions, previewCapitalReduction, retryCapitalReductionGeneration, type CapitalReductionContext } from "../services/capitalReduction.js";
 
-export function capitalReductionRequestContext(app: FastifyInstance, req: FastifyRequest, write: boolean): CapitalReductionContext {
+export function capitalReductionRequestContext(app: FastifyInstance, req: FastifyRequest, write: boolean, requiredShareCapability: import("@vakwen/shared-types").ShareCapability = "transaction:write"): CapitalReductionContext {
   const identity = resolveUserId(req, app.oauthConfig?.sessionSecret);
   return {
     ownerUserId: identity.userId, actorId: identity.sessionUserId,
@@ -16,19 +16,19 @@ export function capitalReductionRequestContext(app: FastifyInstance, req: Fastif
       await app.eventBus.publishEvent(identity.userId,"capital_reduction_changed",change);
       if (change.kind==="action" && change.generationStatus==="current") await app.eventBus.publishEvent(identity.userId,"currency_wallet_recomputed",{accountId:change.accountId,reason:"capital_reduction"});
     },
-    authorize: async () => {
+    authorize: async (reader = app.persistence) => {
       if (identity.isImpersonating && write) throw routeError(403, "impersonation_write_blocked", "Writes are disabled while impersonating");
-      const user = await app.persistence.getAuthUserById(identity.sessionUserId);
-      if (user?.deactivatedAt || user?.deletedAt) throw routeError(403, "user_disabled", "Account access is disabled");
+      const user = await reader.getAuthUserById(identity.sessionUserId);
+      if (!user || user.deactivatedAt || user.deletedAt) throw routeError(403, "user_disabled", "Account access is disabled");
       if (identity.isSharedContext) {
-        if (!await app.persistence.validateActiveShare(identity.userId, identity.sessionUserId)) throw routeError(403, "share_revoked", "Portfolio access changed");
-        const shares = await app.persistence.listSharesForOwner(identity.userId);
+        if (!await reader.validateActiveShare(identity.userId, identity.sessionUserId)) throw routeError(403, "share_revoked", "Portfolio access changed");
+        const shares = await reader.listSharesForOwner(identity.userId);
         const share = shares.active.find((row) => row.granteeUserId === identity.sessionUserId);
-        const capabilities = share ? await app.persistence.getShareCapabilities(share.id) : [];
-        if (write && !capabilities.includes("transaction:write")) throw routeError(403, "shared_capability_required", "Transaction write capability required");
+        const capabilities = share ? await reader.getShareCapabilities(share.id) : [];
+        if (write && !capabilities.includes(requiredShareCapability)) throw routeError(403, "shared_capability_required", `${requiredShareCapability} capability required`);
         return JSON.stringify({ shareId: share?.id, capabilities });
       }
-      const role = user?.role ?? identity.role;
+      const role = user.role;
       if (write && role !== "admin" && role !== "member") throw routeError(403, "writer_role_required", "Writer role required");
       return JSON.stringify({ actor: identity.sessionUserId, owner: identity.userId, role });
     },

@@ -1,7 +1,7 @@
 import { roundToDecimal, type QuoteSnapshot } from "@vakwen/domain";
 import type { AccountCapitalReductionDto, CapitalReductionAnnouncementDto, CapitalReductionGenerationDto, CapitalReductionPortfolioSummaryDto, CapitalReductionValuationDto } from "@vakwen/shared-types";
 import type { Store } from "../types/store.js";
-import { buildCapitalReductionValuation, capitalReductionComponentsAtDate, capitalReductionInput, capitalReductionIsEffective, capitalReductionAsOfDate, registeredCapitalReductionValuation, registeredCapitalReductionValuationKey } from "./capitalReductionValuation.js";
+import { buildCapitalReductionValuation, capitalReductionAccountApplicability, capitalReductionComponentsAtDate, capitalReductionInput, capitalReductionIsEffective, capitalReductionAsOfDate, capitalReductionLotsAtDate, capitalReductionPreConversionEvidence, registeredCapitalReductionValuation, registeredCapitalReductionValuationKey } from "./capitalReductionValuation.js";
 
 export function selectCapitalReductionAction(store: Store, accountId: string, ticker: string, date: string): AccountCapitalReductionDto | undefined {
   const actions = (store.accounting?.facts?.capitalReductions?.actions ?? []).filter((row) => row.status === "POSTED" && row.accountId === accountId && row.ticker === ticker);
@@ -12,7 +12,8 @@ export function selectCapitalReductionAction(store: Store, accountId: string, ti
 export function selectRegisteredCapitalReductionAnnouncement(store: Store, accountId: string, ticker: string, date: string): CapitalReductionAnnouncementDto | undefined {
   const facts = store.accounting.facts.capitalReductions;
   return facts?.announcements.filter((announcement) => announcement.ticker === ticker && announcement.suspensionStartDate <= capitalReductionAsOfDate(date)
-    && !facts.actions.some((action) => action.status === "POSTED" && action.accountId === accountId && action.eventId === announcement.eventId))
+    && !facts.actions.some((action) => action.status === "POSTED" && action.accountId === accountId && action.eventId === announcement.eventId)
+    && capitalReductionAccountApplicability(store, accountId, announcement, date).applicable)
     .sort((a, b) => b.suspensionStartDate.localeCompare(a.suspensionStartDate) || b.version - a.version)[0];
 }
 
@@ -25,7 +26,8 @@ export function capitalReductionGenerationStates(store: Store, date: string): Ca
     if (!accounts.has(row.accountId) || row.generation.fromDate > capitalReductionAsOfDate(date)) continue;
     if (facts.actions.some((action) => action.status === "POSTED" && action.accountId === row.accountId && action.eventId === row.eventId)) continue;
     const latestVersion = Math.max(...facts.announcements.filter((announcement) => announcement.eventId === row.eventId).map((announcement) => announcement.version));
-    if (row.version === latestVersion) states.push(row.generation);
+    const announcement = facts.announcements.find((announcement) => announcement.eventId === row.eventId && announcement.version === row.version);
+    if (row.version === latestVersion && announcement && capitalReductionAccountApplicability(store, row.accountId, announcement, date).applicable) states.push(row.generation);
   }
   return states;
 }
@@ -63,15 +65,35 @@ export function buildCapitalReductionPortfolioSummary(
   const scopedStore = { ...store, accounting: { ...store.accounting, facts: { ...store.accounting.facts, capitalReductions: { ...store.accounting.facts.capitalReductions!, actions } } } };
   const effects = capitalReductionEffectsAtDate(scopedStore, date);
   let stockValue = 0, complete = effects.complete;
-  for (const holding of store.accounting.projections.holdings.filter((row) => row.currency === "TWD" && accountIds.has(row.accountId))) {
-    const action = selectCapitalReductionAction(scopedStore, holding.accountId, holding.ticker, date);
-    const quote = quotes.filter((row) => row.ticker === holding.ticker && (!row.marketCode || row.marketCode === "TW") && row.asOf.slice(0, 10) <= capitalReductionAsOfDate(date)).sort((a, b) => b.asOf.localeCompare(a.asOf))[0];
-    const registered = selectRegisteredCapitalReductionAnnouncement(scopedStore, holding.accountId, holding.ticker, date);
+  // Current holdings identify candidate scopes, never historical quantities. A later
+  // close/reopen must not remove or replace the security that existed on this date.
+  const scopes = new Map<string, { accountId: string; ticker: string }>();
+  const addScope = (accountId: string, ticker: string) => {
+    if (accountIds.has(accountId)) scopes.set(JSON.stringify([accountId, ticker]), { accountId, ticker });
+  };
+  for (const holding of store.accounting.projections.holdings) if (holding.currency === "TWD") addScope(holding.accountId, holding.ticker);
+  for (const trade of store.accounting.facts.tradeEvents) if (trade.marketCode === "TW" && trade.priceCurrency === "TWD") addScope(trade.accountId, trade.ticker);
+  for (const action of store.accounting.facts.positionActions) if (action.marketCode === "TW") addScope(action.accountId, action.ticker);
+  for (const action of actions) addScope(action.accountId, action.ticker);
+  for (const scope of scopes.values()) {
+    const quantity = capitalReductionLotsAtDate(scopedStore, scope.accountId, scope.ticker, date).reduce((sum, lot) => sum + lot.openQuantity, 0);
+    const action = selectCapitalReductionAction(scopedStore, scope.accountId, scope.ticker, date);
+    const quote = quotes.filter((row) => row.ticker === scope.ticker && (!row.marketCode || row.marketCode === "TW") && Number.isFinite(row.close) && row.close >= 0 && capitalReductionAsOfDate(row.asOf) <= capitalReductionAsOfDate(date)
+      && (date.length === 10 || (row.asOf.length === 10 ? row.asOf < capitalReductionAsOfDate(date) : Date.parse(row.asOf) <= Date.parse(date))))
+      .sort((a, b) => b.asOf.localeCompare(a.asOf))[0];
+    const registered = selectRegisteredCapitalReductionAnnouncement(scopedStore, scope.accountId, scope.ticker, date);
     const registrationApplies = registered && (!action || registered.suspensionStartDate > capitalReductionInput(action).announcement.suspensionStartDate);
-    const quoted = action && quote ? buildCapitalReductionValuation(store, action, date, { price: quote.close, date: quote.asOf }) : undefined;
-    const valuation = action ? quoted?.status === "MARKET" ? quoted : valuations?.get(action.id) ?? quoted ?? buildCapitalReductionValuation(store, action, date) : undefined;
-    const effectiveValuation = registrationApplies ? valuations?.get(registeredCapitalReductionValuationKey(holding.accountId, registered)) ?? registeredCapitalReductionValuation(registered, date) : valuation;
-    const value = effectiveValuation ? effectiveValuation.deliveredShareValue : quote ? holding.quantity * quote.close : holding.quantity === 0 ? 0 : null;
+    const loaded = action ? valuations?.get(action.id) : undefined;
+    const preConversion = action ? capitalReductionPreConversionEvidence(scopedStore, scope.accountId, capitalReductionInput(action).announcement, date, loaded) : undefined;
+    const quoted = action && quote ? buildCapitalReductionValuation(scopedStore, action, date, { price: quote.close, date: quote.asOf }, preConversion) : undefined;
+    const evidenceQuote = loaded?.status === "MARKET" && loaded.sharePrice !== null && loaded.valuationDate ? { price: loaded.sharePrice, date: loaded.valuationDate } : undefined;
+    const valuation = action ? quoted?.status === "MARKET" ? quoted : buildCapitalReductionValuation(scopedStore, action, date, evidenceQuote, preConversion) : undefined;
+    const registeredEvidence = registered ? valuations?.get(registeredCapitalReductionValuationKey(scope.accountId, registered)) : undefined;
+    const effectiveValuation = registrationApplies ? registeredCapitalReductionValuation(registered, date, capitalReductionPreConversionEvidence(scopedStore, scope.accountId, registered, date, registeredEvidence)) : valuation;
+    const hasSource = store.accounting.facts.tradeEvents.some((trade) => trade.accountId === scope.accountId && trade.ticker === scope.ticker && trade.marketCode === "TW")
+      || store.accounting.facts.positionActions.some((row) => row.accountId === scope.accountId && row.ticker === scope.ticker && row.marketCode === "TW");
+    const unexplainedHolding = !hasSource && store.accounting.projections.holdings.some((row) => row.accountId === scope.accountId && row.ticker === scope.ticker && row.currency === "TWD" && row.quantity > 0);
+    const value = unexplainedHolding ? null : effectiveValuation ? effectiveValuation.deliveredShareValue : quantity === 0 ? 0 : quote ? quantity * quote.close : null;
     if (value === null) complete = false; else stockValue += value;
   }
   // Zero-whole entitlements have no holding row; their fraction/receivable remain in effects.

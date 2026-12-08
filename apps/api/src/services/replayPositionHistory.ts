@@ -1,3 +1,5 @@
+import { compareAccountingTimestamps } from "./accountingTimestamp.js";
+import { applyCapitalReductionReplay, evaluateCapitalReduction, replayActionSource, replayTradeSource, type CapitalReductionReplayResult } from "./capitalReductionReplay.js";
 import { calculateCashCapitalReduction } from "@vakwen/domain";
 import { applyBuyToLots, allocateSellLots, roundToDecimal } from "@vakwen/domain";
 import type { Lot, MarketCode } from "@vakwen/domain";
@@ -10,6 +12,7 @@ import { reconcileDividendEntitlementsForScope, type DividendLedgerRecomputeChan
 import { recomputeSnapshotsForTicker } from "./snapshotGeneration.js";
 
 export interface ReplaySummary {
+  capitalReductionChanges?: import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
   accountId: string;
   ticker: string;
   updatedHoldings: {
@@ -45,6 +48,8 @@ export interface ReplayPositionHistoryOptions {
   marketCode?: MarketCode;
   deletedTradeEventIds?: readonly string[];
   preserveTradeCashEntries?: boolean;
+  capitalReductionOrigin?: import("@vakwen/shared-types").CapitalReductionReplayOriginDto;
+  capitalReductionBefore?: readonly import("@vakwen/shared-types").AccountCapitalReductionDto[];
 }
 
 export async function commitPositionReplay(
@@ -56,7 +61,7 @@ export async function commitPositionReplay(
 ): Promise<ReplaySummary> {
   return persistence.withTransactionWriteLock(userId, async (writer) => {
     const authoritativeStore = structuredClone(await writer.loadStore(userId));
-    const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
+    const simulation = MemoryPersistence.forAccountingReplay();
     await simulation.saveStore(structuredClone(authoritativeStore));
     const summary = await replayPositionHistory(simulation, userId, accountId, ticker, options);
     const replayedStore = await simulation.loadStore(userId);
@@ -90,6 +95,8 @@ function inferScopeMarketCode(
   return marketCode;
 }
 
+export type ReplayLotTradeInput = Pick<BookedTradeEvent, "id" | "accountId" | "ticker" | "type" | "quantity" | "unitPrice" | "tradeDate" | "tradeTimestamp" | "bookingSequence" | "commissionAmount" | "taxAmount" | "priceCurrency" | "bookedAt" | "reversalOfTradeEventId">;
+
 export interface ReplayBoundary {
   tradeDate: string;
   tradeTimestamp?: string;
@@ -103,6 +110,7 @@ export async function replayPositionHistory(
   ticker: string,
   options: ReplayPositionHistoryOptions = {},
 ): Promise<ReplaySummary> {
+  if (!(persistence instanceof MemoryPersistence) || !persistence.isAccountingReplaySimulation()) return commitPositionReplay(persistence,userId,accountId,ticker,options);
   // 1. Load all trade events for account+ticker, ordered by trade_date ASC, booking_sequence ASC
   const trades = await persistence.getTradeEventsForAccountTicker(userId, accountId, ticker, options.marketCode);
   const positionActions = await persistence.getPositionActionsForAccountTicker(userId, accountId, ticker, options.marketCode);
@@ -129,6 +137,8 @@ export async function replayPositionHistory(
   let lots: Lot[] = [];
   const allAllocations: LotAllocationProjection[] = [];
   const allCashEntries: CashLedgerEntry[] = [];
+  const capitalResults: CapitalReductionReplayResult[] = [];
+  const prefix: unknown[] = [];
   let totalRealizedPnl = 0;
   let totalCommission = 0;
   let totalTax = 0;
@@ -139,11 +149,17 @@ export async function replayPositionHistory(
 
   for (const entry of stream) {
     if (entry.kind === "action") {
-      lots = applyPositionActionToLots(lots, entry.action);
+      prefix.push(replayActionSource(entry.action));
+      if (entry.action.actionType === "CASH_CAPITAL_REDUCTION" && !entry.action.reversalOfPositionActionId && !entry.action.supersededAt) {
+        const result = evaluateCapitalReduction(lots, entry.action, prefix);
+        capitalResults.push(result);
+        lots = lots.map(lot => result.lots.find(updated => updated.id === lot.id) ?? lot);
+      } else lots = applyPositionActionToLots(lots, entry.action);
       continue;
     }
 
     const trade = entry.trade;
+    prefix.push(replayTradeSource(trade));
     // Use the trade's stored commission/tax (replay does NOT recalculate fees)
     totalCommission += trade.commissionAmount;
     totalTax += trade.taxAmount;
@@ -227,7 +243,7 @@ export async function replayPositionHistory(
         relatedTradeEventId: trade.id,
         source: "trade_settlement",
         sourceReference: trade.id,
-        bookedAt: new Date().toISOString(),
+        bookedAt: trade.bookedAt ?? trade.tradeTimestamp ?? `${trade.tradeDate}T00:00:00.000Z`,
       });
     }
   }
@@ -260,6 +276,17 @@ export async function replayPositionHistory(
   // Reconciliation is reset (matched/explained → open, note preserved) per
   // Rule B because this path represents a runtime trade mutation.
   const storeAfterReplay = await persistence.loadStore(userId);
+  const replayedTrades=new Map(trades.map(trade=>[trade.id,trade]));
+  for(const trade of storeAfterReplay.accounting.facts.tradeEvents){
+    const replayed=replayedTrades.get(trade.id);
+    if(!replayed) continue;
+    if(trade.type==="BUY" || replayed.realizedPnlAmount===undefined) delete trade.realizedPnlAmount;
+    else trade.realizedPnlAmount=replayed.realizedPnlAmount;
+    if(trade.type==="BUY" || replayed.realizedPnlCurrency===undefined) delete trade.realizedPnlCurrency;
+    else trade.realizedPnlCurrency=replayed.realizedPnlCurrency;
+  }
+  const capitalReductionChanges = applyCapitalReductionReplay(storeAfterReplay, accountId, ticker, capitalResults, options.capitalReductionOrigin, options.capitalReductionBefore);
+  await persistence.saveAccountingStore(userId, storeAfterReplay.accounting);
   const dividendDraft = structuredClone(storeAfterReplay);
   const dividendChanges = reconcileDividendEntitlementsForScope(dividendDraft, accountId, ticker, {
     reopenChangedReconciliation: true,
@@ -294,8 +321,33 @@ export async function replayPositionHistory(
     cashBalanceChange,
     lotsRecalculated: lots.length,
     affectedTradeCount: trades.length,
+    capitalReductionChanges,
     dividendLedgerChanges: appliedChanges,
   };
+}
+
+/** Pure preview fold: identical ordering/calculators, no persistence or generation writes. */
+export function previewCapitalReductionReplay(store: Pick<import("../types/store.js").Store,"accounts"|"accounting">, accountId: string, ticker: string, origin: import("@vakwen/shared-types").CapitalReductionReplayOriginDto) {
+  let lots: Lot[]=[];
+  const results: CapitalReductionReplayResult[]=[], prefix:unknown[]=[];
+  const stream=[...store.accounting.facts.tradeEvents.filter(t => t.accountId===accountId && t.ticker===ticker && t.marketCode==="TW").map(trade => ({kind:"trade" as const,trade})), ...store.accounting.facts.positionActions.filter(a => a.accountId===accountId && a.ticker===ticker && a.marketCode==="TW" && !a.reversalOfPositionActionId && !a.supersededAt).map(action => ({kind:"action" as const,action}))].sort(compareReplayEntries);
+  for (const entry of stream) {
+    if (entry.kind==="action") {
+      prefix.push(replayActionSource(entry.action));
+      if (entry.action.actionType==="CASH_CAPITAL_REDUCTION" && !entry.action.reversalOfPositionActionId && !entry.action.supersededAt) {
+        const result=evaluateCapitalReduction(lots,entry.action,prefix); results.push(result);
+        lots=lots.map(lot => result.lots.find(updated => updated.id===lot.id) ?? lot);
+      } else lots=applyPositionActionToLots(lots,entry.action);
+    } else {
+      const trade=entry.trade; prefix.push(replayTradeSource(trade));
+      if (trade.type==="BUY") lots=applyBuyToLots(lots,{id:`lot-${trade.id}`,accountId,ticker,openQuantity:trade.quantity,totalCostAmount:roundToDecimal(trade.unitPrice*trade.quantity,2)+trade.commissionAmount+trade.taxAmount,costCurrency:trade.priceCurrency,openedAt:trade.tradeDate,openedSequence:trade.bookingSequence ?? 1}).updatedLots;
+      else {
+        const sale=allocateSellLots(lots.filter(lot => lot.openQuantity>0),trade.quantity);
+        lots=lots.map(lot => sale.updatedLots.find(updated => updated.id===lot.id) ?? lot);
+      }
+    }
+  }
+  return applyCapitalReductionReplay(store,accountId,ticker,results,origin);
 }
 
 export function applyPositionActionToLots(currentLots: Lot[], action: PositionAction): Lot[] {
@@ -325,10 +377,12 @@ export function applyPositionActionToLots(currentLots: Lot[], action: PositionAc
       openedAt: action.actionDate,
       openedSequence: nextSequence,
     };
-    return [
-      ...currentLots.filter((lot) => lot.id !== stockDividendLot.id),
-      stockDividendLot,
-    ];
+    const priorLots=currentLots.filter(lot=>lot.id!==stockDividendLot.id);
+    if(stockDividendLot.openQuantity<=0) return [...priorLots,stockDividendLot];
+    const eligible=priorLots.filter(lot=>lot.accountId===action.accountId && lot.ticker===action.ticker && lot.costCurrency===stockDividendLot.costCurrency && lot.openQuantity>0);
+    const normalized=applyBuyToLots(eligible,stockDividendLot).updatedLots;
+    const normalizedById=new Map(normalized.map(lot=>[lot.id,lot]));
+    return [...priorLots.map(lot=>normalizedById.get(lot.id) ?? lot),...normalized.filter(lot=>lot.id===stockDividendLot.id)];
   }
 
   const numerator = action.ratioNumerator ?? 1;
@@ -429,7 +483,7 @@ export function deriveEligibleQuantityFromReplayStream(
 }
 
 export function buildReplayLotsBeforeBoundary(
-  trades: readonly BookedTradeEvent[],
+  trades: readonly ReplayLotTradeInput[],
   positionActions: readonly PositionAction[],
   boundary: ReplayBoundary,
 ): Lot[] {
@@ -702,8 +756,9 @@ export function compareReplayEntries(left: ReplayStreamEntry, right: ReplayStrea
 
   const leftTimestamp = left.kind === "trade" ? left.trade.tradeTimestamp ?? null : left.action.actionTimestamp ?? null;
   const rightTimestamp = right.kind === "trade" ? right.trade.tradeTimestamp ?? null : right.action.actionTimestamp ?? null;
-  if (leftTimestamp && rightTimestamp && leftTimestamp !== rightTimestamp) {
-    return leftTimestamp.localeCompare(rightTimestamp);
+  if (leftTimestamp && rightTimestamp) {
+    const timestampOrder = compareAccountingTimestamps(leftTimestamp, rightTimestamp);
+    if (timestampOrder !== 0) return timestampOrder;
   }
   if (left.kind !== right.kind && (!leftTimestamp || !rightTimestamp)) {
     return left.kind === "action" ? -1 : 1;
@@ -714,7 +769,7 @@ export function compareReplayEntries(left: ReplayStreamEntry, right: ReplayStrea
   }
   if (left.kind === "action" && right.kind === "action") {
     return (
-      (left.action.bookedAt ?? "").localeCompare(right.action.bookedAt ?? "")
+      compareAccountingTimestamps(left.action.bookedAt, right.action.bookedAt)
       || left.action.id.localeCompare(right.action.id)
     );
   }
@@ -736,8 +791,9 @@ function compareReplayEntriesWithBoundary(left: ReplayBoundaryStreamEntry, right
     : right.kind === "action"
       ? right.action.actionTimestamp ?? null
       : right.boundary.tradeTimestamp ?? null;
-  if (leftTimestamp && rightTimestamp && leftTimestamp !== rightTimestamp) {
-    return leftTimestamp.localeCompare(rightTimestamp);
+  if (leftTimestamp && rightTimestamp) {
+    const timestampOrder = compareAccountingTimestamps(leftTimestamp, rightTimestamp);
+    if (timestampOrder !== 0) return timestampOrder;
   }
   if (left.kind !== right.kind && (!leftTimestamp || !rightTimestamp)) {
     if (left.kind === "action") return -1;
@@ -751,7 +807,7 @@ function compareReplayEntriesWithBoundary(left: ReplayBoundaryStreamEntry, right
   }
   if (left.kind === "action" && right.kind === "action") {
     return (
-      (left.action.bookedAt ?? "").localeCompare(right.action.bookedAt ?? "")
+      compareAccountingTimestamps(left.action.bookedAt, right.action.bookedAt)
       || left.action.id.localeCompare(right.action.id)
     );
   }
@@ -775,9 +831,9 @@ export function compareTrades(
   right: Pick<BookedTradeEvent, "id" | "tradeDate" | "tradeTimestamp" | "bookingSequence" | "bookedAt">,
 ): number {
   return (
-    (left.tradeTimestamp ?? "").localeCompare(right.tradeTimestamp ?? "")
+    compareAccountingTimestamps(left.tradeTimestamp, right.tradeTimestamp)
     || (left.bookingSequence ?? 0) - (right.bookingSequence ?? 0)
-    || (left.bookedAt ?? "").localeCompare(right.bookedAt ?? "")
+    || compareAccountingTimestamps(left.bookedAt, right.bookedAt)
     || left.id.localeCompare(right.id)
   );
 }

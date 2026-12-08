@@ -1486,17 +1486,18 @@ describe("portfolio (transactions, holdings, recompute)", () => {
 
   it("releases idempotency key when persistence fails", async () => {
     const originalWriteLock = app.persistence.withTransactionWriteLock.bind(app.persistence);
+    const before = structuredClone((await app.persistence.loadStore("user-1")).accounting);
     let failOnce = true;
     app.persistence.withTransactionWriteLock = (async (ownerUserId, execute) => originalWriteLock(
       ownerUserId,
       async (writer) => execute({
         ...writer,
-        saveReplayedPositionScope: async (...args) => {
+        saveCapitalReductionStore: async (...args) => {
           if (failOnce) {
             failOnce = false;
             throw new Error("forced save failure");
           }
-          return writer.saveReplayedPositionScope(...args);
+          return writer.saveCapitalReductionStore(...args);
         },
       }),
     )) as typeof app.persistence.withTransactionWriteLock;
@@ -1509,6 +1510,7 @@ describe("portfolio (transactions, holdings, recompute)", () => {
         payload: transactionPayload({ quantity: 1 }),
       });
       expect(first.statusCode).toBe(500);
+      expect((await app.persistence.loadStore("user-1")).accounting).toEqual(before);
 
       const second = await app.inject({
         method: "POST",
@@ -1517,6 +1519,12 @@ describe("portfolio (transactions, holdings, recompute)", () => {
         payload: transactionPayload({ quantity: 1 }),
       });
       expect(second.statusCode).toBe(200);
+      const after = (await app.persistence.loadStore("user-1")).accounting;
+      expect(after.facts.tradeEvents).toHaveLength(before.facts.tradeEvents.length + 1);
+      const posted = after.facts.tradeEvents.find(row => row.id === second.json().id)!;
+      expect(posted).toMatchObject({ quantity: 1, type: "BUY" });
+      expect(after.facts.cashLedgerEntries.filter(row => row.relatedTradeEventId === posted.id)).toEqual([expect.objectContaining({ amount: -(posted.quantity * posted.unitPrice + posted.commissionAmount + posted.taxAmount) })]);
+      expect(after.projections.holdings.find(row => row.ticker === posted.ticker)?.quantity).toBe(1);
     } finally {
       app.persistence.withTransactionWriteLock = originalWriteLock;
     }

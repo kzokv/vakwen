@@ -1,3 +1,4 @@
+import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import { capitalReductionEffectsAtDate } from "./capitalReductionReporting.js";
 import type { FastifyInstance } from "fastify";
 import type {
@@ -333,7 +334,7 @@ function buildCurrentOpenStartDateByScope(
       (left, right) =>
         left.tradeDate.localeCompare(right.tradeDate)
         || (left.bookingSequence ?? 0) - (right.bookingSequence ?? 0)
-        || (left.tradeTimestamp ?? "").localeCompare(right.tradeTimestamp ?? "")
+        || compareAccountingTimestamps(left.tradeTimestamp, right.tradeTimestamp)
         || left.id.localeCompare(right.id),
     );
     let quantity = 0;

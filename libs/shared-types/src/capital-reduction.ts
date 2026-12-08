@@ -99,6 +99,9 @@ export interface CapitalReductionValuationDto {
 }
 export interface CapitalReductionGenerationDto {
   status: "stale" | "queued" | "running" | "failed" | "current";
+  sourceDigest?: string;
+  completedSourceDigest?: string;
+  token?: string;
   fromDate: string;
   updatedAt: string;
   error?: string;
@@ -114,8 +117,11 @@ export interface CapitalReductionRevisionDto {
   calculation: CapitalReductionCalculationDto;
   reconciliation: CapitalReductionReconciliationDto;
   supersededFactIds: string[];
+  dependentCapitalReductions?: CapitalReductionDependentChangeDto[];
+  replayAuditId?: string;
 }
 export interface AccountCapitalReductionDto {
+  derivation?: CapitalReductionDerivationDto;
   id: string;
   accountId: string;
   ticker: string;
@@ -129,6 +135,8 @@ export interface AccountCapitalReductionDto {
   generation: CapitalReductionGenerationDto;
 }
 export interface CapitalReductionPreviewDto {
+  dependentCapitalReductions?: CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?: string;
   previewId: string;
   fingerprint: string;
   confirmationDigest: string;
@@ -195,4 +203,67 @@ export interface CapitalReductionAnnouncementGenerationDto {
 /** Canonical parent link on cash-ledger wire records; sourceReference identifies one effect. */
 export interface CapitalReductionCashEffectLinkDto {
   relatedCapitalReductionId?: string;
+}
+
+export type CapitalReductionReplayOriginDto = { operationId: string } & (
+  | { kind: "CAPITAL_REDUCTION"; actionId: string; revision: number }
+  | { kind: "TRADE_POST"; tradeEventIds: string[] }
+  | { kind: "POSTED_TRANSACTION_MUTATION"; previewId: string; runId: string }
+  | { kind: "RECOMPUTE"; jobId: string }
+  | { kind: "POSITION_ACTION"; positionActionId: string }
+  | { kind: "DIVIDEND_MUTATION"; ledgerEntryIds: string[] }
+  | { kind: "MAINTENANCE"; replayRunId: string }
+  | { kind: "LEGACY_REPAIR"; repairKey: string }
+);
+export interface CapitalReductionDerivationDto {
+  revision: number;
+  sourceDigest: string;
+  projectionDigest: string;
+  originAuditId: string;
+  origin: CapitalReductionReplayOriginDto;
+  computedAt: string;
+}
+export interface CapitalReductionProjectionSnapshotDto {
+  calculation: CapitalReductionCalculationDto;
+  reconciliation: CapitalReductionReconciliationDto;
+}
+export interface CapitalReductionDependentChangeDto {
+  actionId: string; accountId: string; ticker: string; eventId: string;
+  sourceRevision: number; announcementVersion: number;
+  accountName?: string; officialReference?: string; conversionDate?: string;
+  evidenceReferences: string[]; receiptIds: string[];
+  beforeDerivationRevision: number; afterDerivationRevision: number;
+  beforeSourceDigest: string; afterSourceDigest: string;
+  before: CapitalReductionProjectionSnapshotDto;
+  after: CapitalReductionProjectionSnapshotDto;
+  cashDeltaAmount: number; feeDeltaAmount: number;
+  snapshotFromDate: string;
+}
+
+export interface CapitalReductionTradePreviewDto {
+  previewId: string;
+  dependentCapitalReductions: CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest: string;
+  confirmationDigest: string;
+  confirmationSummary?: string;
+  expiresAt: string;
+}
+export interface TradeConfirmationProofDto {
+  capitalReductionPreviewId?: string;
+  capitalReductionDependencyDigest?: string;
+  capitalReductionConfirmationDigest?: string;
+}
+
+/** Issued dependent-effects review for a dividend or position-action source mutation. */
+export interface CapitalReductionSourceMutationPreviewDto extends CapitalReductionTradePreviewDto {
+  positionActionPreview?: {
+    accountId:string;
+    ticker:string;
+    actionType:"SPLIT"|"REVERSE_SPLIT";
+    beforeQuantity:number;
+    afterQuantity:number;
+    fractionalQuantity:number;
+    blocked:boolean;
+    blockingReason:"cash_in_lieu_required"|null;
+  };
 }

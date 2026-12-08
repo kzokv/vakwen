@@ -1,4 +1,6 @@
-import { generateCurrencyWalletSnapshots } from "./currencyWalletSnapshotGeneration.js";
+import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
+import { generateSnapshotReplacement } from "./capitalReductionSnapshotOrchestration.js";
+import { getCapitalReductionApplicability } from "./capitalReductionApplicability.js";
 import { consumeCapitalReductionGenerationFailure } from "./capitalReductionGenerationControl.js";
 import { capitalReductionInputSchema, capitalReductionAnnouncementInputSchema } from "../validation/capitalReduction.js";
 import { capitalReductionValuation, loadCapitalReductionValuations } from "./capitalReductionValuation.js";
@@ -11,13 +13,13 @@ import type { CapitalReductionFacts } from "../types/capitalReduction.js";
 import { routeError } from "../lib/routeError.js";
 import { MemoryPersistence } from "../persistence/memory.js";
 import { buildReplayLotsBeforeBoundary, replayPositionHistory } from "./replayPositionHistory.js";
-import { recomputeSnapshotsForTicker } from "./snapshotGeneration.js";
+import { buildHoldingSnapshotBatch, recomputeSnapshotsForTicker } from "./snapshotGeneration.js";
 
 export interface CapitalReductionContext {
   ownerUserId: string;
   actorId: string;
   /** Effective access is rechecked inside the writer lock, including on retries. */
-  authorize: () => Promise<string>;
+  authorize: (reader?: import("../persistence/types.js").TransactionAuthorizationReader) => Promise<string>;
   publish?: (change: { accountId: string; ticker: string; actionId: string; generationStatus: string; kind: "action" | "announcement" }) => Promise<void>;
 }
 function canonical(value: unknown): unknown {
@@ -29,10 +31,10 @@ function hash(value: unknown): string { return createHash("sha256").update(JSON.
 function state(store: Store): CapitalReductionFacts {
   return store.accounting.facts.capitalReductions ??= { announcements: [], actions: [], previews: [] };
 }
-async function accountingDigest(persistence: Persistence, store: Store): Promise<string> {
+async function accountingDigest(persistence: Pick<Persistence,"getAccountAccountingRevision">, store: Store): Promise<string> {
   const facts = { ...store.accounting.facts, capitalReductions: undefined };
   const revisions = await Promise.all(store.accounts.map(async (account) => [account.id, await persistence.getAccountAccountingRevision(store.userId, account.id)]));
-  return hash({ revisions, accounts: store.accounts, facts, actions: state(store).actions.map((action) => [action.id, action.revision]) });
+  return hash({ revisions, accounts: store.accounts, facts, actions: state(store).actions.map((action) => [action.id, action.revision, action.derivation?.revision, action.derivation?.sourceDigest, action.derivation?.projectionDigest]) });
 }
 function latest(action: AccountCapitalReductionDto) { return action.revisions[action.revisions.length - 1]; }
 function assertScope(store: Store, input: Pick<CapitalReductionInputDto, "accountId" | "ticker" | "announcement">): void {
@@ -53,7 +55,7 @@ export async function listCapitalReductions(persistence: Persistence, context: C
   };
 }
 
-async function prepare(persistence: Persistence, store: Store, input: CapitalReductionInputDto, actorId: string) {
+async function prepare(persistence: Pick<Persistence,"getDailyBarsForTickerMarket">, store: Store, input: CapitalReductionInputDto, actorId: string, reservation?: { actionId: string; bookedAt: string; operationId: string }) {
   assertScope(store, input);
   const facts = state(store);
   const current = facts.actions.find((action) => action.accountId === input.accountId && action.eventId === input.announcement.eventId);
@@ -62,8 +64,9 @@ async function prepare(persistence: Persistence, store: Store, input: CapitalRed
   if (input.operation === "RESTORE" && current?.status !== "VOIDED") throw routeError(409, "capital_reduction_not_voided", "Only a voided history can be restored");
   if (current?.status === "VOIDED" && !["RESTORE", "VOID"].includes(input.operation)) throw routeError(409, "capital_reduction_voided", "Restore the voided history first");
   const terms = input.announcement;
+  const conversionTimestamp = terms.conversionTimestamp ? normalizeExecutableAccountingTimestamp(terms.conversionTimestamp) : undefined;
   const taipeiDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-  if (input.operation !== "VOID" && (terms.conversionDate > taipeiDate || (terms.conversionTimestamp && Date.parse(terms.conversionTimestamp) > Date.now()))) throw routeError(409,"capital_reduction_not_effective","Register announcement terms first; financial posting is available after conversion becomes effective in Taiwan");
+  if (input.operation !== "VOID" && (terms.conversionDate > taipeiDate || (conversionTimestamp && compareAccountingTimestamps(conversionTimestamp, new Date().toISOString()) > 0))) throw routeError(409,"capital_reduction_not_effective","Register announcement terms first; financial posting is available after conversion becomes effective in Taiwan");
   if ([...input.repaymentReceipts.map((receipt) => receipt.receivedDate), ...(input.fractionSettlement ? [input.fractionSettlement.receivedDate] : []), ...(input.fractionAdjustments ?? []).map((adjustment) => adjustment.occurredDate)].some((date) => date>taipeiDate)) throw routeError(409,"capital_reduction_future_settlement","Only actual settlement components on or before today in Taiwan may be confirmed");
   if (facts.announcements.some((row) => row.eventId === terms.eventId && (row.ticker !== terms.ticker || row.venue !== terms.venue))) throw routeError(409,"announcement_identity_conflict","Announcement identity belongs to another security or venue");
   const existingVersion = facts.announcements.find((row) => row.eventId === terms.eventId && row.version === terms.version);
@@ -86,19 +89,19 @@ async function prepare(persistence: Persistence, store: Store, input: CapitalRed
       if (linked.some((row) => evidence.has(row.evidenceReference))) throw routeError(409, "duplicate_settlement_evidence", "Settlement evidence already belongs to another account action");
     }
   }
-  const actionId = current?.id ?? `capital-reduction-${randomUUID()}`;
+  const actionId = current?.id ?? reservation?.actionId ?? `capital-reduction-${randomUUID()}`;
   const conversionActionId = `pa-${actionId}`;
   const draft = structuredClone(store);
   draft.accounting.facts.positionActions = draft.accounting.facts.positionActions.filter((action) => action.id !== conversionActionId);
   const trades = draft.accounting.facts.tradeEvents.filter((trade) => trade.accountId === input.accountId && trade.ticker === input.ticker && trade.marketCode === "TW");
   const actions = draft.accounting.facts.positionActions.filter((action) => action.accountId === input.accountId && action.ticker === input.ticker && action.marketCode === "TW");
-  const lots = buildReplayLotsBeforeBoundary(trades, actions, { tradeDate: terms.conversionDate, tradeTimestamp: terms.conversionTimestamp ? new Date(terms.conversionTimestamp).toISOString() : undefined }).map((lot) => ({ ...lot, id: lot.id.replace(/^boundary-lot-/, "lot-") }));
+  const lots = buildReplayLotsBeforeBoundary(trades, actions, { tradeDate: terms.conversionDate, tradeTimestamp: conversionTimestamp }).map((lot) => ({ ...lot, id: lot.id.replace(/^boundary-lot-/, "lot-") }));
   const calculation = calculateCashCapitalReduction({ lots, ...terms, confirmedWholeQuantity: input.confirmedWholeQuantity });
   const reconciliation = calculateCapitalReductionSettlement(calculation, input);
   const supersededFactIds = current ? [conversionActionId, ...latest(current).input.repaymentReceipts.map((receipt) => receipt.id), ...(latest(current).input.fractionSettlement ? [latest(current).input.fractionSettlement!.id] : []), ...(latest(current).input.fractionAdjustments ?? []).map((row) => row.id)] : [];
   if (input.operation !== "VOID") draft.accounting.facts.positionActions.push({
     id: conversionActionId, accountId: input.accountId, ticker: input.ticker, marketCode: "TW", actionType: "CASH_CAPITAL_REDUCTION", actionDate: terms.conversionDate,
-    actionTimestamp: terms.conversionTimestamp ? new Date(terms.conversionTimestamp).toISOString() : undefined, bookedAt: new Date().toISOString(), quantity: calculation.wholeQuantity,
+    actionTimestamp: conversionTimestamp, bookedAt: reservation?.bookedAt ?? new Date().toISOString(), quantity: calculation.wholeQuantity,
     capitalReduction: input, source: "capital_reduction", sourceReference: actionId,
   });
   draft.accounting.facts.cashLedgerEntries = draft.accounting.facts.cashLedgerEntries.filter((entry) => entry.relatedCapitalReductionId !== actionId);
@@ -113,114 +116,129 @@ async function prepare(persistence: Persistence, store: Store, input: CapitalRed
       if (receipt.feeCashPaidAmount>0) draft.accounting.facts.cashLedgerEntries.push({id:`cr-fraction-fee-${actionId}-${receipt.id}`,userId:store.userId,accountId:input.accountId,entryDate:receipt.occurredDate,entryType:"CAPITAL_REDUCTION_FEE_PAYMENT",amount:-receipt.feeCashPaidAmount,currency:"TWD",source:"capital_fraction_fee_payment",relatedCapitalReductionId:actionId,sourceReference:`cr-fraction-fee-${actionId}-${receipt.id}`});
     }
   }
+  const revision = (current?.revision ?? 0) + 1;
+  const now = new Date().toISOString();
+  const action: AccountCapitalReductionDto = {
+    id: actionId, accountId: input.accountId, ticker: input.ticker, eventId: terms.eventId, revision, status: input.operation === "VOID" ? "VOIDED" : "POSTED",
+    revisions: [...(current?.revisions ?? []), { revision, operation: input.operation, actorId, confirmedAt: now, reason: input.reason, input: structuredClone(input), calculation, reconciliation, supersededFactIds }],
+    derivation: current?.derivation, calculation, reconciliation, valuation: {} as CapitalReductionValuationDto,
+    generation: { status: "stale", fromDate: current ? [terms.suspensionStartDate, terms.conversionDate, latest(current).input.announcement.suspensionStartDate, latest(current).input.announcement.conversionDate].sort()[0] : [terms.suspensionStartDate, terms.conversionDate].sort()[0], updatedAt: now, retryable: true },
+  };
+  action.valuation = capitalReductionValuation(action);
+  const nextFacts = state(draft);
+  nextFacts.actions = [...nextFacts.actions.filter((row) => row.id !== actionId), action];
+  if (!existingVersion) nextFacts.announcements.push(structuredClone(terms));
   // Replay the complete subsequent history before committing any source or projection.
-  const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
+  const simulation = MemoryPersistence.forAccountingReplay();
   await simulation.saveStore(draft);
-  await replayPositionHistory(simulation, store.userId, input.accountId, input.ticker, { marketCode: "TW" });
+  const replay = await replayPositionHistory(simulation, store.userId, input.accountId, input.ticker, { marketCode: "TW",
+    capitalReductionOrigin: { kind:"CAPITAL_REDUCTION", operationId:reservation?.operationId ?? actionId, actionId, revision },
+    capitalReductionBefore: state(store).actions,
+  });
   const replayed = await simulation.loadStore(store.userId);
   const laterSales = replayed.accounting.facts.tradeEvents.filter((trade) => trade.accountId === input.accountId && trade.ticker === input.ticker && trade.type === "SELL" && trade.tradeDate >= terms.conversionDate).map((trade) => {
     const priorCost = store.accounting.projections.lotAllocations.filter((row) => row.tradeEventId === trade.id).reduce((sum, row) => sum + row.allocatedCostAmount, 0);
     const nextCost = replayed.accounting.projections.lotAllocations.filter((row) => row.tradeEventId === trade.id).reduce((sum, row) => sum + row.allocatedCostAmount, 0);
     return { tradeEventId: trade.id, priorCostAmount: priorCost, nextCostAmount: nextCost, differenceAmount: roundToDecimal(nextCost - priorCost, 2) };
   });
-  const revision = (current?.revision ?? 0) + 1;
-  const now = new Date().toISOString();
-  const action: AccountCapitalReductionDto = {
-    id: actionId, accountId: input.accountId, ticker: input.ticker, eventId: terms.eventId, revision, status: input.operation === "VOID" ? "VOIDED" : "POSTED",
-    revisions: [...(current?.revisions ?? []), { revision, operation: input.operation, actorId, confirmedAt: now, reason: input.reason, input: structuredClone(input), calculation, reconciliation, supersededFactIds }],
-    calculation, reconciliation, valuation: {} as CapitalReductionValuationDto,
-    generation: { status: "stale", fromDate: current ? [terms.suspensionStartDate, terms.conversionDate, latest(current).input.announcement.suspensionStartDate, latest(current).input.announcement.conversionDate].sort()[0] : [terms.suspensionStartDate, terms.conversionDate].sort()[0], updatedAt: now, retryable: true },
-  };
-  action.valuation = capitalReductionValuation(action);
-  const nextFacts = state(replayed);
-  nextFacts.actions = [...nextFacts.actions.filter((row) => row.id !== actionId), action];
-  if (!existingVersion) nextFacts.announcements.push(structuredClone(terms));
-  action.valuation = (await loadCapitalReductionValuations(replayed, persistence)).get(action.id) ?? capitalReductionValuation(action);
-  return { draft: replayed, action, current, lots, calculation, reconciliation, supersededFactIds, laterSales };
+  const replayedAction = state(replayed).actions.find(row => row.id === actionId)!;
+  const dependentCapitalReductions = (replay.capitalReductionChanges ?? []).filter(change => change.actionId !== actionId);
+  const originRevision = replayedAction.revisions.at(-1)!;
+  originRevision.dependentCapitalReductions = structuredClone(dependentCapitalReductions);
+  originRevision.replayAuditId = replayedAction.derivation?.originAuditId;
+  replayedAction.valuation = (await loadCapitalReductionValuations(replayed, persistence)).get(actionId) ?? capitalReductionValuation(replayedAction);
+  return { draft: replayed, action:replayedAction, current, lots, calculation:replayedAction.calculation, reconciliation:replayedAction.reconciliation, supersededFactIds, laterSales, dependentCapitalReductions };
 }
 
 export async function previewCapitalReduction(persistence: Persistence, context: CapitalReductionContext, input: CapitalReductionInputDto): Promise<CapitalReductionPreviewDto> {
   input = capitalReductionInputSchema.parse(input);
   return persistence.withTransactionWriteLock(context.ownerUserId, async (writer) => {
-    const accessDigest = await context.authorize();
+    const accessDigest = await context.authorize(writer);
     const store = structuredClone(await writer.loadStore(context.ownerUserId));
     assertScope(store, input);
-    const accounting = await accountingDigest(persistence, store), previewId = randomUUID(), expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
-    const fingerprint = hash({ actor: context.actorId, owner: context.ownerUserId, input, accounting, accessDigest, expiresAt });
+    const accounting = await accountingDigest(writer, store), previewId = randomUUID(), expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+    const prior = state(store).actions.find(action => action.accountId === input.accountId && action.eventId === input.announcement.eventId);
+    const reservation = { actionId: prior?.id ?? `capital-reduction-${randomUUID()}`, bookedAt:store.accounting.facts.positionActions.find(action => action.sourceReference === prior?.id)?.bookedAt ?? new Date().toISOString(), operationId:previewId };
+    let fingerprint = hash({ actor: context.actorId, owner: context.ownerUserId, input, accounting, accessDigest, expiresAt, reservation });
     let prepared: Awaited<ReturnType<typeof prepare>> | undefined;
     const blockers: CapitalReductionPreviewDto["blockers"] = [];
-    try { prepared = await prepare(persistence, store, input, context.actorId); } catch (error) { blockers.push({ code: (error as { code?: string }).code ?? "invalid_capital_reduction", message: error instanceof Error ? error.message : String(error) }); }
+    try { prepared = await prepare(writer, store, input, context.actorId, reservation); } catch (error) { blockers.push({ code: (error as { code?: string }).code ?? "invalid_capital_reduction", message: error instanceof Error ? error.message : String(error) }); }
     const snapshotDates = new Set<string>();
     let snapshotOffset = 0;
     while (true) {
-      const snapshots = await persistence.listHoldingSnapshots(context.ownerUserId, { accountIds: [input.accountId], pairs: [{ accountId: input.accountId, ticker: input.ticker, marketCode: "TW" }], startDate: prepared?.action.generation.fromDate ?? input.announcement.conversionDate, includeProvisional: true, limit: 1000, offset: snapshotOffset });
+      const snapshots = await writer.listHoldingSnapshots(context.ownerUserId, { accountIds: [input.accountId], pairs: [{ accountId: input.accountId, ticker: input.ticker, marketCode: "TW" }], startDate: prepared?.action.generation.fromDate ?? input.announcement.conversionDate, includeProvisional: true, limit: 1000, offset: snapshotOffset });
       for (const snapshot of snapshots.rows) snapshotDates.add(snapshot.snapshotDate);
       snapshotOffset += snapshots.rows.length;
       if (!snapshots.rows.length || snapshotOffset >= snapshots.total) break;
     }
-    const confirmationSummary = `${input.operation} ${input.ticker} account ${input.accountId}: ${prepared?.calculation.wholeQuantity ?? input.confirmedWholeQuantity} whole shares; repayment ${prepared?.calculation.grossRepaymentAmount ?? "unavailable"} TWD; ${input.repaymentReceipts.length} receipts; ${input.reason}`;
+    const capitalReductionDependencyDigest = hash(prepared?.dependentCapitalReductions ?? []);
+    fingerprint = hash({ fingerprint, capitalReductionDependencyDigest });
+    const confirmationSummary = `${input.operation} ${input.ticker} account ${input.accountId}: ${prepared?.calculation.wholeQuantity ?? input.confirmedWholeQuantity} whole shares; repayment ${prepared?.calculation.grossRepaymentAmount ?? "unavailable"} TWD; ${input.repaymentReceipts.length} receipts; ${input.reason}; dependent events ${prepared?.dependentCapitalReductions.length ?? 0}; digest ${capitalReductionDependencyDigest}`;
     const preview: CapitalReductionPreviewDto = {
+      dependentCapitalReductions:prepared?.dependentCapitalReductions ?? [], capitalReductionDependencyDigest,
       previewId, fingerprint, confirmationDigest: hash({ previewId, fingerprint, confirmationSummary }), confirmationSummary, expiresAt, input,
       calculation: prepared?.calculation ?? null, reconciliation: prepared?.reconciliation ?? null, valuation: prepared?.action.valuation ?? null,
-      priorAction: prepared?.current,
+      priorAction: prepared?.current ? structuredClone(prepared.current) : undefined,
       eligibleLots: prepared?.lots ?? [], supersededFactIds: prepared?.supersededFactIds ?? [], laterSales: prepared?.laterSales ?? [],
       affectedSnapshotDates: [...snapshotDates].sort(),
       cashDifferenceAmount: prepared ? roundToDecimal((input.operation === "VOID" ? 0 : prepared.reconciliation.cashAmount) - (prepared.current?.reconciliation.cashAmount ?? 0), 2) : 0,
       receivableDifferenceAmount: prepared ? roundToDecimal((input.operation === "VOID" ? 0 : prepared.reconciliation.outstandingRepaymentAmount) - (prepared.current?.reconciliation.outstandingRepaymentAmount ?? 0), 2) : 0,
       warnings: prepared?.action.valuation.totalAssetValue === null ? ["Valuation is incomplete; affected totals and returns must be withheld"] : [], blockers,
     };
-    state(store).previews.push({ actorId: context.actorId, accessDigest, accountingDigest: accounting, preview });
+    state(store).previews.push({ actorId: context.actorId, accessDigest, accountingDigest: accounting, preview, reservation });
     await writer.saveCapitalReductionStore(context.ownerUserId, store);
     return preview;
   });
 }
 export async function confirmCapitalReduction(persistence: Persistence, context: CapitalReductionContext, confirmation: CapitalReductionConfirmDto): Promise<AccountCapitalReductionDto> {
   const result = await persistence.withTransactionWriteLock(context.ownerUserId, async (writer) => {
-    const access = await context.authorize();
+    const access = await context.authorize(writer);
     const store = structuredClone(await writer.loadStore(context.ownerUserId));
     const record = state(store).previews.find((row) => row.preview.previewId === confirmation.previewId && row.actorId === context.actorId);
     if (!record) throw routeError(404, "capital_reduction_preview_not_found", "Preview not found");
     const preview = record.preview;
     if (confirmation.confirmed !== true || confirmation.fingerprint !== preview.fingerprint || confirmation.confirmationDigest !== preview.confirmationDigest || confirmation.confirmationSummary !== preview.confirmationSummary || record.accessDigest !== access) throw routeError(409, "capital_reduction_confirmation_mismatch", "Confirm the exact authorized preview");
     if (record.result) return record.result;
-    if (Date.parse(preview.expiresAt) <= Date.now() || await accountingDigest(persistence, store) !== record.accountingDigest) throw routeError(409, "capital_reduction_preview_stale", "Accounting or preview expiry changed; request a new preview");
+    if (Date.parse(preview.expiresAt) <= Date.now() || await accountingDigest(writer, store) !== record.accountingDigest) throw routeError(409, "capital_reduction_preview_stale", "Accounting or preview expiry changed; request a new preview");
     if (preview.blockers.length) throw routeError(409, "capital_reduction_blocked", "Resolve preview blockers before confirmation");
-    const prepared = await prepare(persistence, store, preview.input, context.actorId);
-    state(prepared.draft).previews.find((row) => row.preview.previewId === confirmation.previewId)!.result = prepared.action;
+    const prepared = await prepare(writer, store, preview.input, context.actorId, record.reservation);
+    state(prepared.draft).previews.find((row) => row.preview.previewId === confirmation.previewId)!.result = structuredClone(prepared.action);
     await writer.saveCapitalReductionStore(context.ownerUserId, prepared.draft, true);
     return prepared.action;
   });
   await context.publish?.({accountId:result.accountId,ticker:result.ticker,actionId:result.id,generationStatus:result.generation.status,kind:"action"}).catch(() => undefined);
   return result;
 }
-export async function retryCapitalReductionGeneration(persistence: Persistence, context: CapitalReductionContext, actionId: string, options: { generateSnapshots?: typeof recomputeSnapshotsForTicker } = {}): Promise<AccountCapitalReductionDto> {
-  await persistence.withTransactionWriteLock(context.ownerUserId, async (writer) => {
-    await context.authorize();
-    const store = structuredClone(await writer.loadStore(context.ownerUserId));
-    const action = state(store).actions.find((row) => row.id === actionId);
-    if (!action || !store.accounts.some((account) => account.id === action.accountId)) throw routeError(404, "capital_reduction_not_found", "Action not found");
-    action.generation = { ...action.generation, status: "queued", updatedAt: new Date().toISOString(), retryable: true };
-    await writer.saveCapitalReductionStore(context.ownerUserId, store);
-  });
-  const result = await persistence.withTransactionWriteLock(context.ownerUserId, async (writer) => {
-    await context.authorize();
-    const store = structuredClone(await writer.loadStore(context.ownerUserId));
-    const action = state(store).actions.find((row) => row.id === actionId);
-    if (!action || !store.accounts.some((account) => account.id === action.accountId)) throw routeError(404, "capital_reduction_not_found", "Action not found");
-    action.generation = { ...action.generation, status: "running", updatedAt: new Date().toISOString(), retryable: true };
-    await writer.saveCapitalReductionStore(context.ownerUserId, store);
-    try {
-      if (consumeCapitalReductionGenerationFailure(context.ownerUserId, action.id)) throw new Error("Synthetic capital-reduction snapshot dependency failure");
-      await (options.generateSnapshots ?? recomputeSnapshotsForTicker)(context.ownerUserId, action.accountId, action.ticker, action.generation.fromDate, persistence, "TW");
-      await generateCurrencyWalletSnapshots(context.ownerUserId,persistence);
-      action.generation = { ...action.generation, status: "current", updatedAt: new Date().toISOString(), retryable: false, error: undefined };
-    } catch (error) {
-      action.generation = { ...action.generation, status: "failed", updatedAt: new Date().toISOString(), retryable: true, error: error instanceof Error ? error.message : String(error) };
-    }
-    await writer.saveCapitalReductionStore(context.ownerUserId, store);
-    return action;
-  });
-  await context.publish?.({accountId:result.accountId,ticker:result.ticker,actionId:result.id,generationStatus:result.generation.status,kind:"action"}).catch(() => undefined);
+function announcementApplies(store: Store, accountId: string, terms: CapitalReductionAnnouncementDto): boolean {
+  if (state(store).actions.some(a => a.accountId===accountId && a.eventId===terms.eventId && a.status==="POSTED")) return false;
+  return getCapitalReductionApplicability({accountId,ticker:terms.ticker,announcement:terms,actions:state(store).actions,asOf:new Date().toISOString(),lotsBeforeBoundary:boundary => buildReplayLotsBeforeBoundary(
+    store.accounting.facts.tradeEvents.filter(t => t.accountId===accountId && t.ticker===terms.ticker && t.marketCode==="TW"),
+    store.accounting.facts.positionActions.filter(a => a.accountId===accountId && a.ticker===terms.ticker && a.marketCode==="TW"),boundary)}).applicable;
+}
+async function generateCapitalReductionScope(persistence: Persistence, context: CapitalReductionContext, accountId: string, ticker: string,
+  announcement?: {eventId:string;version:number}, options: {generateSnapshots?:typeof recomputeSnapshotsForTicker} = {}): Promise<void> {
+  const store=await persistence.loadStore(context.ownerUserId);
+  if(announcement){const terms=state(store).announcements.find(a=>a.eventId===announcement.eventId&&a.version===announcement.version);if(!terms || !announcementApplies(store,accountId,terms)) return;}
+  const fromDate=[...state(store).actions.filter(a=>a.accountId===accountId&&a.ticker===ticker).map(a=>a.generation.fromDate),...(state(store).announcementGenerations ?? []).filter(g=>g.accountId===accountId).map(g=>g.generation.fromDate)].sort()[0] ?? "1970-01-01";
+  try {
+    await generateSnapshotReplacement(persistence,{ownerUserId:context.ownerUserId,scope:{accountId,ticker,marketCode:"TW"},fromDate,generationRunId:randomUUID(),generatedAt:new Date().toISOString(),force:false,mode:"capital",authorize:context.authorize,beforeBuild:async captured=>{
+      if(state(captured).actions.some(action=>action.accountId===accountId&&action.ticker===ticker&&consumeCapitalReductionGenerationFailure(context.ownerUserId,action.id))) throw new Error("Synthetic capital-reduction snapshot dependency failure");
+      if(options.generateSnapshots){const staging=MemoryPersistence.forAccountingReplay();await staging.saveStore(captured);await options.generateSnapshots(context.ownerUserId,accountId,ticker,fromDate,staging,"TW");}
+    }},{buildHoldingSnapshotBatch,buildReplayLotsBeforeBoundary});
+  } catch(error) {
+    const status=(error as {statusCode?:number}).statusCode;
+    if(status===401 || status===403 || status===404) throw error;
+    // A build failure is durably recorded by the neutral orchestrator.
+  }
+}
+export async function retryCapitalReductionGeneration(persistence: Persistence, context: CapitalReductionContext, actionId: string, options: {generateSnapshots?:typeof recomputeSnapshotsForTicker} = {}): Promise<AccountCapitalReductionDto> {
+  await context.authorize();
+  const before=await persistence.loadStore(context.ownerUserId);
+  const action=state(before).actions.find(a => a.id===actionId);
+  if (!action) throw routeError(404,"capital_reduction_not_found","Action not found");
+  await generateCapitalReductionScope(persistence,context,action.accountId,action.ticker,undefined,options);
+  const result=state(await persistence.loadStore(context.ownerUserId)).actions.find(a => a.id===actionId)!;
+  await context.publish?.({accountId:result.accountId,ticker:result.ticker,actionId:result.id,generationStatus:result.generation.status,kind:"action"}).catch(()=>undefined);
   return result;
 }
 
@@ -236,10 +254,10 @@ function validateAnnouncement(store: Store, announcement: CapitalReductionAnnoun
 export async function previewCapitalReductionAnnouncement(persistence: Persistence, context: CapitalReductionContext, input: CapitalReductionAnnouncementInputDto): Promise<CapitalReductionAnnouncementPreviewDto> {
   input = capitalReductionAnnouncementInputSchema.parse(input);
   return persistence.withTransactionWriteLock(context.ownerUserId, async (writer) => {
-    const accessDigest = await context.authorize();
+    const accessDigest = await context.authorize(writer);
     const store = structuredClone(await writer.loadStore(context.ownerUserId));
     assertScope(store,{ ...input, ticker: input.announcement.ticker });
-    const accounting = await accountingDigest(persistence,store), previewId = randomUUID(), expiresAt = new Date(Date.now()+15*60_000).toISOString();
+    const accounting = await accountingDigest(writer,store), previewId = randomUUID(), expiresAt = new Date(Date.now()+15*60_000).toISOString();
     const fingerprint = hash({ actor: context.actorId, owner: context.ownerUserId, input, accessDigest, accounting, expiresAt });
     const confirmationSummary = `Publish ${input.announcement.ticker} announcement ${input.announcement.eventId} version ${input.announcement.version}; source ${input.announcement.sourceUrl}; ${input.reason}`;
     const blockers: CapitalReductionAnnouncementPreviewDto["blockers"] = [];
@@ -252,14 +270,14 @@ export async function previewCapitalReductionAnnouncement(persistence: Persisten
 }
 export async function confirmCapitalReductionAnnouncement(persistence: Persistence, context: CapitalReductionContext, confirmation: CapitalReductionConfirmDto): Promise<CapitalReductionAnnouncementDto> {
   return persistence.withTransactionWriteLock(context.ownerUserId, async(writer) => {
-    const access = await context.authorize();
+    const access = await context.authorize(writer);
     const store = structuredClone(await writer.loadStore(context.ownerUserId));
     const record = state(store).announcementPreviews?.find((row) => row.actorId===context.actorId && row.preview.previewId===confirmation.previewId);
     if (!record) throw routeError(404,"capital_reduction_preview_not_found","Announcement preview not found");
     const preview = record.preview;
     if (confirmation.confirmed!==true || confirmation.fingerprint!==preview.fingerprint || confirmation.confirmationDigest!==preview.confirmationDigest || confirmation.confirmationSummary!==preview.confirmationSummary || record.accessDigest!==access) throw routeError(409,"capital_reduction_confirmation_mismatch","Confirm the exact announcement preview");
     if (record.result) return record.result;
-    if (Date.parse(preview.expiresAt)<=Date.now() || await accountingDigest(persistence,store)!==record.accountingDigest) throw routeError(409,"capital_reduction_preview_stale","Request a new announcement preview after accounting or access changes");
+    if (Date.parse(preview.expiresAt)<=Date.now() || await accountingDigest(writer,store)!==record.accountingDigest) throw routeError(409,"capital_reduction_preview_stale","Request a new announcement preview after accounting or access changes");
     if (preview.blockers.length) throw routeError(409,"capital_reduction_blocked","Resolve announcement identity blockers before confirmation");
     assertScope(store,{...preview.input,ticker:preview.input.announcement.ticker});
     validateAnnouncement(store,preview.input.announcement);
@@ -267,7 +285,7 @@ export async function confirmCapitalReductionAnnouncement(persistence: Persisten
     record.result = structuredClone(preview.input.announcement);
     const terms = preview.input.announcement;
     const generations = state(store).announcementGenerations ??= [];
-    for (const account of store.accounts) if (store.accounting.facts.tradeEvents.some((trade) => trade.accountId===account.id && trade.ticker===terms.ticker && trade.marketCode==="TW")) {
+    for (const account of store.accounts) if (announcementApplies(store,account.id,terms)) {
       if (!generations.some((entry) => entry.accountId===account.id && entry.eventId===terms.eventId && entry.version===terms.version)) generations.push({accountId:account.id,eventId:terms.eventId,version:terms.version,generation:{status:"stale",fromDate:[terms.suspensionStartDate,terms.conversionDate].sort()[0],updatedAt:new Date().toISOString(),retryable:true}});
     }
     await writer.saveCapitalReductionStore(context.ownerUserId,store);
@@ -276,33 +294,18 @@ export async function confirmCapitalReductionAnnouncement(persistence: Persisten
 }
 
 export async function retryCapitalReductionAnnouncementGeneration(persistence: Persistence, context: CapitalReductionContext, accountId: string, eventId: string, version: number) {
-  const update = async (status: "queued" | "running" | "current" | "failed", execute = false) => persistence.withTransactionWriteLock(context.ownerUserId,async(writer) => {
-    await context.authorize();
-    const store = structuredClone(await writer.loadStore(context.ownerUserId));
-    if (!store.accounts.some((account) => account.id===accountId)) throw routeError(404,"account_not_found","Account not found");
-    const entry = state(store).announcementGenerations?.find((row) => row.accountId===accountId && row.eventId===eventId && row.version===version);
-    const terms = state(store).announcements.find((row) => row.eventId===eventId && row.version===version);
-    if (!entry || !terms) throw routeError(404,"announcement_generation_not_found","Announcement generation not found");
-    entry.generation = {...entry.generation,status,updatedAt:new Date().toISOString(),retryable:status!=="current",error:undefined};
-    await writer.saveCapitalReductionStore(context.ownerUserId,store);
-    if (execute) {
-      try {
-        await recomputeSnapshotsForTicker(context.ownerUserId,accountId,terms.ticker,entry.generation.fromDate,persistence,"TW");
-        entry.generation = {...entry.generation,status:"current",updatedAt:new Date().toISOString(),retryable:false};
-      } catch(error) { entry.generation = {...entry.generation,status:"failed",updatedAt:new Date().toISOString(),retryable:true,error:error instanceof Error ? error.message : String(error)}; }
-      await writer.saveCapitalReductionStore(context.ownerUserId,store);
-    }
-    return entry;
-  });
-  await update("queued");
-  const result=await update("running",true);
+  await context.authorize();
   const store=await persistence.loadStore(context.ownerUserId);
-  const terms=state(store).announcements.find((row)=>row.eventId===eventId && row.version===version);
-  if (terms) await context.publish?.({accountId,ticker:terms.ticker,actionId:eventId,generationStatus:result.generation.status,kind:"announcement"}).catch(()=>undefined);
+  const terms=state(store).announcements.find(a => a.eventId===eventId && a.version===version);
+  const entry=state(store).announcementGenerations?.find(g => g.accountId===accountId && g.eventId===eventId && g.version===version);
+  if (!terms || !entry) throw routeError(404,"announcement_generation_not_found","Announcement generation not found");
+  await generateCapitalReductionScope(persistence,context,accountId,terms.ticker,{eventId,version});
+  const result=state(await persistence.loadStore(context.ownerUserId)).announcementGenerations!.find(g => g.accountId===accountId && g.eventId===eventId && g.version===version)!;
+  await context.publish?.({accountId,ticker:terms.ticker,actionId:eventId,generationStatus:result.generation.status,kind:"announcement"}).catch(()=>undefined);
   return result;
 }
 export async function regenerateCapitalReductionAnnouncement(persistence: Persistence, context: CapitalReductionContext, announcement: CapitalReductionAnnouncementDto): Promise<void> {
   const store = await persistence.loadStore(context.ownerUserId);
   const entries = state(store).announcementGenerations?.filter((entry) => entry.eventId===announcement.eventId && entry.version===announcement.version && entry.generation.status!=="current") ?? [];
-  for (const entry of entries) await retryCapitalReductionAnnouncementGeneration(persistence,context,entry.accountId,entry.eventId,entry.version);
+  for (const entry of entries.filter(entry => announcementApplies(store,entry.accountId,announcement))) await retryCapitalReductionAnnouncementGeneration(persistence,context,entry.accountId,entry.eventId,entry.version);
 }

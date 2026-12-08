@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SellAvailabilityDto } from "@vakwen/shared-types";
+import type { CapitalReductionTradePreviewDto, LocaleCode, SellAvailabilityDto, TradeConfirmationProofDto } from "@vakwen/shared-types";
 import { resolveErrorMessage } from "../../../lib/utils";
 import type { TransactionInput } from "../../../components/portfolio/types";
 import {
@@ -9,11 +9,16 @@ import {
   fetchSellAvailability,
   fetchMarketDataPrice,
   submitTransaction,
+  previewTransaction,
   type MarketDataPriceResponse,
   type TransactionEstimateResponse,
 } from "../services/portfolioService";
 
+import { getCapitalReductionCopy } from "../../capital-reduction/i18n";
+
 interface UseTransactionSubmissionOptions {
+  locale?: LocaleCode;
+  contextKey?: string | null;
   initialValue: TransactionInput;
   noAccountsMessage: string;
   tickerRequiredMessage: string;
@@ -44,11 +49,15 @@ const LOOKUP_DEBOUNCE_MS = 400;
 
 export function useTransactionSubmission({
   initialValue,
+  locale = "en",
+  contextKey = null,
   noAccountsMessage,
   tickerRequiredMessage,
   successMessage,
   refresh,
 }: UseTransactionSubmissionOptions) {
+  const capitalCopy = getCapitalReductionCopy(locale);
+  const [tradeReview, setTradeReview] = useState<{ inputKey: string; preview: CapitalReductionTradePreviewDto } | null>(null);
   const [draftTransaction, setDraftTransaction] = useState<TransactionInput>(initialValue);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [message, setMessage] = useState("");
@@ -62,6 +71,12 @@ export function useTransactionSubmission({
     isLoading: false,
     transportError: "",
   });
+
+  const tradeInputKey = JSON.stringify([contextKey, draftTransaction]);
+  const tradeInputKeyRef = useRef(tradeInputKey);
+  tradeInputKeyRef.current = tradeInputKey;
+  const capitalReductionPreview = tradeReview?.inputKey === tradeInputKey ? tradeReview.preview : null;
+  useEffect(() => { setTradeReview(null); }, [tradeInputKey]);
 
   const blockedEstimateKeyRef = useRef<string | null>(null);
   const hasUserEditedUnitPriceRef = useRef(false);
@@ -303,18 +318,46 @@ export function useTransactionSubmission({
     setMessage("");
     setErrorMessage("");
 
+    let reviewed = capitalReductionPreview;
     try {
-      await submitTransaction(draftTransaction);
+      if (!reviewed || Date.parse(reviewed.expiresAt) <= Date.now()) {
+        const refreshingReviewedPreview = reviewed !== null;
+        const nextPreview = await previewTransaction(draftTransaction);
+        if (tradeInputKeyRef.current !== tradeInputKey) return false;
+        if (refreshingReviewedPreview || nextPreview.dependentCapitalReductions.length > 0) {
+          setTradeReview({ inputKey: tradeInputKey, preview: nextPreview });
+          setMessage(refreshingReviewedPreview ? capitalCopy.postingPreviewRefreshed : capitalCopy.dependentPreviewReady);
+          return false;
+        }
+        reviewed = nextPreview;
+      }
+      const proof: TradeConfirmationProofDto = {
+        capitalReductionPreviewId: reviewed.previewId,
+        capitalReductionDependencyDigest: reviewed.capitalReductionDependencyDigest,
+        capitalReductionConfirmationDigest: reviewed.confirmationDigest,
+      };
+      await submitTransaction(draftTransaction, proof);
+      setTradeReview(null);
       await refresh();
       setMessage(successMessage);
       return true;
     } catch (error) {
+      setTradeReview(null);
       setErrorMessage(resolveErrorMessage(error));
+      if (reviewed?.dependentCapitalReductions.length && tradeInputKeyRef.current === tradeInputKey) {
+        try {
+          const updated = await previewTransaction(draftTransaction);
+          if (tradeInputKeyRef.current === tradeInputKey) {
+            setTradeReview({ inputKey: tradeInputKey, preview: updated });
+            setMessage(capitalCopy.postingPreviewRefreshed);
+          }
+        } catch { /* Keep the original rejected write visible; a refresh never posts. */ }
+      }
       return false;
     } finally {
       setIsSubmitting(false);
     }
-  }, [draftTransaction, noAccountsMessage, refresh, successMessage, tickerRequiredMessage]);
+  }, [capitalCopy.dependentPreviewReady, capitalCopy.postingPreviewRefreshed, capitalReductionPreview, draftTransaction, noAccountsMessage, refresh, successMessage, tickerRequiredMessage, tradeInputKey]);
 
   const markUnitPriceEdited = useCallback(() => {
     hasUserEditedUnitPriceRef.current = true;
@@ -334,6 +377,7 @@ export function useTransactionSubmission({
     priceHint,
     showPriceUnavailableHint,
     feeEstimate,
+    capitalReductionPreview,
     sellAvailability: sellAvailability.response,
     sellAvailabilityRequestKey: sellAvailability.requestKey,
     isSellAvailabilityLoading: sellAvailability.isLoading,

@@ -14,6 +14,7 @@ import {
 } from "../ui/shadcn/dialog";
 import { AddTransactionCard, type TransactionAccountOption } from "./AddTransactionCard";
 import type { TransactionInput } from "./types";
+import type { CapitalReductionTradePreviewDto } from "@vakwen/shared-types";
 
 interface AddTransactionDialogProps {
   open: boolean;
@@ -32,6 +33,7 @@ interface AddTransactionDialogProps {
   priceHint: TransactionPriceHint | null;
   showPriceUnavailableHint: boolean;
   feeEstimate: TransactionEstimateResponse | null;
+  capitalReductionPreview?: CapitalReductionTradePreviewDto | null;
   sellAvailability?: SellAvailabilityDto | null;
   sellAvailabilityRequestKey?: string | null;
   isSellAvailabilityLoading?: boolean;
@@ -70,6 +72,7 @@ export function AddTransactionDialog({
   priceHint,
   showPriceUnavailableHint,
   feeEstimate,
+  capitalReductionPreview = null,
   sellAvailability = null,
   sellAvailabilityRequestKey = null,
   isSellAvailabilityLoading = false,
@@ -101,6 +104,7 @@ export function AddTransactionDialog({
           priceHint={priceHint}
           showPriceUnavailableHint={showPriceUnavailableHint}
           feeEstimate={feeEstimate}
+          capitalReductionPreview={capitalReductionPreview}
           sellAvailability={sellAvailability}
           sellAvailabilityRequestKey={sellAvailabilityRequestKey}
           isSellAvailabilityLoading={isSellAvailabilityLoading}

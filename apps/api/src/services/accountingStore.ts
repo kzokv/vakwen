@@ -1,3 +1,4 @@
+import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import { roundToDecimal } from "@vakwen/domain";
 import type { Lot } from "@vakwen/domain";
 import type {
@@ -200,7 +201,7 @@ export function upsertDividendLedgerEntry(store: Store, dividendLedgerEntry: Div
   ].sort((left, right) => {
     const leftBookedAt = left.bookedAt ?? "";
     const rightBookedAt = right.bookedAt ?? "";
-    return left.accountId.localeCompare(right.accountId) || leftBookedAt.localeCompare(rightBookedAt) || left.id.localeCompare(right.id);
+    return left.accountId.localeCompare(right.accountId) || compareAccountingTimestamps(leftBookedAt, rightBookedAt) || left.id.localeCompare(right.id);
   });
 }
 
@@ -233,8 +234,8 @@ function comparePositionActions(left: PositionAction, right: PositionAction): nu
   return (
     left.accountId.localeCompare(right.accountId)
     || left.actionDate.localeCompare(right.actionDate)
-    || (left.actionTimestamp ?? "").localeCompare(right.actionTimestamp ?? "")
-    || (left.bookedAt ?? "").localeCompare(right.bookedAt ?? "")
+    || compareAccountingTimestamps(left.actionTimestamp, right.actionTimestamp)
+    || compareAccountingTimestamps(left.bookedAt, right.bookedAt)
     || left.id.localeCompare(right.id)
   );
 }

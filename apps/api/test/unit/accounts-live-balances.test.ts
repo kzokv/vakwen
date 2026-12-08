@@ -57,6 +57,7 @@ describe("GET /accounts?includeBalances=true", () => {
         source: "test",
       },
     );
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({
       method: "GET",

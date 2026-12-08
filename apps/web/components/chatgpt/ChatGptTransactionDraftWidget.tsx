@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -17,6 +17,7 @@ import {
 import type {
   ChatGptTransactionDraftWidgetDto,
   LocaleCode,
+  McpTransactionDraftPostingPreviewDto,
   TransactionDraftPostingResultDto,
   TransactionDraftRowDto,
 } from "@vakwen/shared-types";
@@ -42,6 +43,8 @@ import {
 import { accountDisplayName } from "./accountDisplay";
 import { readAccountOptions, readPostingPreview, type ChatGptPostingPreviewSection } from "./chatGptWidgetTypes";
 import { chatGptTransactionDraftCopy, normalizeChatGptLocale } from "./i18n";
+import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
+import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
 
 interface ChatGptTransactionDraftWidgetProps {
   fallbackData?: ChatGptTransactionDraftWidgetDto | null;
@@ -270,6 +273,8 @@ export function ChatGptTransactionDraftWidget({
 }: ChatGptTransactionDraftWidgetProps) {
   const resolvedLocale = normalizeChatGptLocale(locale);
   const copy = chatGptTransactionDraftCopy[resolvedLocale];
+  const capitalCopy = getCapitalReductionCopy(resolvedLocale);
+  const [draftReview, setDraftReview] = useState<{ selectionKey: string; preview: McpTransactionDraftPostingPreviewDto } | null>(null);
   const bridge = getOpenAiBridge();
   const bridgedData = readWidgetPayloadFromBridge();
   const bridgedViewState = readWidgetViewStateFromBridge();
@@ -334,6 +339,10 @@ export function ChatGptTransactionDraftWidget({
     () => new Map(accountOptions.map((account) => [account.id, account.name])),
     [accountOptions],
   );
+  const draftSelectionKey = JSON.stringify([data?.batch.ownerUserId, data?.batch.id, data?.batch.version, readySelectedRows.map(row => [row.id, row.version]).sort()]);
+  const draftSelectionKeyRef = useRef(draftSelectionKey);
+  draftSelectionKeyRef.current = draftSelectionKey;
+  const currentDraftPreview = draftReview?.selectionKey === draftSelectionKey ? draftReview.preview : null;
   const postingPreview = useMemo(
     () => buildPostingPreviewForRows(data, readySelectedRows, resolvedLocale),
     [data, readySelectedRows, resolvedLocale],
@@ -367,7 +376,7 @@ export function ChatGptTransactionDraftWidget({
     successMessage: string,
     options?: { keepMode?: boolean; onPostingResult?: boolean },
   ) {
-    if (!bridge?.callTool || !toolName) return;
+    if (!bridge?.callTool || !toolName) return false;
     setBusyAction(toolName);
     setError("");
     setMessage("");
@@ -394,8 +403,11 @@ export function ChatGptTransactionDraftWidget({
         }
       }
       setMessage(nextMessage);
+      return true;
     } catch (toolError) {
+      setDraftReview(null);
       setError(toolError instanceof Error ? toolError.message : copy.widgetActionFailed);
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -436,9 +448,30 @@ export function ChatGptTransactionDraftWidget({
     );
   }
 
+  async function readDraftPreview(): Promise<McpTransactionDraftPostingPreviewDto | null> {
+    if (!data || !bridge?.callTool || !data.tools.previewPosting) { setError(capitalCopy.dependentPreviewUnavailable); return null; }
+    setBusyAction(data.tools.previewPosting);
+    try {
+      const result = await bridge.callTool(data.tools.previewPosting, { batchId: data.batch.id, rowIds: readySelectedRows.map(row => row.id), expectedBatchVersion: data.batch.version });
+      const preview = extractToolPayload(result).draftPostingPreview;
+      if (draftSelectionKeyRef.current !== draftSelectionKey) return null;
+      if (!preview || preview.batchId !== data.batch.id || preview.batchVersion !== data.batch.version || JSON.stringify([...preview.selectedRowIds].sort()) !== JSON.stringify(readySelectedRows.map(row => row.id).sort()) || (preview.dependentCapitalReductions?.length && !preview.capitalReductionDependencyDigest)) throw new Error(capitalCopy.dependentPreviewUnavailable);
+      setDraftReview({ selectionKey: draftSelectionKey, preview });
+      return preview;
+    } catch (cause) { setDraftReview(null); setError(cause instanceof Error ? cause.message : copy.widgetActionFailed); return null; }
+    finally { setBusyAction(null); }
+  }
+
   async function postSelectedRows() {
-    if (!data) return;
-    await callTool(
+    if (!data || busyAction !== null) return;
+    let reviewed = currentDraftPreview;
+    if (!reviewed) {
+      setError(""); setMessage("");
+      reviewed = await readDraftPreview();
+      if (!reviewed) return;
+      if (reviewed.dependentCapitalReductions?.length) { setMessage(capitalCopy.dependentPreviewReady); return; }
+    }
+    const accepted = await callTool(
       data.tools.postRows,
       {
         batchId: data.batch.id,
@@ -447,10 +480,15 @@ export function ChatGptTransactionDraftWidget({
         expectedRowVersions: readySelectedRows.map((row) => ({ rowId: row.id, expectedVersion: row.version })),
         typedConfirmation: requiresTypedConfirmation ? confirmText : undefined,
         idempotencyKey: buildIdempotencyKey(),
+        ...(reviewed.capitalReductionDependencyDigest ? { capitalReductionDependencyDigest: reviewed.capitalReductionDependencyDigest } : {}),
       },
       copy.rowsPosted,
       { keepMode: true, onPostingResult: true },
     );
+    if (!accepted && reviewed.dependentCapitalReductions?.length) {
+      const refreshed = await readDraftPreview();
+      if (refreshed) setMessage(capitalCopy.dependentPreviewReady);
+    }
   }
 
   if (!data) {
@@ -817,6 +855,7 @@ export function ChatGptTransactionDraftWidget({
                       </div>
                     </div>
 
+                    <CapitalReductionDependentChanges changes={currentDraftPreview?.dependentCapitalReductions} locale={resolvedLocale} />
                     {postingPreview.rows.length > 0 ? (
                       <div className="mt-4 rounded-3xl border border-slate-200 bg-slate-50 px-4 py-4">
                         <div className="flex items-start justify-between gap-3">
@@ -935,7 +974,7 @@ export function ChatGptTransactionDraftWidget({
                             data-testid="chatgpt-widget-post-button"
                           >
                             <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" />
-                            {copy.postSelected}
+                            {currentDraftPreview?.dependentCapitalReductions?.length ? capitalCopy.confirmDraftPosting : copy.postSelected}
                           </Button>
                         </div>
                       </div>

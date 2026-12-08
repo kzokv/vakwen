@@ -9,6 +9,7 @@ import type {
 import type { AppDictionary } from "../../lib/i18n";
 import { formatCurrencyAmount } from "../../lib/utils";
 import { Button } from "../ui/Button";
+import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -135,6 +136,8 @@ export function RecomputeConfirmDialog({
             </div>
           </section>
         ) : null}
+
+        <CapitalReductionDependentChanges changes={preview?.dependentCapitalReductions} locale={locale} />
 
         <div aria-live="polite" aria-atomic="true">
           {statusMessage ? <p role="status" className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-800">{statusMessage}</p> : null}

@@ -1,4 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { scheduleCommittedReplayFollowUp } from "./replayPositionHistory.js";
+import { capitalReductionDigest } from "./capitalReductionReplay.js";
+import { stageCapitalReductionSourceMutation } from "./capitalReductionReplayStage.js";
+import { previewSourceMutation,commitSourceMutation,getIssuedSourceMutationProof,type SourceMutationDescriptor } from "./capitalReductionSourceMutationPreview.js";
+import type {CapitalReductionContext} from "./capitalReduction.js";
+import type {PostDividendResult} from "./dividends.js";
 import type { DividendSourceLine, MarketCode } from "@vakwen/shared-types";
 import { roundToDecimal, validateSourceLineReconciliation } from "@vakwen/domain";
 import { routeError } from "../lib/routeError.js";
@@ -8,7 +13,6 @@ import type {
   DividendLedgerListOptions,
   DividendReviewResponseRowWithDetails,
 } from "../persistence/types.js";
-import { MemoryPersistence } from "../persistence/memory.js";
 import { buildConfirmationDigest } from "./mcpNameResolution.js";
 import {
   buildDividendLedgerEntryDetails,
@@ -16,8 +20,8 @@ import {
   preparePostedCashDividendUpdate,
   resolveDividendEventMarketCode,
 } from "./dividends.js";
-import { getDividendUpdateReplayScope } from "./dividendReplayPreflight.js";
-import { replayPositionHistory } from "./replayPositionHistory.js";
+
+type ReceiptSourceResult=PostDividendResult & {responseLedgerEntry?:ReturnType<typeof buildDividendLedgerEntryDetails>[number] | DividendLedgerEntry};
 
 type ReconciliationStatus = DividendLedgerEntry["reconciliationStatus"];
 type SourceCompositionStatus = DividendLedgerEntry["sourceCompositionStatus"];
@@ -433,90 +437,101 @@ export async function getDividendReview(deps: McpToolHandlerContext, input: GetD
   };
 }
 
-export async function previewPostDividendReceipt(deps: McpToolHandlerContext, input: DividendReceiptInput) {
-  const resolved = await resolveRow(deps, input.rowId);
-  return withoutDigestPayload(receiptPreviewPayload(resolved, input));
+function mutationContext(deps:McpToolHandlerContext):CapitalReductionContext {
+  return {ownerUserId:contextUserId(deps),actorId:deps.requestContext.auth.sessionUserId,authorize:async reader=>{
+    if(!reader || !deps.requestContext.authorizeTransaction) throw routeError(403,"mcp_authorization_context_required","Financial mutations require the current server authorization context");
+    return deps.requestContext.authorizeTransaction(reader);
+  }};
 }
-
-export async function postDividendReceipt(deps: McpToolHandlerContext, input: ConfirmDividendReceiptInput) {
-  const userId = contextUserId(deps);
-  const claimed = await deps.app.persistence.claimIdempotencyKey(userId, input.idempotencyKey);
-  if (!claimed) throw routeError(409, "duplicate_idempotency_key", "duplicate idempotency key");
-
+function receiptSourceInput(input:DividendReceiptInput):DividendReceiptInput {
+  return {rowId:input.rowId,receivedCashAmount:input.receivedCashAmount,receivedStockQuantity:input.receivedStockQuantity,deductions:input.deductions,sourceLines:input.sourceLines,sourceCompositionStatus:input.sourceCompositionStatus};
+}
+function receiptSourceDescriptor(resolved:ResolvedReviewRow,input:DividendReceiptInput,amend:boolean,deps:McpToolHandlerContext):SourceMutationDescriptor<ReceiptSourceResult> {
+  const kind=amend ? "DIVIDEND_UPDATE" as const : "DIVIDEND_POST" as const;
+  return {kind,input:receiptSourceInput(input),affectedAccountIds:[resolved.row.accountId],
+    audit:{ipAddress:deps.requestContext.sourceIp ?? undefined,metadata:result=>({tool:amend?"amend_dividend_receipt":"post_dividend_receipt",dividendLedgerEntryId:result.dividendLedgerEntry.id})},
+    confirmationSummary:staged=>{const summary=`${amend?"Amend":"Post"} dividend receipt for ${staged.result.dividendEvent.ticker} ${resolveDividendEventMarketCode(staged.result.dividendEvent)} in ${accountNameById(resolved.store).get(staged.result.dividendLedgerEntry.accountId) ?? staged.result.dividendLedgerEntry.accountId}: cash ${staged.result.dividendLedgerEntry.receivedCashAmount} ${staged.result.dividendEvent.cashDividendCurrency}, stock ${staged.result.dividendLedgerEntry.receivedStockQuantity}.`;return staged.dependentCapitalReductions.length ? `${summary} Related capital reductions ${staged.dependentCapitalReductions.length}; digest ${staged.capitalReductionDependencyDigest}.` : summary;},
+    stage:async(fresh,reservation)=>{const staged=await stageCapitalReductionSourceMutation<PostDividendResult>(fresh,{kind,reservation,sourceIdentity:result=>result.dividendLedgerEntry.id,
+      scopes:result=>result.positionAction || result.dividendEvent.eventType!=="CASH" ? [{accountId:result.dividendLedgerEntry.accountId,ticker:result.dividendEvent.ticker,marketCode:resolveDividendEventMarketCode(result.dividendEvent)}] : [],
+      applySource:draft=>{
+        const current=draft.accounting.facts.dividendLedgerEntries.find(row=>row.id===resolved.row.id);
+        if(current && current.version!==resolved.row.version) throw routeError(409,"dividend_version_conflict","Dividend changed while preparing the review");
+        const latest={...resolved,store:draft,row:{...resolved.row,...current}};
+        const payload=amend?amendReceiptPreviewPayload(latest,input):receiptPreviewPayload(latest,input);
+        const deductions=payload.receipt.deductions.map((entry,index)=>({...entry,id:reservation.childIds?.[index] ?? `${reservation.operationId}-deduction-${index}`}));
+        const sourceLines=payload.receipt.sourceLines.map((entry,index)=>({...entry,id:entry.id ?? reservation.childIds?.[deductions.length+index] ?? `${reservation.operationId}-source-${index}`}));
+        if(amend) return preparePostedCashDividendUpdate(draft,resolved.userId,{accountId:resolved.row.accountId,dividendEventId:resolved.row.dividendEventId,dividendLedgerEntryId:resolved.row.id,expectedVersion:resolved.row.version,receivedCashAmount:payload.receipt.receivedCashAmount,receivedStockQuantity:payload.receipt.receivedStockQuantity,deductions,sourceLines,sourceCompositionStatus:payload.receipt.sourceCompositionStatus,bookedAt:reservation.bookedAt,operationId:reservation.operationId,replacementLedgerEntryId:`${resolved.row.id}:replacement:${reservation.sourceId}`}).response;
+        return postDividend(draft,resolved.userId,{id:reservation.sourceId,operationId:reservation.operationId,bookedAt:reservation.bookedAt,accountId:resolved.row.accountId,dividendEventId:resolved.row.dividendEventId,receivedCashAmount:payload.receipt.receivedCashAmount,receivedStockQuantity:payload.receipt.receivedStockQuantity,deductions,sourceLines,sourceCompositionStatus:payload.receipt.sourceCompositionStatus});
+      }});
+      const current=staged.store.accounting.facts.dividendLedgerEntries.find(row=>row.id===staged.result.dividendLedgerEntry.id) ?? staged.result.dividendLedgerEntry;
+      const responseLedgerEntry=buildDividendLedgerEntryDetails(staged.store,[{...current,deductions:staged.result.dividendDeductionEntries,sourceLines:staged.result.dividendSourceLines}])[0] ?? current;
+      return {...staged,result:{...staged.result,responseLedgerEntry:structuredClone(responseLedgerEntry)}};
+    },
+  };
+}
+type ReceiptConfirmationResponse = {
+  dividendLedgerEntryId:string;
+  ledgerEntry:NonNullable<ReceiptSourceResult["responseLedgerEntry"]>;
+  confirmationSummary:string;
+  confirmationDigest:string;
+};
+function confirmReceiptSource(deps:McpToolHandlerContext,input:ConfirmDividendReceiptInput,amend:false):Promise<ReceiptConfirmationResponse & {posted:true}>;
+function confirmReceiptSource(deps:McpToolHandlerContext,input:ConfirmDividendReceiptInput,amend:true):Promise<ReceiptConfirmationResponse & {amended:true}>;
+async function confirmReceiptSource(deps:McpToolHandlerContext,input:ConfirmDividendReceiptInput,amend:boolean):Promise<ReceiptConfirmationResponse & ({posted:true}|{amended:true})> {
+  const context=mutationContext(deps),owner=context.ownerUserId,kind=amend?"DIVIDEND_UPDATE" as const:"DIVIDEND_POST" as const;
+  const normalized=receiptSourceInput(input);
+  const claimed=await deps.app.persistence.claimIdempotencyKey(owner,input.idempotencyKey);
   try {
-    const resolved = await resolveRow(deps, input.rowId);
-    const preview = receiptPreviewPayload(resolved, input);
-    assertConfirmation(input, preview.confirmationSummary, preview.digestPayload);
-
-    const { draftStore, result } = await deps.app.persistence.withTransactionWriteLock(
-      resolved.userId,
-      async (writer) => {
-        const draftStore = structuredClone(await writer.loadStore(resolved.userId));
-        const result = postDividend(draftStore, resolved.userId, {
-          id: randomUUID(),
-          accountId: resolved.row.accountId,
-          dividendEventId: resolved.row.dividendEventId,
-          receivedCashAmount: preview.receipt.receivedCashAmount,
-          receivedStockQuantity: preview.receipt.receivedStockQuantity,
-          deductions: preview.receipt.deductions.map((entry) => ({ ...entry, id: randomUUID() })),
-          sourceLines: preview.receipt.sourceLines.map((entry) => ({ ...entry, id: entry.id ?? randomUUID() })),
-          sourceCompositionStatus: preview.receipt.sourceCompositionStatus,
-        });
-        let replayedStore: Store | null = null;
-        let replaySummary: Awaited<ReturnType<typeof replayPositionHistory>> | null = null;
-        if (result.positionAction || result.dividendEvent.eventType !== "CASH") {
-          const marketCode = result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent);
-          const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
-          await simulation.saveStore(structuredClone(draftStore));
-          replaySummary = await replayPositionHistory(
-            simulation,
-            resolved.userId,
-            result.dividendLedgerEntry.accountId,
-            result.dividendEvent.ticker,
-            { marketCode },
-          );
-          replayedStore = await simulation.loadStore(resolved.userId);
+    const initial=await deps.app.persistence.loadStore(owner);
+    const consumed=initial.accounting.facts.capitalReductions?.sourceMutationPreviews?.find(record=>record.kind===kind&&record.actorId===context.actorId&&record.inputDigest===capitalReductionDigest(normalized)&&record.preview.confirmationDigest===input.confirmationDigest&&record.preview.confirmationSummary===input.confirmationSummary&&record.result!==undefined);
+    let committed;
+    if(consumed){
+      const descriptor:SourceMutationDescriptor<ReceiptSourceResult>={kind,input:normalized,affectedAccountIds:consumed.affectedAccountIds,stage:async()=>{throw new Error("Consumed source preview must not restage");}};
+      committed=await deps.app.persistence.withTransactionWriteLock(owner,async writer=>{
+        const fresh=await writer.loadStore(owner);
+        const proof=getIssuedSourceMutationProof(fresh,context.actorId,kind,normalized,input.confirmationDigest,input.confirmationSummary);
+        return commitSourceMutation(writer,context,descriptor,proof,!claimed);
+      });
+    }else{
+      if(!claimed) throw routeError(409,"duplicate_idempotency_key","duplicate idempotency key");
+      const resolved=await resolveRow(deps,input.rowId),descriptor=receiptSourceDescriptor(resolved,input,amend,deps);
+      committed=await deps.app.persistence.withTransactionWriteLock(owner,async writer=>{
+        const fresh=await writer.loadStore(owner);
+        let proof;
+        try {proof=getIssuedSourceMutationProof(fresh,context.actorId,kind,normalized,input.confirmationDigest,input.confirmationSummary);}
+        catch(error){
+          if((error as {code?:string}).code!=="capital_reduction_confirmation_mismatch") throw error;
+          const legacy=amend?amendReceiptPreviewPayload(resolved,input):receiptPreviewPayload(resolved,input);
+          assertConfirmation(input,legacy.confirmationSummary,legacy.digestPayload);
+          proof={};
         }
-        await writer.savePostedDividend(
-          resolved.userId,
-          draftStore.accounting,
-          draftStore.marketData,
-          result.dividendLedgerEntry.id,
-        );
-        if (replayedStore && replaySummary) {
-          await writer.saveReplayedPositionScope(resolved.userId, replayedStore.accounting, {
-            accountId: result.dividendLedgerEntry.accountId,
-            ticker: result.dividendEvent.ticker,
-            marketCode: result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent),
-            dividendLedgerChanges: replaySummary.dividendLedgerChanges,
-          });
-        }
-        return { draftStore, result };
-      },
-    );
-    await deps.app.eventBus.publishEvent(resolved.userId, "dividend_posted", {
-      dividendLedgerEntryId: result.dividendLedgerEntry.id,
-      dividendEventId: result.dividendEvent.id,
-      accountId: result.dividendLedgerEntry.accountId,
-      version: result.dividendLedgerEntry.version,
-    });
-    const details = buildDividendLedgerEntryDetails(draftStore, [{
-      ...result.dividendLedgerEntry,
-      deductions: result.dividendDeductionEntries,
-      sourceLines: result.dividendSourceLines,
-    }])[0];
-    return {
-      posted: true,
-      dividendLedgerEntryId: result.dividendLedgerEntry.id,
-      ledgerEntry: details ?? result.dividendLedgerEntry,
-      confirmationSummary: preview.confirmationSummary,
-      confirmationDigest: preview.confirmationDigest,
-    };
+        return commitSourceMutation(writer,context,descriptor,proof);
+      });
+    }
+    const result=committed.result;
+    if(!committed.reusedResult) await deps.app.eventBus.publishEvent(owner,amend?"dividend_updated":"dividend_posted",{dividendLedgerEntryId:result.dividendLedgerEntry.id,dividendEventId:result.dividendEvent.id,accountId:result.dividendLedgerEntry.accountId,version:result.dividendLedgerEntry.version});
+    if(!committed.reusedResult) for(const summary of committed.replaySummaries) scheduleCommittedReplayFollowUp(deps.app.persistence,deps.app.eventBus,owner,summary,{snapshotFromDate:result.positionAction?.actionDate ?? result.dividendEvent.paymentDate ?? "1970-01-01",marketCode:result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent)});
+    const ledgerEntry=result.responseLedgerEntry ?? result.dividendLedgerEntry;
+    const response={dividendLedgerEntryId:result.dividendLedgerEntry.id,ledgerEntry,confirmationSummary:input.confirmationSummary,confirmationDigest:input.confirmationDigest};
+    return amend ? {...response,amended:true} : {...response,posted:true};
   } catch (error) {
-    await deps.app.persistence.releaseIdempotencyKey(userId, input.idempotencyKey);
+    if (claimed) await deps.app.persistence.releaseIdempotencyKey(owner, input.idempotencyKey);
+    if (error !== null && typeof error === "object"
+      && "statusCode" in error && error.statusCode === 409
+      && "code" in error && error.code === "capital_reduction_preview_stale") {
+      const metadata = "metadata" in error && error.metadata !== null && typeof error.metadata === "object"
+        ? Object.fromEntries(Object.entries(error.metadata)) : undefined;
+      throw routeError(409, "mcp_confirmation_stale", "The dividend receipt preview is stale. Re-run the preview tool.", metadata);
+    }
     throw error;
   }
 }
+export async function previewPostDividendReceipt(deps:McpToolHandlerContext,input:DividendReceiptInput) {
+  const resolved=await resolveRow(deps,input.rowId),payload=receiptPreviewPayload(resolved,input);
+  const issued=await previewSourceMutation(deps.app.persistence,mutationContext(deps),receiptSourceDescriptor(resolved,input,false,deps));
+  return {...withoutDigestPayload(payload),...issued};
+}
+export async function postDividendReceipt(deps:McpToolHandlerContext,input:ConfirmDividendReceiptInput) {return confirmReceiptSource(deps,input,false);}
 
 function amendReceiptPreviewPayload(resolved: ResolvedReviewRow, input: AmendDividendReceiptInput) {
   if (resolved.row.rowKind !== "ledger" || resolved.row.postingStatus !== "posted") {
@@ -575,84 +590,12 @@ function amendReceiptPreviewPayload(resolved: ResolvedReviewRow, input: AmendDiv
   };
 }
 
-export async function previewAmendDividendReceipt(deps: McpToolHandlerContext, input: AmendDividendReceiptInput) {
-  const resolved = await resolveRow(deps, input.rowId);
-  return withoutDigestPayload(amendReceiptPreviewPayload(resolved, input));
+export async function previewAmendDividendReceipt(deps:McpToolHandlerContext,input:AmendDividendReceiptInput) {
+  const resolved=await resolveRow(deps,input.rowId),payload=amendReceiptPreviewPayload(resolved,input);
+  const issued=await previewSourceMutation(deps.app.persistence,mutationContext(deps),receiptSourceDescriptor(resolved,input,true,deps));
+  return {...withoutDigestPayload(payload),...issued};
 }
-
-export async function amendDividendReceipt(deps: McpToolHandlerContext, input: ConfirmAmendDividendReceiptInput) {
-  const userId = contextUserId(deps);
-  const claimed = await deps.app.persistence.claimIdempotencyKey(userId, input.idempotencyKey);
-  if (!claimed) throw routeError(409, "duplicate_idempotency_key", "duplicate idempotency key");
-
-  try {
-    const resolved = await resolveRow(deps, input.rowId);
-    const preview = amendReceiptPreviewPayload(resolved, input);
-    assertConfirmation(input, preview.confirmationSummary, preview.digestPayload);
-
-    const { prepared } = await deps.app.persistence.withTransactionWriteLock(
-      resolved.userId,
-      async (writer) => {
-        const draftStore = structuredClone(await writer.loadStore(resolved.userId));
-        const prepared = preparePostedCashDividendUpdate(draftStore, resolved.userId, {
-          accountId: resolved.row.accountId,
-          dividendEventId: resolved.row.dividendEventId,
-          dividendLedgerEntryId: resolved.row.id,
-          expectedVersion: resolved.row.version,
-          receivedCashAmount: preview.receipt.receivedCashAmount,
-          receivedStockQuantity: preview.receipt.receivedStockQuantity,
-          deductions: preview.receipt.deductions.map((entry) => ({ ...entry, id: randomUUID() })),
-          sourceLines: preview.receipt.sourceLines.map((entry) => ({ ...entry, id: entry.id ?? randomUUID() })),
-          sourceCompositionStatus: preview.receipt.sourceCompositionStatus,
-        });
-        const replayScope = getDividendUpdateReplayScope(prepared);
-        let replayedStore: Store | null = null;
-        let replaySummary: Awaited<ReturnType<typeof replayPositionHistory>> | null = null;
-        if (replayScope) {
-          const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
-          await simulation.saveStore(structuredClone(draftStore));
-          replaySummary = await replayPositionHistory(
-            simulation,
-            resolved.userId,
-            replayScope.accountId,
-            replayScope.ticker,
-            { marketCode: replayScope.marketCode },
-          );
-          replayedStore = await simulation.loadStore(resolved.userId);
-        }
-        await writer.updatePostedCashDividend(resolved.userId, prepared.persistenceInput);
-        if (replayScope && replayedStore && replaySummary) {
-          await writer.saveReplayedPositionScope(resolved.userId, replayedStore.accounting, {
-            accountId: replayScope.accountId,
-            ticker: replayScope.ticker,
-            marketCode: replayScope.marketCode as MarketCode,
-            dividendLedgerChanges: replaySummary.dividendLedgerChanges,
-          });
-        }
-        return { prepared };
-      },
-    );
-    await deps.app.eventBus.publishEvent(resolved.userId, "dividend_updated", {
-      dividendLedgerEntryId: prepared.response.dividendLedgerEntry.id,
-      dividendEventId: prepared.response.dividendEvent.id,
-      accountId: prepared.response.dividendLedgerEntry.accountId,
-      version: prepared.response.dividendLedgerEntry.version,
-    });
-    const detailed = await deps.app.persistence.getDividendLedgerEntryWithDetails(resolved.userId, prepared.response.dividendLedgerEntry.id);
-    const latestStore = await deps.app.persistence.loadStore(resolved.userId);
-    const ledgerEntry = detailed ? buildDividendLedgerEntryDetails(latestStore, [detailed])[0] : null;
-    return {
-      amended: true,
-      dividendLedgerEntryId: prepared.response.dividendLedgerEntry.id,
-      ledgerEntry: ledgerEntry ?? prepared.response.dividendLedgerEntry,
-      confirmationSummary: preview.confirmationSummary,
-      confirmationDigest: preview.confirmationDigest,
-    };
-  } catch (error) {
-    await deps.app.persistence.releaseIdempotencyKey(userId, input.idempotencyKey);
-    throw error;
-  }
-}
+export async function amendDividendReceipt(deps:McpToolHandlerContext,input:ConfirmAmendDividendReceiptInput) {return confirmReceiptSource(deps,input,true);}
 
 function reconciliationPreviewPayload(resolved: ResolvedReviewRow, input: ReconciliationInput) {
   if (resolved.row.rowKind !== "ledger" || resolved.row.postingStatus === "expected") {

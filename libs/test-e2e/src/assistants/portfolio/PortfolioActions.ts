@@ -1,3 +1,4 @@
+import { expect } from "@playwright/test";
 import { TestEnv } from "@vakwen/config/test";
 import { Step } from "@vakwen/test-framework/decorators";
 import { AppBaseActions } from "../../bases/index.js";
@@ -19,11 +20,13 @@ export class PortfolioActions extends AppBaseActions {
   async openHoldingActivity(ticker = "SYNTH", marketCode = "TW", accountId = "acc-1"): Promise<void> {
     await this.mxClick(this.el.holdingDetailButton(ticker, marketCode, accountId));
     await this.el.holdingActivity.waitFor({ state: "visible" });
+    await this.el.testId("holding-position-actions-page-size").waitFor({ state: "visible" });
   }
 
   @Step()
   async capitalReductionClick(name: string): Promise<void> {
     await this.mxClick(this.el.capitalReduction(name));
+    if (name === "open") await expect(this.el.capitalReduction(name)).toHaveAttribute("aria-expanded", "true");
   }
 
   @Step()

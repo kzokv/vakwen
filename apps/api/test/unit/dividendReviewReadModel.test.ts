@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp, type AppInstance } from "../../src/app.js";
 import { signSessionCookie, type GoogleOAuthConfig } from "../../src/auth/googleOAuth.js";
 import { ReadPathTiming } from "../../src/services/readPathTiming.js";
+import { setStoreInstruments } from "../../src/services/store.js";
 import type { DividendEvent, DividendLedgerEntry } from "../../src/types/store.js";
 import { dividendReviewFilterParity } from "../helpers/dividendReviewFilterParity.js";
 
@@ -199,6 +200,9 @@ describe("dividend review read-model routes", () => {
       dividendEventId: "event-pending-stock",
     });
 
+    setStoreInstruments(store, store.instruments);
+    await app.persistence.saveStore(store);
+
     const response = await app.inject({
       method: "GET",
       url: "/portfolio/dividends/review/primary?sourceComposition=pending&limit=10",
@@ -254,6 +258,8 @@ describe("dividend review read-model routes", () => {
         ratioNumerator: 2, ratioDenominator: 1, source: "test",
       },
     );
+
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({
       method: "GET",
@@ -401,6 +407,7 @@ describe("dividend review read-model routes", () => {
         bookedAt: "2026-03-21T09:00:01.000Z",
       },
     );
+    setStoreInstruments(store, store.instruments);
     await app.persistence.saveStore(store);
 
     const response = await app.inject({
@@ -462,6 +469,9 @@ describe("dividend review read-model routes", () => {
       source: "test",
     });
 
+    setStoreInstruments(store, store.instruments);
+    await app.persistence.saveStore(store);
+
     const response = await app.inject({
       method: "GET",
       url: "/portfolio/dividends/review/enrichment?ticker=2330",
@@ -515,6 +525,8 @@ describe("dividend review read-model routes", () => {
       version: 1,
       sourceCompositionStatus: "provided",
     });
+
+    await app.persistence.saveStore(store);
 
     const listActiveAccountsSpy = vi.spyOn(app.persistence, "listActiveAccounts");
     const primary = await app.inject({
@@ -617,9 +629,13 @@ describe("dividend review read-model routes", () => {
       const accountId = `sort-account-${valueIndex}`;
       const eventId = `sort-event-${valueIndex}`;
       if (index !== 1) {
+        const templateFeeProfile = store.feeProfiles.find((profile) => profile.id === templateAccount.feeProfileId)!;
+        const feeProfile = { ...templateFeeProfile, id: `sort-fee-${valueIndex}`, accountId };
+        store.feeProfiles.push(feeProfile);
         store.accounts.push({
           ...templateAccount,
           id: accountId,
+          feeProfileId: feeProfile.id,
           name: `Account ${String(valueIndex).padStart(3, "0")}`,
         });
         const paymentDate = new Date(Date.UTC(2024, 0, 1 + valueIndex)).toISOString().slice(0, 10);
@@ -680,6 +696,8 @@ describe("dividend review read-model routes", () => {
         });
       }
     }
+
+    await app.persistence.saveStore(store);
 
     const keyFor = (sortBy: typeof SORT_COLUMNS[number], row: Record<string, unknown>): string | number => {
       switch (sortBy) {

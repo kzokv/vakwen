@@ -1,3 +1,4 @@
+import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
 import { calculateCashCapitalReduction } from "@vakwen/domain";
 import {
   applyBuyToLots,
@@ -8,7 +9,7 @@ import {
   type FeeProfile,
   type Lot,
 } from "@vakwen/domain";
-import { marketCodeFor } from "@vakwen/shared-types";
+import { currencyFor, marketCodeFor } from "@vakwen/shared-types";
 import type { AccountDto, MarketCode } from "@vakwen/shared-types";
 import {
   appendCorporateAction,
@@ -160,7 +161,7 @@ export function buildTransactionRecord(
     unitPrice: input.unitPrice,
     priceCurrency: input.priceCurrency,
     tradeDate: input.tradeDate,
-    tradeTimestamp: input.tradeTimestamp ?? new Date(`${input.tradeDate}T00:00:00.000Z`).toISOString(),
+    tradeTimestamp: normalizeExecutableAccountingTimestamp(input.tradeTimestamp ?? `${input.tradeDate}T00:00:00.000Z`),
     commissionAmount,
     taxAmount,
     isDayTrade: input.isDayTrade,
@@ -241,6 +242,7 @@ export function listHoldings(store: Store, userId: string): HoldingsRow[] {
 }
 
 export interface PositionActionInput {
+  bookedAt?: string;
   id: string;
   accountId: string;
   ticker: string;
@@ -271,11 +273,12 @@ export function previewPositionAction(store: Store, input: PositionActionInput):
   if (!account) throw routeError(404, "account_not_found", "Account not found");
 
   validatePositionActionInput(input);
+  const executableInput = { ...input, actionTimestamp: input.actionTimestamp ? normalizeExecutableAccountingTimestamp(input.actionTimestamp) : undefined };
   const scopedLots = listInventoryLots(store).filter(
     (lot) => lot.accountId === input.accountId && lot.ticker === input.ticker && lot.openQuantity > 0,
   );
   const hasReplayFacts = hasPositionReplayFacts(store, input);
-  const actionDateLots = buildLotsBeforePositionAction(store, input).filter((lot) => lot.openQuantity > 0);
+  const actionDateLots = buildLotsBeforePositionAction(store, executableInput).filter((lot) => lot.openQuantity > 0);
   const previewLots = hasReplayFacts || scopedLots.length === 0 ? actionDateLots : scopedLots;
   const ratio = input.numerator / input.denominator;
   const beforeQuantity = roundToDecimal(previewLots.reduce((sum, lot) => sum + lot.openQuantity, 0), 6);
@@ -390,19 +393,17 @@ function applyPositionActionPreviewToLots(currentLots: Lot[], action: PositionAc
       currentLots
         .filter((lot) => lot.accountId === action.accountId && lot.ticker === action.ticker && lot.openedAt === action.actionDate)
         .reduce((max, lot) => Math.max(max, lot.openedSequence ?? 0), 0) + 1;
-    return [
-      ...currentLots.filter((lot) => lot.id !== `lot-pa-${action.id}`),
-      {
-        id: `lot-pa-${action.id}`,
-        accountId: action.accountId,
-        ticker: action.ticker,
-        openQuantity: action.quantity,
-        totalCostAmount: 0,
-        costCurrency: action.cashInLieuCurrency ?? "TWD",
-        openedAt: action.actionDate,
-        openedSequence: nextSequence,
-      },
-    ];
+    const stockDividendLot:Lot={
+      id:`lot-pa-${action.id}`,accountId:action.accountId,ticker:action.ticker,
+      openQuantity:action.quantity,totalCostAmount:0,costCurrency:currencyFor(action.marketCode),
+      openedAt:action.actionDate,openedSequence:nextSequence,
+    };
+    const priorLots=currentLots.filter(lot=>lot.id!==stockDividendLot.id);
+    if(stockDividendLot.openQuantity<=0) return [...priorLots,stockDividendLot];
+    const eligible=priorLots.filter(lot=>lot.accountId===action.accountId && lot.ticker===action.ticker && lot.costCurrency===stockDividendLot.costCurrency && lot.openQuantity>0);
+    const normalized=applyBuyToLots(eligible,stockDividendLot).updatedLots;
+    const normalizedById=new Map(normalized.map(lot=>[lot.id,lot]));
+    return [...priorLots.map(lot=>normalizedById.get(lot.id) ?? lot),...normalized.filter(lot=>lot.id===stockDividendLot.id)];
   }
   const ratio = (action.ratioNumerator ?? 1) / (action.ratioDenominator ?? 1);
   return currentLots.map((lot) => {
@@ -425,20 +426,21 @@ function comparePositionReplayEntries(left: PositionReplayEntry, right: Position
 
   const leftTimestamp = left.kind === "trade" ? left.trade.tradeTimestamp ?? null : left.action.actionTimestamp ?? null;
   const rightTimestamp = right.kind === "trade" ? right.trade.tradeTimestamp ?? null : right.action.actionTimestamp ?? null;
-  if (leftTimestamp && rightTimestamp && leftTimestamp !== rightTimestamp) {
-    return leftTimestamp.localeCompare(rightTimestamp);
+  if (leftTimestamp && rightTimestamp) {
+    const timestampOrder = compareAccountingTimestamps(leftTimestamp, rightTimestamp);
+    if (timestampOrder !== 0) return timestampOrder;
   }
   if (left.kind === "trade" && right.kind === "trade") {
     return (
-      (left.trade.tradeTimestamp ?? "").localeCompare(right.trade.tradeTimestamp ?? "")
+      compareAccountingTimestamps(left.trade.tradeTimestamp, right.trade.tradeTimestamp)
       || (left.trade.bookingSequence ?? 0) - (right.trade.bookingSequence ?? 0)
-      || (left.trade.bookedAt ?? "").localeCompare(right.trade.bookedAt ?? "")
+      || compareAccountingTimestamps(left.trade.bookedAt, right.trade.bookedAt)
       || left.trade.id.localeCompare(right.trade.id)
     );
   }
   if (left.kind !== "trade" && right.kind !== "trade") {
     return (
-      positionReplayActionBookedAt(left.action).localeCompare(positionReplayActionBookedAt(right.action))
+      compareAccountingTimestamps(positionReplayActionBookedAt(left.action), positionReplayActionBookedAt(right.action))
       || left.action.id.localeCompare(right.action.id)
     );
   }
@@ -466,7 +468,7 @@ export function createPositionAction(store: Store, input: PositionActionInput): 
   }
 
   const marketCode = marketCodeFor(account.defaultCurrency);
-  const bookedAt = new Date().toISOString();
+  const bookedAt = normalizeExecutableAccountingTimestamp(input.bookedAt ?? new Date().toISOString());
   const positionAction: PositionAction = {
     id: input.id,
     accountId: input.accountId,
@@ -474,7 +476,7 @@ export function createPositionAction(store: Store, input: PositionActionInput): 
     marketCode,
     actionType: input.actionType,
     actionDate: input.actionDate,
-    actionTimestamp: input.actionTimestamp,
+    actionTimestamp: input.actionTimestamp ? normalizeExecutableAccountingTimestamp(input.actionTimestamp) : undefined,
     quantity: 0,
     ratioNumerator: input.numerator,
     ratioDenominator: input.denominator,
@@ -490,11 +492,11 @@ export function createPositionAction(store: Store, input: PositionActionInput): 
   return positionAction;
 }
 
-export function applyCorporateAction(store: Store, action: CorporateAction): CorporateAction {
+export function applyCorporateAction(store: Store, action: CorporateAction, options: {bookedAt?:string} = {}): CorporateAction {
   if (action.actionType === "DIVIDEND") {
     const account = store.accounts.find((item) => item.id === action.accountId);
     if (!account) throw routeError(404, "account_not_found", "Account not found");
-    const bookedAt = new Date().toISOString();
+    const bookedAt = normalizeExecutableAccountingTimestamp(options.bookedAt ?? new Date().toISOString());
     upsertPositionAction(store, {
       id: action.id,
       accountId: action.accountId,
@@ -512,6 +514,7 @@ export function applyCorporateAction(store: Store, action: CorporateAction): Cor
   }
 
   createPositionAction(store, {
+    bookedAt: options.bookedAt,
     id: action.id,
     accountId: action.accountId,
     ticker: action.ticker,

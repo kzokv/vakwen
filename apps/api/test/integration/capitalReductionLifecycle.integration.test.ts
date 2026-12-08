@@ -74,11 +74,14 @@ describe("cash capital reduction linked lifecycle", () => {
   });
   it("[R18]: persistence commit failure → source and holdings rollback, retry succeeds", async () => {
     const preview = await previewCapitalReduction(app.persistence, ownerContext(), capitalReductionInput());
-    const before = structuredClone((await app.persistence.loadStore("user-1")).accounting);
-    const save = vi.spyOn(app.persistence, "saveStore").mockRejectedValueOnce(new Error("synthetic durable failure"));
-    await expect(confirmCapitalReduction(app.persistence, ownerContext(), confirmation(preview))).rejects.toThrow("synthetic durable failure");
-    expect((await app.persistence.loadStore("user-1")).accounting).toEqual(before);
-    save.mockRestore(); await expect(confirmCapitalReduction(app.persistence, ownerContext(), confirmation(preview))).resolves.toMatchObject({ revision: 1 });
+    const before = structuredClone(await app.persistence.loadStore("user-1"));
+    const original = app.persistence.withTransactionWriteLock.bind(app.persistence);
+    app.persistence.withTransactionWriteLock = (async (owner, execute) => original(owner, writer => execute({ ...writer, saveCapitalReductionStore: async () => { throw new Error("synthetic durable failure"); } }))) as typeof app.persistence.withTransactionWriteLock;
+    try {
+      await expect(confirmCapitalReduction(app.persistence, ownerContext(), confirmation(preview))).rejects.toThrow("synthetic durable failure");
+      expect(await app.persistence.loadStore("user-1")).toEqual(before);
+    } finally { app.persistence.withTransactionWriteLock = original; }
+    await expect(confirmCapitalReduction(app.persistence, ownerContext(), confirmation(preview))).resolves.toMatchObject({ revision: 1 });
   });
   it("[R06]: sequential partial and final sales → acquisition cents conserved", async () => {
     await postCapitalReduction(app.persistence, capitalReductionInput());

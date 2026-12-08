@@ -1,3 +1,6 @@
+import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } from "../services/accountingTimestamp.js";
+import { isDeepStrictEqual } from "node:util";
+import { capitalReductionDigest, snapshotReplacementMatches, completeSnapshotReplacement, assertCapitalReductionMetadataOnly, invalidateCapitalReductionGenerations, capitalReductionGenerationMatches, completeCapitalReductionGeneration, mergeCapitalReductionFacts } from "../services/capitalReductionReplay.js";
 import { randomUUID } from "node:crypto";
 import {
   allocateSellLots,
@@ -10,6 +13,7 @@ import {
 } from "@vakwen/domain";
 import {
   ACCOUNT_DEFAULT_CURRENCIES,
+  MARKET_CODES,
   currencyFor,
   marketCodeFor,
   normalizeInstrumentSector,
@@ -827,6 +831,20 @@ export class MemoryPersistence implements Persistence {
     import("@vakwen/shared-types").AccountDto & { deletedAt: string }
   >();
 
+  private accountingReplaySimulation = false;
+  /** FK identity lookup only; authorization always uses the real transaction reader. */
+  private draftConnectionLookup?: (id:string)=>Promise<AiConnectorConnectionRecord|null>;
+  /** Shadow FK identity only; share access is checked by the real transaction reader. */
+  private shareIdentityLookup?: (id:string)=>Pick<MemoryShare,"id">|null;
+  /** Nonpublishing transient store for intermediate canonical replay stages. */
+  static forAccountingReplay(): MemoryPersistence {
+    const persistence=new MemoryPersistence({seedCatalog:false,seedDevBypassUser:false});
+    persistence.accountingReplaySimulation=true;
+    return persistence;
+  }
+
+  isAccountingReplaySimulation(): boolean { return this.accountingReplaySimulation; }
+
   constructor(private readonly options: MemoryPersistenceOptions = {}) {}
 
   async init(): Promise<void> {
@@ -1019,7 +1037,7 @@ export class MemoryPersistence implements Persistence {
       actorUserId: input.actorUserId ?? null,
       action: input.action,
       targetUserId: input.targetUserId ?? null,
-      metadata: input.metadata ?? {},
+      metadata: structuredClone(input.metadata ?? {}),
       ipAddress: input.ipAddress ?? null,
       createdAt: new Date().toISOString(),
     });
@@ -1184,32 +1202,61 @@ export class MemoryPersistence implements Persistence {
     }
   }
 
-  async withTransactionWriteLock<T>(
-    ownerUserId: string,
-    execute: (writer: TransactionWriteContext) => Promise<T>,
-  ): Promise<T> {
-    const key = ownerUserId;
-    const previous = this.transactionWriteLocks.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const queued = previous.then(() => current);
-    this.transactionWriteLocks.set(key, queued);
-    await previous;
-    const previousStore = this.stores.has(ownerUserId)
-      ? structuredClone(this.stores.get(ownerUserId)!)
-      : undefined;
-    const previousInstruments = this.instrumentsByUser.has(ownerUserId)
-      ? structuredClone(this.instrumentsByUser.get(ownerUserId)!)
-      : undefined;
-    const revisionPrefix = `${ownerUserId}:`;
-    const previousRevisions = new Map(
-      [...this.accountAccountingRevisions.entries()].filter(([revisionKey]) => revisionKey.startsWith(revisionPrefix)),
-    );
-    try {
-      return await execute({
-        saveCapitalReductionStore: async (userId, store, commitAccounting = false) => {
+  private transactionWriter(ownerUserId:string,authority:MemoryPersistence):TransactionWriteContext {
+    return {
+        appendAuditLog: async input => {
+          if(input.targetUserId && input.targetUserId!==ownerUserId) throw new Error("transaction writer audit owner mismatch");
+          await this.appendAuditLog(structuredClone(input));
+        },
+        getAuthUserById: userId => authority.getAuthUserById(userId),
+        validateActiveShare: (owner, actor) => authority.validateActiveShare(owner, actor),
+        listSharesForOwner: owner => authority.listSharesForOwner(owner),
+        listInboundSharesForGrantee: actor => authority.listInboundSharesForGrantee(actor),
+        getDailyBarsForTickerMarket: (ticker,market,start,end) => authority.getDailyBarsForTickerMarket(ticker,market,start,end),
+        listHoldingSnapshots: (userId,options) => {
+          if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
+          return authority.listHoldingSnapshots(userId,options);
+        },
+        getShareCapabilities: shareId => authority.getShareCapabilities(shareId),
+        getAiConnectorConnection: id => authority.getAiConnectorConnection(id),
+        getAiConnectorPolicySettings: () => authority.getAiConnectorPolicySettings(),
+        getAccountMarketDividendSettings:(userId,accountId,marketCode)=>{
+          if(userId!==ownerUserId) throw new Error("transaction writer owner mismatch");
+          const supported=MARKET_CODES.find(code=>code===marketCode);
+          if(!supported) throw routeError(400,"unsupported_market_code","Unsupported dividend market code");
+          return this.getAccountMarketDividendSettings(userId,accountId,supported);
+        },
+        getLatestDividendCalculation:(userId,accountId,eventId)=>{
+          if(userId!==ownerUserId) throw new Error("transaction writer owner mismatch");
+          return this.getLatestDividendCalculation(userId,accountId,eventId);
+        },
+        getAccountAccountingRevision: async (userId,accountId) => {
+          if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
+          return this.getAccountAccountingRevision(userId,accountId);
+        },
+        commitCapitalReductionGeneration: async (userId,sourceBatch) => {
+          const batch=structuredClone(sourceBatch);
+          if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
+          const store = structuredClone(await this.loadStore(userId));
+          if ("replacement" in batch) {
+            if(!snapshotReplacementMatches(store,batch)) return false;
+            completeSnapshotReplacement(store,batch);
+            const next=mergeCapitalReductionFacts(this.getOrCreateStore(userId).accounting.facts.capitalReductions,store.accounting.facts.capitalReductions);
+            this.holdingSnapshots.splice(0,this.holdingSnapshots.length,...this.holdingSnapshots.filter(row=>row.userId!==userId || !batch.replaceAllHoldings && !batch.holdingScopes.some(scope=>row.accountId===scope.accountId&&row.ticker===scope.ticker&&row.marketCode===scope.marketCode&&(("fromDate" in scope ? scope.fromDate : batch.fromDate)===null||row.snapshotDate>=("fromDate" in scope ? scope.fromDate : batch.fromDate)!))),...structuredClone(batch.holdingSnapshots));
+            this.currencyWalletSnapshots.splice(0,this.currencyWalletSnapshots.length,...this.currencyWalletSnapshots.filter(row=>row.userId!==userId||!batch.walletAccountIds.includes(row.accountId)),...structuredClone(batch.walletSnapshots));
+            this.getOrCreateStore(userId).accounting.facts.capitalReductions=next;
+            return true;
+          }
+          if (!capitalReductionGenerationMatches(store,batch)) return false;
+          completeCapitalReductionGeneration(store,batch);
+          const next = mergeCapitalReductionFacts(this.getOrCreateStore(userId).accounting.facts.capitalReductions,store.accounting.facts.capitalReductions,[batch.accountId]);
+          this.holdingSnapshots.splice(0,this.holdingSnapshots.length,...this.holdingSnapshots.filter(row => !(row.userId===userId && row.accountId===batch.accountId && row.ticker===batch.ticker && row.marketCode==="TW" && row.snapshotDate>=batch.fromDate)),...structuredClone(batch.holdingSnapshots));
+          this.currencyWalletSnapshots.splice(0,this.currencyWalletSnapshots.length,...this.currencyWalletSnapshots.filter(row => !(row.userId===userId && row.accountId===batch.accountId)),...structuredClone(batch.walletSnapshots));
+          this.getOrCreateStore(userId).accounting.facts.capitalReductions=next;
+          return true;
+        },
+        saveCapitalReductionStore: async (userId, sourceStore, commitAccounting = false) => {
+          const store=structuredClone(sourceStore);
           if (userId !== ownerUserId || store.userId !== userId) throw new Error("transaction writer owner mismatch");
           for (const announcement of store.accounting.facts.capitalReductions?.announcements ?? []) {
             for (const existingStore of this.stores.values()) for (const existing of existingStore.accounting.facts.capitalReductions?.announcements ?? []) {
@@ -1232,8 +1279,9 @@ export class MemoryPersistence implements Persistence {
               if (!action || action.accountId!==cash.accountId || cash.userId!==userId || !cash.sourceReference || cash.relatedTradeEventId || cash.relatedDividendLedgerEntryId) throw new Error("Capital reduction cash effect owner, action link or source reference is invalid");
             } else if (cash.relatedCapitalReductionId) throw new Error("Legacy cash entry cannot carry a capital reduction link");
           }
-          if (commitAccounting) await this.saveStore(structuredClone(store));
-          else this.getOrCreateStore(userId).accounting.facts.capitalReductions = structuredClone(store.accounting.facts.capitalReductions);
+          if (!commitAccounting) assertCapitalReductionMetadataOnly(this.getOrCreateStore(userId).accounting.facts.capitalReductions,store.accounting.facts.capitalReductions);
+          if (commitAccounting) await this.saveStoreInternal(structuredClone(store));
+          else this.getOrCreateStore(userId).accounting.facts.capitalReductions = mergeCapitalReductionFacts(this.getOrCreateStore(userId).accounting.facts.capitalReductions, store.accounting.facts.capitalReductions);
         },
         loadStore: async (userId) => {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
@@ -1242,43 +1290,118 @@ export class MemoryPersistence implements Persistence {
         getInstrument: (ticker, marketCode) => this.getInstrument(ticker, marketCode),
         upsertInstruments: async (userId, instruments) => {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
-          await this.upsertInstruments(userId, instruments);
+          await this.upsertInstrumentsInternal(userId, structuredClone(instruments));
         },
         savePostedTrade: async (userId, accounting, tradeEventId) => {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
-          await this.savePostedTrade(userId, accounting, tradeEventId);
+          await this.savePostedTradeInternal(userId, structuredClone(accounting), tradeEventId);
         },
         savePostedDividend: async (userId, accounting, marketData, dividendLedgerEntryId) => {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
-          await this.savePostedDividend(userId, accounting, marketData, dividendLedgerEntryId);
+          await this.savePostedDividendInternal(userId, structuredClone(accounting), structuredClone(marketData), dividendLedgerEntryId);
         },
         updatePostedCashDividend: async (userId, input) => {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
-          return this.updatePostedCashDividend(userId, input);
+          return this.updatePostedCashDividendInternal(userId, structuredClone(input));
         },
         saveReplayedPositionScope: async (userId, accounting, input) => {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
-          return this.saveReplayedPositionScope(userId, accounting, input);
+          return this.saveReplayedPositionScope(userId, structuredClone(accounting), structuredClone(input));
         },
-      });
-    } catch (error) {
-      if (previousStore) this.stores.set(ownerUserId, previousStore);
-      else this.stores.delete(ownerUserId);
-      if (previousInstruments) this.instrumentsByUser.set(ownerUserId, previousInstruments);
-      else this.instrumentsByUser.delete(ownerUserId);
-      for (const revisionKey of [...this.accountAccountingRevisions.keys()]) {
-        if (revisionKey.startsWith(revisionPrefix)) this.accountAccountingRevisions.delete(revisionKey);
-      }
-      for (const [revisionKey, revision] of previousRevisions) {
-        this.accountAccountingRevisions.set(revisionKey, revision);
-      }
-      throw error;
+      };
+  }
+
+  /** Source and every private accounting effect remain invisible until one synchronous publish. */
+  private async withOwnerTransaction<T>(ownerUserId:string,execute:(shadow:MemoryPersistence,writer:TransactionWriteContext)=>Promise<T>):Promise<T> {
+    const previous=this.transactionWriteLocks.get(ownerUserId) ?? Promise.resolve();
+    let release!:()=>void;
+    const current=new Promise<void>(resolve=>{release=resolve;});
+    const queued=previous.then(()=>current);
+    this.transactionWriteLocks.set(ownerUserId,queued);
+    await previous;
+    try {
+      const shadow=MemoryPersistence.forAccountingReplay();
+      shadow.draftConnectionLookup=id=>this.draftConnectionLookup ? this.draftConnectionLookup(id) : this.getAiConnectorConnection(id);
+      shadow.shareIdentityLookup=id=>this.shareIdentityLookup
+        ? this.shareIdentityLookup(id)
+        : this.portfolioShares.some(share=>share.id===id) ? {id} : null;
+      const original=structuredClone(await this.loadStoreMutable(ownerUserId));
+      shadow.stores.set(ownerUserId,structuredClone(original));
+      for(const [key,row] of this.instruments) shadow.instruments.set(key,structuredClone(row));
+      for(const [key,user] of this.usersByEmail) shadow.usersByEmail.set(key,structuredClone(user));
+      const preparations:Array<()=>()=>void>=[];
+      const captureMap=<K,V>(parent:Map<K,V>,target:Map<K,V>,belongs:(row:V,key:K)=>boolean)=>{
+        const baseline=new Map([...parent].filter(([key,row])=>belongs(row,key)).map(([key,row])=>[key,structuredClone(row)] as const));
+        for(const [key,row] of baseline) target.set(key,structuredClone(row));
+        preparations.push(()=>{
+          const changed:Array<{key:K;present:boolean;value:V|undefined}>=[];
+          for(const key of new Set([...baseline.keys(),...target.keys()])) {
+            if(target.has(key) && !belongs(target.get(key)!,key)) throw new Error("transaction shadow owner mismatch");
+            if(target.has(key)===baseline.has(key) && isDeepStrictEqual(target.get(key),baseline.get(key))) continue;
+            if(parent.has(key)!==baseline.has(key) || !isDeepStrictEqual(parent.get(key),baseline.get(key))) throw routeError(409,"transaction_write_conflict","Accounting metadata changed during the transaction");
+            changed.push({key,present:target.has(key),value:target.has(key)?structuredClone(target.get(key)!):undefined});
+          }
+          return ()=>{for(const change of changed) if(change.present) parent.set(change.key,change.value!);else parent.delete(change.key);};
+        });
+      };
+      captureMap(this.instrumentsByUser,shadow.instrumentsByUser,(_row,key)=>key===ownerUserId);
+      captureMap(this.accountAccountingRevisions,shadow.accountAccountingRevisions,(_row,key)=>key.startsWith(`${ownerUserId}:`));
+      captureMap(this.dividendDestructivePreviews,shadow.dividendDestructivePreviews,row=>row.ownerUserId===ownerUserId);
+      const destructiveIds=new Set(shadow.dividendDestructivePreviews.keys());
+      captureMap(this.dividendDestructiveOutcomes,shadow.dividendDestructiveOutcomes,(_row,key)=>destructiveIds.has(key));
+      captureMap(this.mcpReplayPreviews,shadow.mcpReplayPreviews,row=>row.portfolioContextUserId===ownerUserId);
+      captureMap(this.mcpReplayRuns,shadow.mcpReplayRuns,row=>row.portfolioContextUserId===ownerUserId);
+      captureMap(this.postedTransactionMutationPreviews,shadow.postedTransactionMutationPreviews,row=>row.ownerUserId===ownerUserId);
+      captureMap(this.postedTransactionMutationRuns,shadow.postedTransactionMutationRuns,row=>row.ownerUserId===ownerUserId);
+      captureMap(this.postedTransactionMutationDeletedDraftLineage,shadow.postedTransactionMutationDeletedDraftLineage,row=>row.ownerUserId===ownerUserId);
+      captureMap(this.aiTransactionDraftBatches,shadow.aiTransactionDraftBatches,row=>row.ownerUserId===ownerUserId);
+      const batchIds=new Set(shadow.aiTransactionDraftBatches.keys());
+      captureMap(this.aiTransactionDraftRows,shadow.aiTransactionDraftRows,(_row,key)=>batchIds.has(key));
+      captureMap(this.aiTransactionDraftUnsupportedItems,shadow.aiTransactionDraftUnsupportedItems,(_row,key)=>batchIds.has(key));
+      captureMap(this.aiTransactionDraftEvents,shadow.aiTransactionDraftEvents,(_row,key)=>batchIds.has(key));
+      captureMap(this.userPreferences,shadow.userPreferences,(_row,key)=>key===ownerUserId);
+      captureMap(this.monitoredTickers,shadow.monitoredTickers,(_row,key)=>key===ownerUserId);
+      captureMap(this.softDeletedAccounts,shadow.softDeletedAccounts,(_row,key)=>key.startsWith(`${ownerUserId}:`));
+      const accountIds=new Set([...original.accounts.map(account=>account.id),...[...shadow.softDeletedAccounts.values()].map(account=>account.id)]);
+      captureMap(this.accountMarketDividendSettings,shadow.accountMarketDividendSettings,row=>accountIds.has(row.accountId));
+      const beforeHoldings=structuredClone(this.holdingSnapshots.filter(row=>row.userId===ownerUserId));
+      const beforeWallets=structuredClone(this.currencyWalletSnapshots.filter(row=>row.userId===ownerUserId));
+      shadow.holdingSnapshots.push(...structuredClone(beforeHoldings));
+      shadow.currencyWalletSnapshots.push(...structuredClone(beforeWallets));
+      const writer=shadow.transactionWriter(ownerUserId,this);
+      const result=await execute(shadow,writer);
+      const finalStore=structuredClone(await shadow.loadStoreMutable(ownerUserId));
+      if(!this.accountingReplaySimulation) (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(finalStore.accounting);
+      this.assertCurrentCapitalAnnouncements(finalStore);
+      const ownerState=(store:Store|undefined)=>{if(!store)return store;const copy=structuredClone(store);if(copy.accounting.facts.capitalReductions)copy.accounting.facts.capitalReductions.announcements=[];return copy;};
+      if(!isDeepStrictEqual(ownerState(this.stores.get(ownerUserId)),ownerState(original))) throw routeError(409,"transaction_write_conflict","Owner source changed during the transaction");
+      const detachedResult=structuredClone(result);
+      const publishMaps=preparations.map(prepare=>prepare());
+      if(!isDeepStrictEqual(this.holdingSnapshots.filter(row=>row.userId===ownerUserId),beforeHoldings) || !isDeepStrictEqual(this.currencyWalletSnapshots.filter(row=>row.userId===ownerUserId),beforeWallets)) throw routeError(409,"transaction_write_conflict","Snapshot metadata changed during the transaction");
+      const holdings=structuredClone(shadow.holdingSnapshots),wallets=structuredClone(shadow.currencyWalletSnapshots),audits=structuredClone(shadow.auditLog);
+      // No await or externally observable partial state exists in this publication section.
+      this.stores.set(ownerUserId,finalStore);
+      for(const publish of publishMaps) publish();
+      this.holdingSnapshots.splice(0,this.holdingSnapshots.length,...this.holdingSnapshots.filter(row=>row.userId!==ownerUserId),...holdings);
+      this.currencyWalletSnapshots.splice(0,this.currencyWalletSnapshots.length,...this.currencyWalletSnapshots.filter(row=>row.userId!==ownerUserId),...wallets);
+      this.auditLog.push(...audits);
+      return detachedResult;
     } finally {
       release();
-      if (this.transactionWriteLocks.get(key) === queued) {
-        this.transactionWriteLocks.delete(key);
-      }
+      if(this.transactionWriteLocks.get(ownerUserId)===queued) this.transactionWriteLocks.delete(ownerUserId);
     }
+  }
+
+  private assertCurrentCapitalAnnouncements(store:Store):void {
+    for(const terms of store.accounting.facts.capitalReductions?.announcements ?? []) for(const current of this.stores.values()) for(const prior of current.accounting.facts.capitalReductions?.announcements ?? []) {
+      if(prior.eventId===terms.eventId && (prior.ticker!==terms.ticker || prior.venue!==terms.venue)) throw routeError(409,"announcement_identity_conflict","Announcement identity belongs to another security or venue");
+      if(prior.eventId===terms.eventId && prior.version===terms.version && !isDeepStrictEqual(prior,terms)) throw routeError(409,"announcement_immutable","Published announcement version is immutable");
+      if(prior.eventId!==terms.eventId && prior.ticker===terms.ticker && prior.venue===terms.venue && (prior.officialReference===terms.officialReference || prior.conversionDate===terms.conversionDate || prior.exchangeRecordDate===terms.exchangeRecordDate)) throw routeError(409,"announcement_ambiguous","Resolve the existing announcement identity before publishing new terms");
+    }
+  }
+
+  async withTransactionWriteLock<T>(ownerUserId:string,execute:(writer:TransactionWriteContext)=>Promise<T>):Promise<T> {
+    return this.withOwnerTransaction(ownerUserId,(_shadow,writer)=>execute(writer));
   }
 
   async bumpSessionVersion(userId: string): Promise<number> {
@@ -2343,8 +2466,9 @@ export class MemoryPersistence implements Persistence {
   async saveAiTransactionDraftBatch(input: SaveAiTransactionDraftBatchInput): Promise<AiTransactionDraftBatchRecord | null> {
     this.assertUserExists(input.ownerUserId);
     if (input.createdByUserId) this.assertUserExists(input.createdByUserId);
-    if (input.connectorConnectionId && !this.aiConnectorConnections.has(input.connectorConnectionId)) {
-      throw routeError(404, "ai_connector_connection_not_found", "AI connector connection not found");
+    if(input.connectorConnectionId){
+      const connection=await (this.draftConnectionLookup ? this.draftConnectionLookup(input.connectorConnectionId) : this.getAiConnectorConnection(input.connectorConnectionId));
+      if(!connection || connection.id!==input.connectorConnectionId) throw routeError(404,"ai_connector_connection_not_found","AI connector connection not found");
     }
     if (input.shareId) this.assertShareExists(input.shareId);
     if (input.archivedByUserId) this.assertUserExists(input.archivedByUserId);
@@ -2429,7 +2553,7 @@ export class MemoryPersistence implements Persistence {
       unitPrice: input.unitPrice ?? null,
       priceCurrency: input.priceCurrency ?? null,
       tradeDate: input.tradeDate ?? null,
-      tradeTimestamp: input.tradeTimestamp ?? null,
+      tradeTimestamp: input.tradeTimestamp ? normalizeExecutableAccountingTimestamp(input.tradeTimestamp) : null,
       bookingSequence: input.bookingSequence ?? null,
       isDayTrade: input.isDayTrade ?? null,
       commissionAmount: input.commissionAmount ?? null,
@@ -2499,8 +2623,9 @@ export class MemoryPersistence implements Persistence {
     }
     if (input.ownerUserId) this.assertUserExists(input.ownerUserId);
     if (input.actorUserId) this.assertUserExists(input.actorUserId);
-    if (input.connectorConnectionId && !this.aiConnectorConnections.has(input.connectorConnectionId)) {
-      throw routeError(404, "ai_connector_connection_not_found", "AI connector connection not found");
+    if(input.connectorConnectionId){
+      const connection=await (this.draftConnectionLookup ? this.draftConnectionLookup(input.connectorConnectionId) : this.getAiConnectorConnection(input.connectorConnectionId));
+      if(!connection || connection.id!==input.connectorConnectionId) throw routeError(404,"ai_connector_connection_not_found","AI connector connection not found");
     }
     const record: AiTransactionDraftEventRecord = {
       id: input.id ?? randomUUID(),
@@ -2531,6 +2656,13 @@ export class MemoryPersistence implements Persistence {
   async confirmAiTransactionDraftPosting(
     input: ConfirmAiTransactionDraftPostingInput,
   ): Promise<ConfirmAiTransactionDraftPostingResult | null> {
+    const {authorize,...data}=input;
+    const captured={...structuredClone(data),authorize};
+    return this.withOwnerTransaction(input.ownerUserId,(shadow,writer)=>shadow.confirmAiTransactionDraftPostingInternal(captured,writer));
+  }
+
+  private async confirmAiTransactionDraftPostingInternal(input:ConfirmAiTransactionDraftPostingInput,writer:TransactionWriteContext):Promise<ConfirmAiTransactionDraftPostingResult|null> {
+    await input.authorize?.(writer);
     const existingBatch = this.aiTransactionDraftBatches.get(input.batch.id);
     if (!existingBatch || existingBatch.version !== input.batch.expectedVersion) return null;
     const existingRows = this.aiTransactionDraftRows.get(input.batch.id) ?? [];
@@ -2539,17 +2671,29 @@ export class MemoryPersistence implements Persistence {
       if (!existing || existing.version !== row.expectedVersion) return null;
     }
 
-    await this.saveAccountingStore(input.ownerUserId, input.accounting);
+    for (const [accountId,expected] of Object.entries(input.expectedAccountRevisions ?? {})) if (await writer.getAccountAccountingRevision(input.ownerUserId,accountId)!==expected) throw routeError(409,"capital_reduction_preview_stale","Accounting changed after draft preview");
+    const oldRows=structuredClone(this.aiTransactionDraftRows.get(input.batch.id));
+    const oldBatch=structuredClone(this.aiTransactionDraftBatches.get(input.batch.id));
+    const oldEvents=structuredClone(this.aiTransactionDraftEvents.get(input.batch.id));
+    try {
+    await this.saveAccountingStoreInternal(input.ownerUserId, input.accounting);
     const savedRows: AiTransactionDraftRowRecord[] = [];
     for (const row of input.rows) {
       const saved = await this.saveAiTransactionDraftRow(row);
-      if (!saved) return null;
+      if (!saved) throw routeError(409,"mcp_draft_row_version_conflict","Draft row changed during confirmation");
       savedRows.push(saved);
     }
     const savedBatch = await this.saveAiTransactionDraftBatch(input.batch);
-    if (!savedBatch) return null;
+    if (!savedBatch) throw routeError(409,"mcp_draft_batch_version_conflict","Draft batch changed during confirmation");
     const event = await this.appendAiTransactionDraftEvent(input.event);
     return { rows: savedRows, batch: savedBatch, event };
+    } catch(error) {
+      if (oldRows) this.aiTransactionDraftRows.set(input.batch.id,oldRows); else this.aiTransactionDraftRows.delete(input.batch.id);
+      if (oldBatch) this.aiTransactionDraftBatches.set(input.batch.id,oldBatch); else this.aiTransactionDraftBatches.delete(input.batch.id);
+      if (oldEvents) this.aiTransactionDraftEvents.set(input.batch.id,oldEvents); else this.aiTransactionDraftEvents.delete(input.batch.id);
+      throw error;
+    }
+
   }
 
   async createAnonymousShareToken(
@@ -2687,7 +2831,7 @@ export class MemoryPersistence implements Persistence {
       return defaultSettings;
     }
     const existing = this.accountMarketDividendSettings.get(`${accountId}:${marketCode}`);
-    if (existing) return existing;
+    if (existing) return structuredClone(existing);
     const defaultSettings: AccountMarketDividendSettingsDto = {
       accountId,
       marketCode,
@@ -2708,7 +2852,21 @@ export class MemoryPersistence implements Persistence {
       auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
     },
   ): Promise<AccountMarketDividendSettingsDto> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,input});
+    return this.withOwnerTransaction(userId,shadow=>shadow.patchAccountMarketDividendSettingsInternal(captured.userId, captured.input));
+  }
+
+  private async patchAccountMarketDividendSettingsInternal(
+    userId: string,
+    input: {
+      accountId: string;
+      marketCode: SharedMarketCode;
+      fallbackParValue: string | null;
+      expectedVersion?: number;
+      auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
+    },
+  ): Promise<AccountMarketDividendSettingsDto> {
+    const store = await this.loadStoreMutable(userId);
     const account = store.accounts.find((item) => item.id === input.accountId);
     if (!account) {
       throw routeError(404, "account_not_found", "Account not found");
@@ -2777,7 +2935,28 @@ export class MemoryPersistence implements Persistence {
       auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
     },
   ): Promise<DividendCalculationVersionDto> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,input});
+    return this.withOwnerTransaction(userId,shadow=>shadow.confirmDividendCalculationInternal(captured.userId, captured.input));
+  }
+
+  private async confirmDividendCalculationInternal(
+    userId: string,
+    input: DividendCalculationConfirmRequestDto & {
+      providerValue: string | null;
+      providerUnit: "RATIO" | "TWD_PER_SHARE" | "UNKNOWN" | null;
+      providerSource: string | null;
+      providerDataset: string | null;
+      providerAuthoritativeRatio: string | null;
+      ratio: string;
+      theoreticalShares: string;
+      expectedWholeShares: number;
+      fractionalRemainder: string;
+      requiresHighRatioConfirmation: boolean;
+      drift: DividendCalculationDriftDto | null;
+      auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
+    },
+  ): Promise<DividendCalculationVersionDto> {
+    const store = await this.loadStoreMutable(userId);
     assertOwnedDividendCalculationAccount(store, input.accountId);
     const now = new Date().toISOString();
     const currentActive = findActiveDividendCalculationVersion(store, input.accountId, input.dividendEventId);
@@ -2832,7 +3011,17 @@ export class MemoryPersistence implements Persistence {
       auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
     },
   ): Promise<void> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,input});
+    return this.withOwnerTransaction(userId,shadow=>shadow.resetDividendCalculationInternal(captured.userId, captured.input));
+  }
+
+  private async resetDividendCalculationInternal(
+    userId: string,
+    input: DividendCalculationResetRequestDto & {
+      auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
+    },
+  ): Promise<void> {
+    const store = await this.loadStoreMutable(userId);
     assertOwnedDividendCalculationAccount(store, input.accountId);
     const active = findActiveDividendCalculationVersion(store, input.accountId, input.dividendEventId);
     assertDividendCalculationMutationExpectation(active, input);
@@ -2896,7 +3085,28 @@ export class MemoryPersistence implements Persistence {
       auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
     },
   ): Promise<DividendCalculationVersionDto> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,input});
+    return this.withOwnerTransaction(userId,shadow=>shadow.amendDividendCalculationInternal(captured.userId, captured.input));
+  }
+
+  private async amendDividendCalculationInternal(
+    userId: string,
+    input: DividendCalculationAmendRequestDto & {
+      providerValue: string | null;
+      providerUnit: "RATIO" | "TWD_PER_SHARE" | "UNKNOWN" | null;
+      providerSource: string | null;
+      providerDataset: string | null;
+      providerAuthoritativeRatio: string | null;
+      ratio: string;
+      theoreticalShares: string;
+      expectedWholeShares: number;
+      fractionalRemainder: string;
+      requiresHighRatioConfirmation: boolean;
+      drift: DividendCalculationDriftDto | null;
+      auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
+    },
+  ): Promise<DividendCalculationVersionDto> {
+    const store = await this.loadStoreMutable(userId);
     assertOwnedDividendCalculationAccount(store, input.accountId);
     const ledgerEntry = store.accounting.facts.dividendLedgerEntries.find(
       (entry) =>
@@ -2990,7 +3200,9 @@ export class MemoryPersistence implements Persistence {
     ).length;
   }
 
-  async loadStore(userId: string) {
+  async loadStore(userId:string):Promise<Store> { return structuredClone(await this.loadStoreMutable(userId)); }
+
+  private async loadStoreMutable(userId: string) {
     const store = this.getOrCreateStore(userId);
     const announcements = new Map<string, import("@vakwen/shared-types").CapitalReductionAnnouncementDto>();
     for (const existing of this.stores.values()) for (const row of existing.accounting.facts.capitalReductions?.announcements ?? []) announcements.set(`${row.eventId}:${row.version}`, row);
@@ -3063,6 +3275,12 @@ export class MemoryPersistence implements Persistence {
   }
 
   async saveStore(store: Store, options?: import("./types.js").SaveStoreOptions): Promise<void> {
+    const captured=structuredClone({store,options});
+    return this.withOwnerTransaction(store.userId,shadow=>shadow.saveStoreInternal(captured.store, captured.options));
+  }
+
+  private async saveStoreInternal(store: Store, options?: import("./types.js").SaveStoreOptions): Promise<void> {
+    if(!this.accountingReplaySimulation) (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(store.accounting);
     // KZO-183: enforce the composite-FK ownership invariant in application
     // code. Postgres enforces it via the (id, account_id) composite FKs from
     // accounts and account_fee_profile_overrides; the memory backend cannot
@@ -3076,8 +3294,10 @@ export class MemoryPersistence implements Persistence {
         throw routeError(409, "recompute_preview_drift", "Underlying records changed after preview");
       }
     }
+    invalidateCapitalReductionGenerations(store.accounting);
     // Legacy/full-store writers must not erase durable capital-reduction source history.
     store.accounting.facts.capitalReductions ??= structuredClone(this.stores.get(store.userId)?.accounting.facts.capitalReductions);
+    store.accounting.facts.capitalReductions = mergeCapitalReductionFacts(this.stores.get(store.userId)?.accounting.facts.capitalReductions, store.accounting.facts.capitalReductions,store.accounts.map(account=>account.id));
     // Recompute jobs have their own lifecycle methods. Preserve their current
     // durable state when an older full-store snapshot is saved so a PREVIEWED
     // snapshot cannot delete or downgrade a RUNNING/CONFIRMED job.
@@ -3092,17 +3312,28 @@ export class MemoryPersistence implements Persistence {
   }
 
   async saveRecomputeJob(job: import("../types/store.js").RecomputeJob): Promise<void> {
-    const store = await this.loadStore(job.userId);
-    const index = store.recomputeJobs.findIndex((candidate) => candidate.id === job.id);
-    const cloned = structuredClone(job);
-    if (index === -1) store.recomputeJobs.push(cloned);
-    else if (store.recomputeJobs[index]!.status === "PREVIEWED" && cloned.status === "PREVIEWED") {
-      store.recomputeJobs[index] = cloned;
-    }
+    const captured=structuredClone(job);
+    await this.withOwnerTransaction(captured.userId,async shadow => {
+      const job=captured;
+      const store = await shadow.loadStoreMutable(job.userId);
+      const index = store.recomputeJobs.findIndex(candidate => candidate.id === job.id);
+      const cloned = structuredClone(job);
+      if (index === -1) store.recomputeJobs.push(cloned);
+      else if (store.recomputeJobs[index]!.status === "PREVIEWED" && cloned.status === "PREVIEWED") store.recomputeJobs[index] = cloned;
+      else return;
+      const facts=store.accounting.facts.capitalReductions ??= {announcements:[],actions:[],previews:[]};
+      facts.recomputePreviews=(facts.recomputePreviews ?? []).filter(record=>record.jobId!==job.id);
+      facts.recomputePreviews.push({jobId:job.id,affectedAccountIds:[...new Set([...Object.keys(job.accountRevisions),...(job.accountId?[job.accountId]:[]),...store.accounting.facts.tradeEvents.filter(trade=>job.items.some(item=>item.tradeEventId===trade.id)).map(trade=>trade.accountId)])].sort(),dependentCapitalReductions:structuredClone(job.dependentCapitalReductions ?? []),capitalReductionDependencyDigest:job.capitalReductionDependencyDigest ?? capitalReductionDigest([])});
+    });
   }
 
   async startRecomputeJob(userId: string, jobId: string, startedAt: string): Promise<boolean> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,jobId,startedAt});
+    return this.withOwnerTransaction(userId,shadow=>shadow.startRecomputeJobInternal(captured.userId, captured.jobId, captured.startedAt));
+  }
+
+  private async startRecomputeJobInternal(userId: string, jobId: string, startedAt: string): Promise<boolean> {
+    const store = await this.loadStoreMutable(userId);
     const job = store.recomputeJobs.find((candidate) => candidate.id === jobId && candidate.userId === userId);
     const canStart = job?.status === "PREVIEWED"
       || (job?.status === "RUNNING" && isRecomputeRunningLeaseExpired(job.startedAt, new Date(startedAt)));
@@ -3119,7 +3350,16 @@ export class MemoryPersistence implements Persistence {
     jobId: string,
     failure: { startedAt: string; completedAt: string; errorCode: string; errorMessage: string },
   ): Promise<boolean> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,jobId,failure});
+    return this.withOwnerTransaction(userId,shadow=>shadow.failRecomputeJobInternal(captured.userId, captured.jobId, captured.failure));
+  }
+
+  private async failRecomputeJobInternal(
+    userId: string,
+    jobId: string,
+    failure: { startedAt: string; completedAt: string; errorCode: string; errorMessage: string },
+  ): Promise<boolean> {
+    const store = await this.loadStoreMutable(userId);
     const job = store.recomputeJobs.find((candidate) => candidate.id === jobId && candidate.userId === userId);
     if (!job || job.status !== "RUNNING" || job.startedAt !== failure.startedAt) return false;
     job.status = "FAILED";
@@ -3134,7 +3374,16 @@ export class MemoryPersistence implements Persistence {
     accounting: AccountingStore,
     job: import("../types/store.js").RecomputeJob,
   ): Promise<boolean> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,accounting,job});
+    return this.withOwnerTransaction(userId,shadow=>shadow.commitRecomputeStoreInternal(captured.userId, captured.accounting, captured.job));
+  }
+
+  private async commitRecomputeStoreInternal(
+    userId: string,
+    accounting: AccountingStore,
+    job: import("../types/store.js").RecomputeJob,
+  ): Promise<boolean> {
+    const store = await this.loadStoreMutable(userId);
     const durableJob = store.recomputeJobs.find((candidate) => candidate.id === job.id && candidate.userId === userId);
     if (!durableJob || durableJob.status !== "RUNNING" || durableJob.startedAt !== job.startedAt) return false;
 
@@ -3167,6 +3416,7 @@ export class MemoryPersistence implements Persistence {
 
     store.accounting = {
       facts: {
+        capitalReductions: mergeCapitalReductionFacts(current.facts.capitalReductions, accounting.facts.capitalReductions, [...accountIds]),
         tradeEvents: replaceAccountRows(current.facts.tradeEvents, accounting.facts.tradeEvents),
         cashLedgerEntries: replaceAccountRows(current.facts.cashLedgerEntries, accounting.facts.cashLedgerEntries),
         dividendLedgerEntries: replaceAccountRows(current.facts.dividendLedgerEntries, accounting.facts.dividendLedgerEntries),
@@ -3199,8 +3449,13 @@ export class MemoryPersistence implements Persistence {
   }
 
   async upsertInstruments(userId: string, instruments: Store["instruments"]): Promise<void> {
+    const captured=structuredClone({userId,instruments});
+    return this.withOwnerTransaction(userId,shadow=>shadow.upsertInstrumentsInternal(captured.userId, captured.instruments));
+  }
+
+  private async upsertInstrumentsInternal(userId: string, instruments: Store["instruments"]): Promise<void> {
     if (instruments.length === 0) return;
-    const store = await this.loadStore(userId);
+    const store = await this.loadStoreMutable(userId);
     setStoreInstruments(store, upsertInstrumentDefinitions(store.instruments, instruments));
     this.stores.set(userId, store);
   }
@@ -3211,7 +3466,15 @@ export class MemoryPersistence implements Persistence {
   }
 
   async saveAccountingStore(userId: string, accounting: AccountingStore): Promise<void> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,accounting});
+    return this.withOwnerTransaction(userId,shadow=>shadow.saveAccountingStoreInternal(captured.userId, captured.accounting));
+  }
+
+  private async saveAccountingStoreInternal(userId: string, accounting: AccountingStore): Promise<void> {
+    if(!this.accountingReplaySimulation) (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(accounting);
+    const store = await this.loadStoreMutable(userId);
+    accounting.facts.capitalReductions = mergeCapitalReductionFacts(store.accounting.facts.capitalReductions, accounting.facts.capitalReductions,store.accounts.map(account=>account.id));
+    invalidateCapitalReductionGenerations(accounting);
     store.accounting = accounting;
     this.stores.set(userId, store);
     for (const account of store.accounts) {
@@ -3226,7 +3489,18 @@ export class MemoryPersistence implements Persistence {
     auditEntry: AuditLogInput,
     options?: AccountingStoreAuditOptions,
   ): Promise<void> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,accounting,auditEntry,options});
+    return this.withOwnerTransaction(userId,shadow=>shadow.saveAccountingStoreWithAuditInternal(captured.userId, captured.accounting, captured.auditEntry, captured.options));
+  }
+
+  private async saveAccountingStoreWithAuditInternal(
+    userId: string,
+    accounting: AccountingStore,
+    auditEntry: AuditLogInput,
+    options?: AccountingStoreAuditOptions,
+  ): Promise<void> {
+    if(!this.accountingReplaySimulation) (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(accounting);
+    const store = await this.loadStoreMutable(userId);
     if (options?.expectedAccountRevision) {
       const currentRevision = await this.getAccountAccountingRevision(userId, options.expectedAccountRevision.accountId);
       if (currentRevision !== options.expectedAccountRevision.revision) {
@@ -3239,10 +3513,12 @@ export class MemoryPersistence implements Persistence {
         throw routeError(409, "posted_transaction_mutation_preview_stale", "Underlying records changed after preview");
       }
     }
+    accounting.facts.capitalReductions = mergeCapitalReductionFacts(store.accounting.facts.capitalReductions, accounting.facts.capitalReductions,store.accounts.map(account=>account.id));
     const previousAccounting = structuredClone(store.accounting);
     const previousHoldingSnapshots = options?.deleteHoldingSnapshotScopes?.length
       ? structuredClone(this.holdingSnapshots)
       : null;
+    invalidateCapitalReductionGenerations(accounting);
     store.accounting = accounting;
     this.stores.set(userId, store);
     try {
@@ -3310,12 +3586,28 @@ export class MemoryPersistence implements Persistence {
       deletedDraftLineage?: import("./types.js").PostedTransactionMutationDeletedDraftLineageRecord[];
     };
   }): Promise<void> {
+    const captured=structuredClone({input});
+    return this.withOwnerTransaction(input.userId,shadow=>shadow.commitPostedTransactionMutationInternal(captured.input));
+  }
+
+  private async commitPostedTransactionMutationInternal(input: {
+    userId: string;
+    accounting: AccountingStore;
+    auditEntry: AuditLogInput;
+    preview: import("./types.js").PostedTransactionMutationPreviewRecord;
+    replayPreview: import("./types.js").McpReplayPreviewRecord;
+    run: import("./types.js").PostedTransactionMutationRunRecord;
+    replayRun: import("./types.js").McpReplayRunRecord;
+    options: AccountingStoreAuditOptions & {
+      deletedDraftLineage?: import("./types.js").PostedTransactionMutationDeletedDraftLineageRecord[];
+    };
+  }): Promise<void> {
     const previousPreview = this.postedTransactionMutationPreviews.get(input.preview.id);
     const previousReplayPreview = this.mcpReplayPreviews.get(input.replayPreview.id);
     const previousRun = this.postedTransactionMutationRuns.get(input.run.id);
     const previousReplayRun = this.mcpReplayRuns.get(input.replayRun.id);
     try {
-      await this.saveAccountingStoreWithAudit(
+      await this.saveAccountingStoreWithAuditInternal(
         input.userId,
         input.accounting,
         input.auditEntry,
@@ -3350,6 +3642,12 @@ export class MemoryPersistence implements Persistence {
   }
 
   async savePostedTrade(userId: string, accounting: AccountingStore, tradeEventId: string): Promise<void> {
+    const captured=structuredClone({userId,accounting,tradeEventId});
+    return this.withOwnerTransaction(userId,shadow=>shadow.savePostedTradeInternal(captured.userId, captured.accounting, captured.tradeEventId));
+  }
+
+  private async savePostedTradeInternal(userId: string, accounting: AccountingStore, tradeEventId: string): Promise<void> {
+    if(!this.accountingReplaySimulation) (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(accounting);
     const trade = accounting.facts.tradeEvents.find((item) => item.id === tradeEventId);
     if (!trade) {
       throw new Error(`trade event ${tradeEventId} not found in accounting store`);
@@ -3359,7 +3657,8 @@ export class MemoryPersistence implements Persistence {
       throw new Error(`cash ledger entry for trade event ${tradeEventId} not found in accounting store`);
     }
 
-    const store = await this.loadStore(userId);
+    const store = await this.loadStoreMutable(userId);
+    store.accounting.facts.capitalReductions = mergeCapitalReductionFacts(store.accounting.facts.capitalReductions, accounting.facts.capitalReductions, [trade.accountId]);
     store.accounting.facts.tradeEvents.push(structuredClone(trade));
     store.accounting.facts.cashLedgerEntries.push(structuredClone(cashEntry));
     store.accounting.projections.lotAllocations = [
@@ -3390,7 +3689,8 @@ export class MemoryPersistence implements Persistence {
     accounting: AccountingStore,
     input: ReplayedPositionScopeInput,
   ): Promise<DividendLedgerRecomputeChange[]> {
-    const currentStore = await this.loadStore(userId);
+    if(!this.accountingReplaySimulation) (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(accounting);
+    const currentStore = await this.loadStoreMutable(userId);
     if (!currentStore.accounts.some((account) => account.id === input.accountId && account.userId === userId)) {
       throw new Error("replayed position scope account does not belong to writer owner");
     }
@@ -3459,6 +3759,7 @@ export class MemoryPersistence implements Persistence {
     }
 
     const store = structuredClone(currentStore);
+    store.accounting.facts.capitalReductions = mergeCapitalReductionFacts(currentStore.accounting.facts.capitalReductions, accounting.facts.capitalReductions, [input.accountId]);
     const isStoredScopedTrade = (trade: BookedTradeEvent) =>
       trade.accountId === input.accountId
       && trade.ticker === input.ticker
@@ -3572,7 +3873,17 @@ export class MemoryPersistence implements Persistence {
     marketData: MarketDataFacts,
     dividendLedgerEntryId: string,
   ): Promise<void> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,accounting,marketData,dividendLedgerEntryId});
+    return this.withOwnerTransaction(userId,shadow=>shadow.savePostedDividendInternal(captured.userId, captured.accounting, captured.marketData, captured.dividendLedgerEntryId));
+  }
+
+  private async savePostedDividendInternal(
+    userId: string,
+    accounting: AccountingStore,
+    marketData: MarketDataFacts,
+    dividendLedgerEntryId: string,
+  ): Promise<void> {
+    const store = await this.loadStoreMutable(userId);
     const existingDividendLedgerEntry = store.accounting.facts.dividendLedgerEntries.find(
       (entry) => entry.id === dividendLedgerEntryId,
     );
@@ -3587,7 +3898,12 @@ export class MemoryPersistence implements Persistence {
   }
 
   async replaceDividendSourceLinesForLedger(userId: string, ledgerEntryId: string, sourceLines: DividendSourceLine[]): Promise<void> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,ledgerEntryId,sourceLines});
+    return this.withOwnerTransaction(userId,shadow=>shadow.replaceDividendSourceLinesForLedgerInternal(captured.userId, captured.ledgerEntryId, captured.sourceLines));
+  }
+
+  private async replaceDividendSourceLinesForLedgerInternal(userId: string, ledgerEntryId: string, sourceLines: DividendSourceLine[]): Promise<void> {
+    const store = await this.loadStoreMutable(userId);
     store.accounting.facts.dividendSourceLines = [
       ...store.accounting.facts.dividendSourceLines.filter((entry) => entry.dividendLedgerEntryId !== ledgerEntryId),
       ...sourceLines,
@@ -3596,6 +3912,14 @@ export class MemoryPersistence implements Persistence {
 
   async findDividendLedgerEntryById(userId: string, dividendLedgerEntryId: string) {
     const store = await this.loadStore(userId);
+    const accountIds = new Set(store.accounts.filter((account) => account.userId === userId).map((account) => account.id));
+    return store.accounting.facts.dividendLedgerEntries.find(
+      (entry) => entry.id === dividendLedgerEntryId && accountIds.has(entry.accountId),
+    ) ?? null;
+  }
+
+  private findOwnedDividendLedgerEntryMutable(store: Store, userId: string, dividendLedgerEntryId: string) {
+    if (store.userId !== userId) return null;
     const accountIds = new Set(store.accounts.filter((account) => account.userId === userId).map((account) => account.id));
     return store.accounting.facts.dividendLedgerEntries.find(
       (entry) => entry.id === dividendLedgerEntryId && accountIds.has(entry.accountId),
@@ -3660,7 +3984,19 @@ export class MemoryPersistence implements Persistence {
     note?: string | null,
     expectedVersion?: number,
   ) {
-    const entry = await this.findDividendLedgerEntryById(userId, dividendLedgerEntryId);
+    const captured=structuredClone({userId,dividendLedgerEntryId,status,note,expectedVersion});
+    return this.withOwnerTransaction(userId,shadow=>shadow.updateDividendReconciliationStatusInternal(captured.userId, captured.dividendLedgerEntryId, captured.status, captured.note, captured.expectedVersion));
+  }
+
+  private async updateDividendReconciliationStatusInternal(
+    userId: string,
+    dividendLedgerEntryId: string,
+    status: Store["accounting"]["facts"]["dividendLedgerEntries"][number]["reconciliationStatus"],
+    note?: string | null,
+    expectedVersion?: number,
+  ) {
+    const store = await this.loadStoreMutable(userId);
+    const entry = this.findOwnedDividendLedgerEntryMutable(store, userId, dividendLedgerEntryId);
     if (!entry) {
       throw routeError(404, "dividend_ledger_entry_not_found", "Dividend ledger entry not found");
     }
@@ -3693,8 +4029,20 @@ export class MemoryPersistence implements Persistence {
     expectedVersion?: number,
     auditInput?: Omit<AuditLogInput, "action" | "targetUserId">,
   ) {
-    const store = await this.loadStore(userId);
-    const entry = await this.findDividendLedgerEntryById(userId, dividendLedgerEntryId);
+    const captured=structuredClone({userId,dividendLedgerEntryId,status,note,expectedVersion,auditInput});
+    return this.withOwnerTransaction(userId,shadow=>shadow.updateDividendStockReconciliationStatusInternal(captured.userId, captured.dividendLedgerEntryId, captured.status, captured.note, captured.expectedVersion, captured.auditInput));
+  }
+
+  private async updateDividendStockReconciliationStatusInternal(
+    userId: string,
+    dividendLedgerEntryId: string,
+    status: NonNullable<Store["accounting"]["facts"]["dividendLedgerEntries"][number]["stockReconciliationStatus"]>,
+    note?: string | null,
+    expectedVersion?: number,
+    auditInput?: Omit<AuditLogInput, "action" | "targetUserId">,
+  ) {
+    const store = await this.loadStoreMutable(userId);
+    const entry = this.findOwnedDividendLedgerEntryMutable(store, userId, dividendLedgerEntryId);
     if (!entry) {
       throw routeError(404, "dividend_ledger_entry_not_found", "Dividend ledger entry not found");
     }
@@ -3736,7 +4084,12 @@ export class MemoryPersistence implements Persistence {
   }
 
   async updatePostedCashDividend(userId: string, input: UpdatePostedCashDividendInput) {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,input});
+    return this.withOwnerTransaction(userId,shadow=>shadow.updatePostedCashDividendInternal(captured.userId, captured.input));
+  }
+
+  private async updatePostedCashDividendInternal(userId: string, input: UpdatePostedCashDividendInput) {
+    const store = await this.loadStoreMutable(userId);
     const originalDividendLedgerEntryId = input.originalDividendLedgerEntryId ?? input.dividendLedgerEntry.id;
     const entryIndex = store.accounting.facts.dividendLedgerEntries.findIndex((entry) => entry.id === originalDividendLedgerEntryId);
     if (entryIndex === -1) {
@@ -3830,8 +4183,16 @@ export class MemoryPersistence implements Persistence {
     userId: string,
     changes: DividendLedgerRecomputeChange[],
   ): Promise<DividendLedgerRecomputeChange[]> {
+    const captured=structuredClone({userId,changes});
+    return this.withOwnerTransaction(userId,shadow=>shadow.applyDividendLedgerRecomputeInternal(captured.userId, captured.changes));
+  }
+
+  private async applyDividendLedgerRecomputeInternal(
+    userId: string,
+    changes: DividendLedgerRecomputeChange[],
+  ): Promise<DividendLedgerRecomputeChange[]> {
     if (changes.length === 0) return [];
-    const store = await this.loadStore(userId);
+    const store = await this.loadStoreMutable(userId);
     const applied: DividendLedgerRecomputeChange[] = [];
 
     for (const change of changes) {
@@ -3874,11 +4235,41 @@ export class MemoryPersistence implements Persistence {
       .slice(0, limit);
   }
 
+  /** Borrow only calendar inputs for synchronous filtering; detach selected output before returning. */
+  private captureDividendCalendarReadInputs(userId: string): {
+    accounts: readonly Store["accounts"][number][];
+    instruments: readonly Store["instruments"][number][];
+    marketData: { dividendEvents: readonly Store["marketData"]["dividendEvents"][number][] };
+    accounting: { facts: {
+      dividendLedgerEntries: readonly Store["accounting"]["facts"]["dividendLedgerEntries"][number][];
+      tradeEvents: readonly Store["accounting"]["facts"]["tradeEvents"][number][];
+      positionActions: readonly Store["accounting"]["facts"]["positionActions"][number][];
+      cashLedgerEntries: readonly Store["accounting"]["facts"]["cashLedgerEntries"][number][];
+      dividendDeductionEntries: readonly Store["accounting"]["facts"]["dividendDeductionEntries"][number][];
+      dividendSourceLines: readonly Store["accounting"]["facts"]["dividendSourceLines"][number][];
+    } };
+  } {
+    const store = this.getOrCreateStore(userId);
+    return {
+      accounts: store.accounts,
+      instruments: store.instruments,
+      marketData: { dividendEvents: store.marketData.dividendEvents },
+      accounting: { facts: {
+        dividendLedgerEntries: store.accounting.facts.dividendLedgerEntries,
+        tradeEvents: store.accounting.facts.tradeEvents,
+        positionActions: store.accounting.facts.positionActions,
+        cashLedgerEntries: store.accounting.facts.cashLedgerEntries,
+        dividendDeductionEntries: store.accounting.facts.dividendDeductionEntries,
+        dividendSourceLines: store.accounting.facts.dividendSourceLines,
+      } },
+    };
+  }
+
   async listDividendCalendarSnapshot(
     userId: string,
     opts: DividendCalendarSnapshotOptions,
   ) {
-    const store = this.stores.get(userId) ?? await this.loadStore(userId);
+    const store = this.captureDividendCalendarReadInputs(userId);
     const reversedIds = new Set(
       store.accounting.facts.dividendLedgerEntries
         .map((entry) => entry.reversalOfDividendLedgerEntryId)
@@ -3972,7 +4363,7 @@ export class MemoryPersistence implements Persistence {
     const eventPairs = new Set(dividendEvents.map((event) => `${dividendEventMarketCode(event)}:${event.ticker}`));
     const accountIds = opts.accountId ? new Set([opts.accountId]) : new Set(store.accounts.map((account) => account.id));
 
-    return {
+    return structuredClone({
       dividendEvents,
       ledgerEntries,
       accounts: store.accounts.filter((account) => accountIds.has(account.id)),
@@ -3985,7 +4376,7 @@ export class MemoryPersistence implements Persistence {
       positionActions: store.accounting.facts.positionActions
         .filter((action) => accountIds.has(action.accountId))
         .filter((action) => eventPairs.has(`${action.marketCode}:${action.ticker}`)),
-    };
+    });
   }
 
   async listDividendDailyHighlightsSnapshot(
@@ -4729,7 +5120,7 @@ export class MemoryPersistence implements Persistence {
       if (leftBookedAt || rightBookedAt) {
         if (!leftBookedAt) return 1; // null sorts last
         if (!rightBookedAt) return -1;
-        const bookedCmp = rightBookedAt.localeCompare(leftBookedAt); // DESC
+        const bookedCmp = compareAccountingTimestamps(rightBookedAt, leftBookedAt); // DESC
         if (bookedCmp !== 0) return bookedCmp;
       }
       // Final tiebreaker: id ASC
@@ -5321,7 +5712,7 @@ export class MemoryPersistence implements Persistence {
       .sort(
         (a, b) =>
           a.entryDate.localeCompare(b.entryDate)
-          || (a.bookedAt ?? "").localeCompare(b.bookedAt ?? "")
+          || compareAccountingTimestamps(a.bookedAt, b.bookedAt)
           || a.id.localeCompare(b.id),
       );
   }
@@ -5411,7 +5802,7 @@ export class MemoryPersistence implements Persistence {
       .sort((a, b) =>
         a.tradeDate.localeCompare(b.tradeDate)
         || (a.bookingSequence ?? 0) - (b.bookingSequence ?? 0)
-        || (a.tradeTimestamp ?? "").localeCompare(b.tradeTimestamp ?? "")
+        || compareAccountingTimestamps(a.tradeTimestamp, b.tradeTimestamp)
         || a.id.localeCompare(b.id),
       )
       .map(t => ({
@@ -5929,10 +6320,10 @@ export class MemoryPersistence implements Persistence {
   async getHoldingSnapshotsForTicker(
     userId: string, accountId: string, ticker: string, startDate: string, endDate: string,
   ): Promise<HoldingSnapshot[]> {
-    return this.holdingSnapshots
+    return structuredClone(this.holdingSnapshots
       .filter(s => s.userId === userId && s.accountId === accountId && s.ticker === ticker
         && s.snapshotDate >= startDate && s.snapshotDate <= endDate)
-      .sort((a, b) => a.snapshotDate.localeCompare(b.snapshotDate) || a.marketCode.localeCompare(b.marketCode));
+      .sort((a, b) => a.snapshotDate.localeCompare(b.snapshotDate) || a.marketCode.localeCompare(b.marketCode)));
   }
 
   async listHoldingSnapshots(
@@ -6195,7 +6586,7 @@ export class MemoryPersistence implements Persistence {
     startDate: string,
     endDate: string,
   ): Promise<CurrencyWalletSnapshot[]> {
-    return this.currencyWalletSnapshots
+    return structuredClone(this.currencyWalletSnapshots
       .filter(
         (s) =>
           s.userId === userId
@@ -6205,7 +6596,7 @@ export class MemoryPersistence implements Persistence {
       )
       .sort((a, b) =>
         a.date.localeCompare(b.date) || a.currency.localeCompare(b.currency),
-      );
+      ));
   }
 
   async getCashLedgerEntriesForBalances(userId: string): Promise<CashLedgerEntryForBalance[]> {
@@ -6242,7 +6633,12 @@ export class MemoryPersistence implements Persistence {
   }
 
   async deleteTradeEvent(userId: string, tradeEventId: string): Promise<DeleteTradeEventResult> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,tradeEventId});
+    return this.withOwnerTransaction(userId,shadow=>shadow.deleteTradeEventInternal(captured.userId, captured.tradeEventId));
+  }
+
+  private async deleteTradeEventInternal(userId: string, tradeEventId: string): Promise<DeleteTradeEventResult> {
+    const store = await this.loadStoreMutable(userId);
     const tradeIndex = store.accounting.facts.tradeEvents.findIndex((t) => t.id === tradeEventId && t.userId === userId);
     if (tradeIndex === -1) {
       throw routeError(404, "trade_event_not_found", "Trade event not found");
@@ -6278,8 +6674,13 @@ export class MemoryPersistence implements Persistence {
     };
   }
 
-  async updateTradeEvent(userId: string, tradeEventId: string, patch: TradeEventPatch): Promise<{ accountId: string; ticker: string }> {
-    const store = await this.loadStore(userId);
+  async updateTradeEvent(userId: string, tradeEventId: string, patch: TradeEventPatch): Promise<{accountId:string;ticker:string}> {
+    const captured=structuredClone({userId,tradeEventId,patch});
+    return this.withOwnerTransaction(userId,shadow=>shadow.updateTradeEventInternal(captured.userId, captured.tradeEventId, captured.patch));
+  }
+
+  private async updateTradeEventInternal(userId: string, tradeEventId: string, patch: TradeEventPatch): Promise<{ accountId: string; ticker: string }> {
+    const store = await this.loadStoreMutable(userId);
     const trade = store.accounting.facts.tradeEvents.find((t) => t.id === tradeEventId && t.userId === userId);
     if (!trade) {
       throw routeError(404, "trade_event_not_found", "Trade event not found");
@@ -6343,8 +6744,8 @@ export class MemoryPersistence implements Persistence {
       )
       .sort((left, right) =>
         left.actionDate.localeCompare(right.actionDate)
-        || (left.actionTimestamp ?? "").localeCompare(right.actionTimestamp ?? "")
-        || (left.bookedAt ?? "").localeCompare(right.bookedAt ?? "")
+        || compareAccountingTimestamps(left.actionTimestamp, right.actionTimestamp)
+        || compareAccountingTimestamps(left.bookedAt, right.bookedAt)
         || left.id.localeCompare(right.id),
       );
   }
@@ -6356,7 +6757,18 @@ export class MemoryPersistence implements Persistence {
     marketCode?: MarketCode,
     additionalTradeEventIds: readonly string[] = [],
   ): Promise<number> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,accountId,ticker,marketCode,additionalTradeEventIds});
+    return this.withOwnerTransaction(userId,shadow=>shadow.deleteLotsForAccountTickerInternal(captured.userId, captured.accountId, captured.ticker, captured.marketCode, captured.additionalTradeEventIds));
+  }
+
+  private async deleteLotsForAccountTickerInternal(
+    userId: string,
+    accountId: string,
+    ticker: string,
+    marketCode?: MarketCode,
+    additionalTradeEventIds: readonly string[] = [],
+  ): Promise<number> {
+    const store = await this.loadStoreMutable(userId);
     const scopedTradeEventIds = marketCode
       ? [
           ...store.accounting.facts.tradeEvents
@@ -6386,7 +6798,18 @@ export class MemoryPersistence implements Persistence {
     marketCode?: MarketCode,
     additionalTradeEventIds: readonly string[] = [],
   ): Promise<number> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,accountId,ticker,marketCode,additionalTradeEventIds});
+    return this.withOwnerTransaction(userId,shadow=>shadow.deleteLotAllocationsForAccountTickerInternal(captured.userId, captured.accountId, captured.ticker, captured.marketCode, captured.additionalTradeEventIds));
+  }
+
+  private async deleteLotAllocationsForAccountTickerInternal(
+    userId: string,
+    accountId: string,
+    ticker: string,
+    marketCode?: MarketCode,
+    additionalTradeEventIds: readonly string[] = [],
+  ): Promise<number> {
+    const store = await this.loadStoreMutable(userId);
     const scopedTradeEventIds = marketCode
       ? new Set([
           ...store.accounting.facts.tradeEvents
@@ -6416,7 +6839,18 @@ export class MemoryPersistence implements Persistence {
     marketCode?: MarketCode,
     additionalTradeEventIds: readonly string[] = [],
   ): Promise<number> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,accountId,ticker,marketCode,additionalTradeEventIds});
+    return this.withOwnerTransaction(userId,shadow=>shadow.deleteTradeCashEntriesForAccountTickerInternal(captured.userId, captured.accountId, captured.ticker, captured.marketCode, captured.additionalTradeEventIds));
+  }
+
+  private async deleteTradeCashEntriesForAccountTickerInternal(
+    userId: string,
+    accountId: string,
+    ticker: string,
+    marketCode?: MarketCode,
+    additionalTradeEventIds: readonly string[] = [],
+  ): Promise<number> {
+    const store = await this.loadStoreMutable(userId);
     // Collect trade event IDs for the given account+ticker
     const tradeEventIds = new Set([
       ...store.accounting.facts.tradeEvents
@@ -6440,8 +6874,13 @@ export class MemoryPersistence implements Persistence {
   }
 
   async bulkUpsertLots(userId: string, lots: Lot[]): Promise<void> {
+    const captured=structuredClone({userId,lots});
+    return this.withOwnerTransaction(userId,shadow=>shadow.bulkUpsertLotsInternal(captured.userId, captured.lots));
+  }
+
+  private async bulkUpsertLotsInternal(userId: string, lots: Lot[]): Promise<void> {
     if (lots.length === 0) return;
-    const store = await this.loadStore(userId);
+    const store = await this.loadStoreMutable(userId);
     for (const lot of lots) {
       const existingIndex = store.accounting.projections.lots.findIndex((l) => l.id === lot.id);
       if (existingIndex >= 0) {
@@ -6454,17 +6893,32 @@ export class MemoryPersistence implements Persistence {
   }
 
   async bulkInsertLotAllocations(userId: string, allocations: LotAllocationProjection[]): Promise<void> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,allocations});
+    return this.withOwnerTransaction(userId,shadow=>shadow.bulkInsertLotAllocationsInternal(captured.userId, captured.allocations));
+  }
+
+  private async bulkInsertLotAllocationsInternal(userId: string, allocations: LotAllocationProjection[]): Promise<void> {
+    const store = await this.loadStoreMutable(userId);
     store.accounting.projections.lotAllocations.push(...allocations);
   }
 
   async bulkInsertCashLedgerEntries(userId: string, entries: CashLedgerEntry[]): Promise<void> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,entries});
+    return this.withOwnerTransaction(userId,shadow=>shadow.bulkInsertCashLedgerEntriesInternal(captured.userId, captured.entries));
+  }
+
+  private async bulkInsertCashLedgerEntriesInternal(userId: string, entries: CashLedgerEntry[]): Promise<void> {
+    const store = await this.loadStoreMutable(userId);
     store.accounting.facts.cashLedgerEntries.push(...entries);
   }
 
   async compactBookingSequence(userId: string, accountId: string, tradeDate: string): Promise<void> {
-    const store = await this.loadStore(userId);
+    const captured=structuredClone({userId,accountId,tradeDate});
+    return this.withOwnerTransaction(userId,shadow=>shadow.compactBookingSequenceInternal(captured.userId, captured.accountId, captured.tradeDate));
+  }
+
+  private async compactBookingSequenceInternal(userId: string, accountId: string, tradeDate: string): Promise<void> {
+    const store = await this.loadStoreMutable(userId);
     const trades = store.accounting.facts.tradeEvents
       .filter((t) => t.accountId === accountId && t.tradeDate === tradeDate)
       .sort((a, b) => (a.bookingSequence ?? 0) - (b.bookingSequence ?? 0));
@@ -8202,7 +8656,10 @@ export class MemoryPersistence implements Persistence {
   }
 
   private assertShareExists(shareId: string): void {
-    if (!this.portfolioShares.some((share) => share.id === shareId)) {
+    const share=this.shareIdentityLookup
+      ? this.shareIdentityLookup(shareId)
+      : this.portfolioShares.find(candidate=>candidate.id===shareId);
+    if (!share || share.id!==shareId) {
       throw routeError(404, "share_not_found", "Share not found");
     }
   }
@@ -8234,21 +8691,11 @@ export class MemoryPersistence implements Persistence {
   }
 
   private cloneDraftRow(row: AiTransactionDraftRowRecord): AiTransactionDraftRowRecord {
-    return {
-      ...row,
-      normalizedPayload: { ...row.normalizedPayload },
-      preflightIssues: [...row.preflightIssues],
-      warnings: [...row.warnings],
-    };
+    return structuredClone(row);
   }
 
   private cloneDraftEvent(event: AiTransactionDraftEventRecord): AiTransactionDraftEventRecord {
-    return {
-      ...event,
-      beforeState: event.beforeState ? { ...event.beforeState } : null,
-      afterState: event.afterState ? { ...event.afterState } : null,
-      metadata: { ...event.metadata },
-    };
+    return structuredClone(event);
   }
 
   private async insertInvite(input: CreateInviteInput): Promise<InviteRecord> {
@@ -8894,6 +9341,16 @@ export class MemoryPersistence implements Persistence {
     auditInput: Omit<AuditLogInput, "action">,
     options: { mustBeSoftDeleted?: boolean } = {},
   ): Promise<AccountLifecyclePersistenceResult> {
+    const captured=structuredClone({accountId,userId,auditInput,options});
+    return this.withOwnerTransaction(userId,shadow=>shadow.hardPurgeAccountInternal(captured.accountId, captured.userId, captured.auditInput, captured.options));
+  }
+
+  private async hardPurgeAccountInternal(
+    accountId: string,
+    userId: string,
+    auditInput: Omit<AuditLogInput, "action">,
+    options: { mustBeSoftDeleted?: boolean } = {},
+  ): Promise<AccountLifecyclePersistenceResult> {
     const mustBeSoftDeleted = options.mustBeSoftDeleted ?? true;
     const shadowKey = `${userId}:${accountId}`;
     const shadow = this.softDeletedAccounts.get(shadowKey);
@@ -8952,6 +9409,11 @@ export class MemoryPersistence implements Persistence {
       );
       facts.positionActions = facts.positionActions.filter((action) => action.accountId !== accountId);
       if (facts.capitalReductions) {
+        facts.capitalReductions.draftPostingPreviews=facts.capitalReductions.draftPostingPreviews?.filter(record=>!record.affectedAccountIds.includes(accountId));
+        facts.capitalReductions.tradePreviews=facts.capitalReductions.tradePreviews?.filter(record=>!record.affectedAccountIds.includes(accountId));
+        facts.capitalReductions.recomputePreviews=facts.capitalReductions.recomputePreviews?.filter(record=>!record.affectedAccountIds.includes(accountId));
+        facts.capitalReductions.sourceMutationPreviews=facts.capitalReductions.sourceMutationPreviews?.filter(record=>!record.affectedAccountIds.includes(accountId));
+        facts.capitalReductions.replayAudits=facts.capitalReductions.replayAudits?.filter(a=>a.accountId!==accountId);
         facts.capitalReductions.actions = facts.capitalReductions.actions.filter((action) => action.accountId !== accountId);
         facts.capitalReductions.previews = facts.capitalReductions.previews.filter((record) => record.preview.input.accountId !== accountId);
         facts.capitalReductions.announcementPreviews = facts.capitalReductions.announcementPreviews?.filter((record) => record.preview.input.accountId !== accountId);
@@ -9188,7 +9650,7 @@ export class MemoryPersistence implements Persistence {
         targetUserId: e.targetUserId,
         targetEmail: (e.metadata?.targetEmail as string) ?? (e.metadata?.email as string) ?? null,
         targetDisplayName: (e.metadata?.targetDisplayName as string) ?? null,
-        metadata: e.metadata,
+        metadata: structuredClone(e.metadata),
         ipAddress: e.ipAddress,
         createdAt: e.createdAt,
       })),
@@ -10809,7 +11271,8 @@ function compareDividendReviewReplayEntries(left: DividendReviewReplayEntry, rig
   const leftTimestamp = left.kind === "trade" ? left.trade.tradeTimestamp ?? null : left.action.actionTimestamp ?? null;
   const rightTimestamp = right.kind === "trade" ? right.trade.tradeTimestamp ?? null : right.action.actionTimestamp ?? null;
   if (Boolean(leftTimestamp) !== Boolean(rightTimestamp)) return leftTimestamp ? 1 : -1;
-  if (leftTimestamp !== rightTimestamp) return (leftTimestamp ?? "").localeCompare(rightTimestamp ?? "");
+  const timestampOrder = compareAccountingTimestamps(leftTimestamp, rightTimestamp);
+  if (timestampOrder !== 0) return timestampOrder;
   if (left.kind !== right.kind) return left.kind === "action" ? -1 : 1;
 
   const leftBookingSequence = left.kind === "trade" ? left.trade.bookingSequence ?? 0 : 0;
@@ -10817,7 +11280,8 @@ function compareDividendReviewReplayEntries(left: DividendReviewReplayEntry, rig
   if (leftBookingSequence !== rightBookingSequence) return leftBookingSequence - rightBookingSequence;
   const leftBookedAt = left.kind === "trade" ? left.trade.bookedAt ?? "" : left.action.bookedAt ?? "";
   const rightBookedAt = right.kind === "trade" ? right.trade.bookedAt ?? "" : right.action.bookedAt ?? "";
-  if (leftBookedAt !== rightBookedAt) return leftBookedAt.localeCompare(rightBookedAt);
+  const bookedOrder = compareAccountingTimestamps(leftBookedAt, rightBookedAt);
+  if (bookedOrder !== 0) return bookedOrder;
   const leftId = left.kind === "trade" ? left.trade.id : left.action.id;
   const rightId = right.kind === "trade" ? right.trade.id : right.action.id;
   return leftId.localeCompare(rightId);

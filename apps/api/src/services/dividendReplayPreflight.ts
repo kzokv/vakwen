@@ -42,7 +42,7 @@ export async function assertPositionReplayCanApply(
   userId: string,
   scope: Pick<DividendUpdateReplayScope, "accountId" | "ticker" | "marketCode">,
 ): Promise<void> {
-  const preflightPersistence = new MemoryPersistence();
+  const preflightPersistence = MemoryPersistence.forAccountingReplay();
   await preflightPersistence.init();
   await preflightPersistence.saveStore(structuredClone(store));
   await replayPositionHistory(preflightPersistence, userId, scope.accountId, scope.ticker, {

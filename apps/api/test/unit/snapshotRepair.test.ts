@@ -5,6 +5,7 @@ import { MemoryPersistence } from "../../src/persistence/memory.js";
 import { PostgresPersistence } from "../../src/persistence/postgres.js";
 import { rebuildHoldingProjection } from "../../src/services/accountingStore.js";
 import { createStore } from "../../src/services/store.js";
+import type { SnapshotReplacementCommit } from "../../src/persistence/types.js";
 import {
   createSnapshotRepairHandler,
   createSnapshotRepairScanHandler,
@@ -68,137 +69,94 @@ function addOpenTradeAndLot(store: ReturnType<typeof createStore>, ticker = "233
   rebuildHoldingProjection(store);
 }
 
+async function seedRepairPersistence(accountIds: string[]): Promise<MemoryPersistence> {
+  const persistence = new MemoryPersistence();
+  const store = await persistence.loadStore("user-1");
+  const templateAccount = store.accounts[0]!;
+  const templateProfile = store.feeProfiles[0]!;
+  store.accounts = accountIds.map(id => ({ ...templateAccount, id, name: `Synthetic ${id}`, feeProfileId: `fp-${id}` }));
+  store.feeProfiles = accountIds.map(id => ({ ...templateProfile, id: `fp-${id}`, accountId: id }));
+  store.feeProfileBindings = [];
+  for (const accountId of accountIds) {
+    store.accounting.facts.tradeEvents.push({
+      id: `repair-trade-${accountId}`, userId: "user-1", accountId, ticker: "2330", marketCode: "TW", instrumentType: "STOCK", type: "BUY", quantity: 10, unitPrice: 100, priceCurrency: "TWD", tradeDate: "2026-05-28", commissionAmount: 0, taxAmount: 0, isDayTrade: false, feeSnapshot: store.feeProfiles.find(profile => profile.accountId === accountId)!,
+    });
+  }
+  rebuildHoldingProjection(store);
+  await persistence.saveStore(store);
+  persistence._seedDailyBars([makeBar("2026-05-28", 100), makeBar("2026-05-29", 105), makeBar("2026-06-01", 110)].map(bar => ({ ...bar, marketCode: "TW" })));
+  return persistence;
+}
+
 describe("snapshot repair worker", () => {
   it("recomputes each matched scope from the repair date using the scoped market persistence", async () => {
-    const persistence = {
-      listHoldingSnapshotRepairScopesForTickerMarket: vi.fn().mockResolvedValue([
-        { userId: "user-1", accountId: "acc-1", ticker: "2330", marketCode: "TW" },
-      ]),
-      listHoldingSnapshotRepairTargets: vi.fn(),
-      getSnapshotGenerationInputs: vi.fn().mockResolvedValue({
-        trades: [
-          {
-            id: "trade-1",
-            accountId: "acc-1",
-            ticker: "2330",
-            type: "BUY",
-            quantity: 10,
-            unitPrice: 100,
-            tradeDate: "2026-05-28",
-            commissionAmount: 0,
-            taxAmount: 0,
-            priceCurrency: "TWD",
-            marketCode: "TW",
-          },
-        ],
-        postedDividends: [],
-      }),
-      deleteHoldingSnapshotsForTicker: vi.fn().mockResolvedValue(2),
-      getDailyBarsForTickerMarket: vi.fn().mockResolvedValue([
-        makeBar("2026-05-28", 100),
-        makeBar("2026-05-29", 105),
-        makeBar("2026-06-01", 110),
-      ]),
-      bulkUpsertHoldingSnapshots: vi.fn().mockResolvedValue(undefined),
-    };
+    const persistence = await seedRepairPersistence(["acc-1"]);
+    const scopes = vi.spyOn(persistence, "listHoldingSnapshotRepairScopesForTickerMarket");
+    const bars = vi.spyOn(persistence, "getDailyBarsForTickerMarket");
+    const rawDelete = vi.spyOn(persistence, "deleteHoldingSnapshotsForTicker");
+    const published: SnapshotReplacementCommit[] = [];
+    const lock = persistence.withTransactionWriteLock.bind(persistence);
+    persistence.withTransactionWriteLock = (async (owner, execute) => lock(owner, writer => execute({
+      ...writer,
+      commitCapitalReductionGeneration: async (userId, batch) => {
+        const committed = await writer.commitCapitalReductionGeneration(userId, batch);
+        if (committed && "replacement" in batch) published.push(structuredClone(batch));
+        return committed;
+      },
+    }))) as typeof persistence.withTransactionWriteLock;
     const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    const handler = createSnapshotRepairHandler({ persistence, log });
-
-    await handler([createRepairJob({
-      ticker: "2330",
-      marketCode: "TW",
-      fromDate: "2026-05-29",
-      trigger: "repair",
-    })]);
-
-    expect(persistence.listHoldingSnapshotRepairScopesForTickerMarket).toHaveBeenCalledWith("2330", "TW");
-    expect(persistence.getSnapshotGenerationInputs).toHaveBeenCalledWith("user-1", {
-      accountId: "acc-1",
-      ticker: "2330",
-      marketCode: "TW",
-    });
-    expect(persistence.deleteHoldingSnapshotsForTicker).toHaveBeenCalledWith(
-      "user-1",
-      "acc-1",
-      "2330",
-      "2026-05-29",
-      "TW",
-    );
-    expect(persistence.getDailyBarsForTickerMarket).toHaveBeenCalledWith(
-      "2330",
-      "TW",
-      "2026-05-28",
-      expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
-    );
-    expect(persistence.bulkUpsertHoldingSnapshots).toHaveBeenCalledWith(
-      "user-1",
-      expect.arrayContaining([
+    try {
+      const handler = createSnapshotRepairHandler({ persistence, log });
+      await handler([createRepairJob({ ticker: "2330", marketCode: "TW", fromDate: "2026-05-29", trigger: "repair" })]);
+      expect(scopes).toHaveBeenCalledWith("2330", "TW");
+      expect(published).toHaveLength(1);
+      expect(published[0]).toMatchObject({ fromDate: "2026-05-29", replaceAllHoldings: false, holdingScopes: [expect.objectContaining({ accountId: "acc-1", ticker: "2330", marketCode: "TW", fromDate: "2026-05-29" })] });
+      expect(rawDelete).not.toHaveBeenCalled();
+      expect(bars).toHaveBeenCalledWith("2330", "TW", "2026-05-28", expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/));
+      const snapshots = await persistence.getHoldingSnapshotsForTicker("user-1", "acc-1", "2330", "2026-05-28", "2026-06-01");
+      expect(snapshots).toHaveLength(2);
+      expect(snapshots).toEqual(expect.arrayContaining([
         expect.objectContaining({ snapshotDate: "2026-05-29", marketCode: "TW", marketValue: 1050 }),
         expect.objectContaining({ snapshotDate: "2026-06-01", marketCode: "TW", marketValue: 1100 }),
-      ]),
-    );
-    expect(log.warn).not.toHaveBeenCalled();
-    expect(log.info).toHaveBeenCalledWith(
-      expect.objectContaining({ ticker: "2330", marketCode: "TW", repairedScopes: 1, failedScopes: 0 }),
-      "snapshot_repair_complete",
-    );
+      ]));
+      expect(log.warn).not.toHaveBeenCalled();
+      expect(log.info).toHaveBeenCalledWith(expect.objectContaining({ ticker: "2330", marketCode: "TW", repairedScopes: 1, failedScopes: 0 }), "snapshot_repair_complete");
+    } finally { await persistence.close(); }
   });
 
   it("rejects the repair job after logging failed scopes so pg-boss can retry", async () => {
-    const persistence = {
-      listHoldingSnapshotRepairScopesForTickerMarket: vi.fn().mockResolvedValue([
-        { userId: "user-1", accountId: "acc-ok", ticker: "2330", marketCode: "TW" },
-        { userId: "user-1", accountId: "acc-fail", ticker: "2330", marketCode: "TW" },
-      ]),
-      listHoldingSnapshotRepairTargets: vi.fn(),
-      getSnapshotGenerationInputs: vi.fn().mockImplementation((_userId: string, options: { accountId: string }) => {
-        if (options.accountId === "acc-fail") {
-          return Promise.reject(new Error("transient snapshot write failure"));
+    const persistence = await seedRepairPersistence(["acc-ok", "acc-fail"]);
+    // Preserve original same-owner scope order: successful publication precedes
+    // the independently injected second-scope failure.
+    vi.spyOn(persistence, "listHoldingSnapshotRepairScopesForTickerMarket").mockResolvedValue([
+      { userId: "user-1", accountId: "acc-ok", ticker: "2330", marketCode: "TW" },
+      { userId: "user-1", accountId: "acc-fail", ticker: "2330", marketCode: "TW" },
+    ]);
+    const lock = persistence.withTransactionWriteLock.bind(persistence);
+    let failureReached = false;
+    persistence.withTransactionWriteLock = (async (owner, execute) => lock(owner, writer => execute({
+      ...writer,
+      commitCapitalReductionGeneration: async (userId, batch) => {
+        if ("replacement" in batch && batch.holdingScopes.some(scope => scope.accountId === "acc-fail")) {
+          failureReached = true;
+          throw new Error("transient snapshot write failure");
         }
-        return Promise.resolve({
-          trades: [
-            {
-              id: "trade-1",
-              accountId: "acc-ok",
-              ticker: "2330",
-              type: "BUY",
-              quantity: 10,
-              unitPrice: 100,
-              tradeDate: "2026-05-28",
-              commissionAmount: 0,
-              taxAmount: 0,
-              priceCurrency: "TWD",
-              marketCode: "TW",
-            },
-          ],
-          postedDividends: [],
-        });
-      }),
-      deleteHoldingSnapshotsForTicker: vi.fn().mockResolvedValue(1),
-      getDailyBarsForTickerMarket: vi.fn().mockResolvedValue([
-        makeBar("2026-05-28", 100),
-        makeBar("2026-05-29", 105),
-      ]),
-      bulkUpsertHoldingSnapshots: vi.fn().mockResolvedValue(undefined),
-    };
+        return writer.commitCapitalReductionGeneration(userId, batch);
+      },
+    }))) as typeof persistence.withTransactionWriteLock;
     const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-    const handler = createSnapshotRepairHandler({ persistence, log });
-
-    await expect(handler([createRepairJob({
-      ticker: "2330",
-      marketCode: "TW",
-      fromDate: "2026-05-29",
-      trigger: "repair",
-    })])).rejects.toThrow("Snapshot repair failed for 1 scope(s) across 1 job(s)");
-
-    expect(log.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ accountId: "acc-fail", ticker: "2330", marketCode: "TW" }),
-      "snapshot_repair_scope_failed",
-    );
-    expect(log.info).toHaveBeenCalledWith(
-      expect.objectContaining({ ticker: "2330", marketCode: "TW", repairedScopes: 1, failedScopes: 1 }),
-      "snapshot_repair_complete",
-    );
+    try {
+      const handler = createSnapshotRepairHandler({ persistence, log });
+      await expect(handler([createRepairJob({ ticker: "2330", marketCode: "TW", fromDate: "2026-05-29", trigger: "repair" })])).rejects.toThrow("Snapshot repair failed for 1 scope(s) across 1 job(s)");
+      expect(failureReached).toBe(true);
+      expect(await persistence.getHoldingSnapshotsForTicker("user-1", "acc-ok", "2330", "2026-05-29", "2026-06-01")).toEqual(expect.arrayContaining([
+        expect.objectContaining({ snapshotDate: "2026-05-29", marketValue: 1050 }),
+        expect.objectContaining({ snapshotDate: "2026-06-01", marketValue: 1100 }),
+      ]));
+      expect(await persistence.getHoldingSnapshotsForTicker("user-1", "acc-fail", "2330", "2026-05-29", "2026-06-01")).toEqual([]);
+      expect(log.warn).toHaveBeenCalledWith(expect.objectContaining({ accountId: "acc-fail", ticker: "2330", marketCode: "TW" }), "snapshot_repair_scope_failed");
+      expect(log.info).toHaveBeenCalledWith(expect.objectContaining({ ticker: "2330", marketCode: "TW", repairedScopes: 1, failedScopes: 1 }), "snapshot_repair_complete");
+    } finally { await persistence.close(); }
   });
 });
 

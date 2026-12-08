@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { calculateCashCapitalReduction, calculateCapitalReductionSettlement, type DailyBarWithMarket } from "@vakwen/domain";
 import type { AccountCapitalReductionDto, CapitalReductionInputDto } from "@vakwen/shared-types";
-import { capitalReductionComponentsAtDate, capitalReductionValuation, buildCapitalReductionValuation, loadCapitalReductionValuations, registeredCapitalReductionValuationKey } from "../../src/services/capitalReductionValuation.js";
+import { capitalReductionComponentsAtDate, capitalReductionValuation, buildCapitalReductionValuation, capitalReductionPreConversionEvidence, loadCapitalReductionValuations, registeredCapitalReductionValuationKey } from "../../src/services/capitalReductionValuation.js";
 import { buildCapitalReductionPortfolioSummary, capitalReductionEffectsAtDate } from "../../src/services/capitalReductionReporting.js";
 import { buildDashboardOverview } from "../../src/services/dashboard.js";
 import { translatePerformancePoints } from "../../src/services/dashboardReportingCurrency.js";
@@ -53,6 +53,30 @@ describe("capital reduction valuation helpers", () => {
     const { action } = fixture();
     for (const date of ["2026-01-30", "2026-02-20"]) expect(capitalReductionValuation(action, "2026-02-09", { remainingQuantity: 442, quote: { price: 31, date } })).toMatchObject({ status: "OFFICIAL_REFERENCE", deliveredShareValue: 25061.4 });
     expect(capitalReductionValuation(action, "2026-02-09", { remainingQuantity: 442, quote: { price: 60, date: "2026-02-09" } }).status).toBe("MARKET");
+  });
+  it("rejects a market quote one microsecond after the requested valuation instant", () => {
+    const { action, input } = fixture();
+    input.announcement.conversionTimestamp = "2026-02-06T01:00:00.123Z";
+    const asOf = "2026-02-06T01:00:00.123456Z";
+    expect(capitalReductionValuation(action, asOf, {
+      remainingQuantity: 542,
+      quote: { price: 99, date: "2026-02-06T01:00:00.123457Z" },
+    })).toMatchObject({ status: "OFFICIAL_REFERENCE", sharePrice: 56.7 });
+    expect(capitalReductionValuation(action, asOf, {
+      remainingQuantity: 542,
+      quote: { price: 99, date: asOf },
+    })).toMatchObject({ status: "MARKET", sharePrice: 99 });
+  });
+  it("rejects cached quote evidence from one microsecond after the valuation instant", () => {
+    const { store, action, input } = fixture();
+    const asOf = "2026-01-30T01:00:00.123456Z";
+    const cached = { ...action.valuation, status: "SUSPENDED" as const, sharePrice: 31 };
+    expect(capitalReductionPreConversionEvidence(store, action.accountId, input.announcement, asOf, {
+      ...cached, valuationDate: "2026-01-30T01:00:00.123457Z",
+    })).toBeUndefined();
+    expect(capitalReductionPreConversionEvidence(store, action.accountId, input.announcement, asOf, {
+      ...cached, valuationDate: asOf,
+    })).toEqual({ date: asOf, price: 31, value: 31000 });
   });
   it("effective timestamp: earlier same-day quote → cannot price converted shares", () => {
     const { action, input } = fixture(); input.announcement.conversionTimestamp = "2026-02-06T04:00:00Z";

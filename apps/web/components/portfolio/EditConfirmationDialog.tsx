@@ -6,6 +6,7 @@ import type { LocaleCode, PostedTransactionMutationPreviewDto } from "@vakwen/sh
 import type { AppDictionary } from "../../lib/i18n";
 import { formatCurrencyAmount, formatDateLabel, formatNumber } from "../../lib/utils";
 import { Button } from "../ui/Button";
+import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
 
 interface EditConfirmationDialogProps {
   open: boolean;
@@ -101,6 +102,8 @@ export function EditConfirmationDialog({
               </div>
             </div>
           ) : null}
+
+          <CapitalReductionDependentChanges changes={preview?.dependentCapitalReductions} locale={locale} />
 
           {preview?.warnings.length ? (
             <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">

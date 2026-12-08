@@ -1,3 +1,4 @@
+import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
 import { deriveEligibleQuantityFromReplayStream } from "./replayPositionHistory.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -89,6 +90,8 @@ export interface DividendSourceLineInput {
 }
 
 export interface PostDividendInput {
+  operationId?:string;
+  bookedAt?: string;
   id: string;
   accountId: string;
   dividendEventId: string;
@@ -100,6 +103,9 @@ export interface PostDividendInput {
 }
 
 export interface UpdatePostedCashDividendRequest {
+  operationId?:string;
+  bookedAt?: string;
+  replacementLedgerEntryId?: string;
   accountId: string;
   dividendEventId: string;
   dividendLedgerEntryId: string;
@@ -282,7 +288,7 @@ export function postDividend(store: Store, userId: string, input: PostDividendIn
   if (dividendEvent.eventType === "CASH" && input.receivedStockQuantity > 0) {
     throw routeError(400, "cash_dividend_stock_quantity_not_allowed", "Cash dividends cannot receive stock quantity");
   }
-  const bookedAt = new Date().toISOString();
+  const bookedAt = normalizeExecutableAccountingTimestamp(input.bookedAt ?? new Date().toISOString());
   const deductions = buildDividendDeductions(expectedEntry.id, bookedAt, input.deductions);
   const actualCashEconomicAmount = calculateActualCashEconomicAmount(input.receivedCashAmount, deductions);
   const sourceComposition = materializeDividendSourceComposition(
@@ -293,6 +299,7 @@ export function postDividend(store: Store, userId: string, input: PostDividendIn
     input.sourceCompositionStatus ?? "unknown_pending_disclosure",
     input.sourceLines ?? [],
     actualCashEconomicAmount,
+    input.operationId ? `${input.operationId}:dividend-source:auto-income` : undefined,
   );
 
   const postedEntry: DividendLedgerEntry = {
@@ -392,9 +399,9 @@ export function preparePostedCashDividendUpdate(
     ? findBlockingSellAfterStockDividend(store, dividendEvent, currentEntry, existingPositionAction)
     : undefined;
 
-  const bookedAt = new Date().toISOString();
+  const bookedAt = normalizeExecutableAccountingTimestamp(input.bookedAt ?? new Date().toISOString());
   const correctionLedgerEntryId = blockingSell
-    ? `${currentEntry.id}:replacement:${randomUUID()}`
+    ? input.replacementLedgerEntryId ?? `${currentEntry.id}:replacement:${randomUUID()}`
     : currentEntry.id;
   const deductions = buildDividendDeductions(correctionLedgerEntryId, bookedAt, input.deductions);
   const actualCashEconomicAmount = calculateActualCashEconomicAmount(input.receivedCashAmount, deductions);
@@ -406,6 +413,7 @@ export function preparePostedCashDividendUpdate(
     input.sourceCompositionStatus,
     input.sourceLines,
     actualCashEconomicAmount,
+    input.operationId ? `${input.operationId}:dividend-source:auto-income` : undefined,
   );
 
   if (blockingSell) {
@@ -510,7 +518,8 @@ function prepareStockDividendReversalReplacementUpdate(input: {
     sourceLines,
     sourceCompositionStatus,
   } = input;
-  const reversalLedgerEntryId = `${currentEntry.id}:reversal:${randomUUID()}`;
+  const operationId=input.input.operationId ?? randomUUID();
+  const reversalLedgerEntryId = `${currentEntry.id}:reversal:${operationId}`;
   const originalSuperseded: DividendLedgerEntry = {
     ...currentEntry,
     version: currentEntry.version + 1,
@@ -585,7 +594,7 @@ function prepareStockDividendReversalReplacementUpdate(input: {
     .filter((entry) => !entry.reversalOfCashLedgerEntryId && !activeCashEntryIds.has(entry.id))
     .map((entry) => ({
       ...entry,
-      id: `${entry.id}:reversal:${randomUUID()}`,
+      id: `${entry.id}:reversal:${operationId}`,
       entryType: "REVERSAL" as const,
       amount: -entry.amount,
       relatedDividendLedgerEntryId: reversalLedgerEntryId,
@@ -607,7 +616,7 @@ function prepareStockDividendReversalReplacementUpdate(input: {
     };
     const reversalPositionAction: PositionAction = {
       ...existingPositionAction,
-      id: `${existingPositionAction.id}:reversal:${randomUUID()}`,
+      id: `${existingPositionAction.id}:reversal:${operationId}`,
       relatedDividendLedgerEntryId: reversalLedgerEntryId,
       source: "dividend_correction",
       sourceReference: existingPositionAction.id,
@@ -929,6 +938,7 @@ function materializeDividendSourceComposition(
   requestedStatus: SourceCompositionStatus,
   requestedSourceLines: DividendSourceLineInput[],
   actualCashEconomicAmount: number,
+  reservedAutoSourceLineId?:string,
 ): {
   status: SourceCompositionStatus;
   sourceLines: DividendSourceLine[];
@@ -949,7 +959,7 @@ function materializeDividendSourceComposition(
   const sourceLines = shouldAutoFillSingleLine
     ? [
         {
-          id: randomUUID(),
+          id: reservedAutoSourceLineId ?? randomUUID(),
           dividendLedgerEntryId,
           sourceBucket: "DIVIDEND_INCOME",
           amount: actualCashEconomicAmount,
@@ -1171,7 +1181,7 @@ function findBlockingSellAfterStockDividend(
     if (trade.tradeDate > actionDate) return true;
     if (trade.tradeDate < actionDate) return false;
     if (trade.tradeTimestamp && actionTimestamp) {
-      return trade.tradeTimestamp >= actionTimestamp;
+      return compareAccountingTimestamps(trade.tradeTimestamp, actionTimestamp) >= 0;
     }
     return true;
   });

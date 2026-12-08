@@ -352,6 +352,8 @@ export async function previewRecomputePortfolioFees(
     fingerprint: job.fingerprint,
     counts: job.counts,
     impactsByCurrency: job.impactsByCurrency,
+    dependentCapitalReductions:job.dependentCapitalReductions ?? [],
+    capitalReductionDependencyDigest:job.capitalReductionDependencyDigest,
     affectedItemCount: job.items.length,
     confirmationSummary: confirmation.summary,
     confirmationDigest: confirmation.digest,
@@ -454,6 +456,8 @@ function buildRecomputeConfirmation(job: RecomputeJob): { summary: string; diges
     expiresAt: job.expiresAt,
     counts: job.counts,
     impactsByCurrency: job.impactsByCurrency,
+    dependentCapitalReductions:job.dependentCapitalReductions ?? [],
+    capitalReductionDependencyDigest:job.capitalReductionDependencyDigest,
     createdAt: job.createdAt,
     items: job.items.map((item) => ({
       tradeEventId: item.tradeEventId,
@@ -632,11 +636,12 @@ export async function executeReplayRun(app: FastifyInstance, userId: string, run
       // The durable run remains authoritative if event delivery fails.
     }
   }
+  const maintenanceSnapshotMaxAttempts = 3;
   let succeeded = 0;
   let failed = 0;
   for (const scope of run.scopes) {
     await app.persistence.updateMcpReplayRunScope({ ...scope, runId, status: "running", updatedAt: new Date().toISOString() });
-    const maxAttempts = mutationRun ? MUTATION_REBUILD_MAX_ATTEMPTS : 1;
+    const maxAttempts = mutationRun ? MUTATION_REBUILD_MAX_ATTEMPTS : maintenanceSnapshotMaxAttempts;
     let lastError: unknown = null;
     let completed = false;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -644,6 +649,7 @@ export async function executeReplayRun(app: FastifyInstance, userId: string, run
         const summary = await commitPositionReplay(app.persistence, userId, scope.accountId, scope.ticker, {
           marketCode: scope.marketCode,
           deletedTradeEventIds: scope.deletedTradeEventIds,
+          capitalReductionOrigin:{kind:"MAINTENANCE",operationId:runId,replayRunId:runId},
         });
         const snapshotResult = await recomputeSnapshotsForTicker(
           userId,
@@ -666,6 +672,13 @@ export async function executeReplayRun(app: FastifyInstance, userId: string, run
         break;
       } catch (error) {
         lastError = error;
+        const obsoleteGeneration = error !== null && typeof error === "object"
+          && "statusCode" in error && error.statusCode === 409
+          && "code" in error && error.code === "snapshot_generation_obsolete"
+          && "metadata" in error && error.metadata !== null && typeof error.metadata === "object"
+          && "retryable" in error.metadata && error.metadata.retryable === true;
+        // A newer writer can supersede this attempt; recapture the current cohort.
+        if (!mutationRun && !obsoleteGeneration) break;
       }
     }
     if (!completed) {

@@ -238,6 +238,8 @@ export interface RecomputePreviewItem {
 }
 
 export interface RecomputeJob {
+  dependentCapitalReductions?: import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?: string;
   id: string;
   userId: string;
   accountId?: string;

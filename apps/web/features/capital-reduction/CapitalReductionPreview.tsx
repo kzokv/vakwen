@@ -4,6 +4,7 @@ import type { AccountCapitalReductionDto, CapitalReductionPreviewDto, LocaleCode
 import { formatCurrencyAmount, formatNumber } from "../../lib/utils";
 import type { CapitalReductionCopy } from "./i18n";
 import { CapitalReductionValuation } from "./CapitalReductionValuation";
+import { CapitalReductionDependentChanges } from "./CapitalReductionDependentChanges";
 
 export function CapitalReductionPreview({ preview, accountName, copy, locale, previousAction }: { preview: CapitalReductionPreviewDto; accountName: string; copy: CapitalReductionCopy; locale: LocaleCode; previousAction?: AccountCapitalReductionDto | null }) {
   const calc = preview.calculation;
@@ -36,6 +37,7 @@ export function CapitalReductionPreview({ preview, accountName, copy, locale, pr
       <div><p className="text-sm font-medium">{copy.snapshots}</p><p className="text-sm text-muted-foreground">{preview.affectedSnapshotDates.join(", ") || copy.noItems}</p></div>
       {preview.input.operation === "VOID" ? <p className="text-sm text-amber-700">{copy.noRefund}</p> : null}
     </section>
+    <CapitalReductionDependentChanges changes={preview.dependentCapitalReductions} locale={locale} />
     {preview.valuation ? <CapitalReductionValuation valuation={preview.valuation} copy={copy} locale={locale} /> : null}
     {preview.input.repaymentReceipts.length > 0 ? <section><h5 className="font-semibold">{copy.receipt}</h5>{preview.input.repaymentReceipts.map(receipt => <p key={receipt.id} className="mt-2 text-sm">{receipt.receivedDate} · {copy.evidence}: {receipt.evidenceReference} · {copy.gross}: {money(receipt.grossAmount)} · {copy.netCash}: {money(receipt.cashAmount)} · {copy.bankFee}: {money(receipt.feeAmount)}</p>)}</section> : null}
     {preview.input.fractionSettlement ? <section><h5 className="font-semibold">{copy.fractionSettlement}</h5><p className="mt-2 text-sm">{preview.input.fractionSettlement.receivedDate} · {copy.evidence}: {preview.input.fractionSettlement.evidenceReference} · {copy.gross}: {money(preview.input.fractionSettlement.grossAmount)} · {copy.processingFee}: {money(preview.input.fractionSettlement.processingFeeAmount)} · {copy.feeOffset}: {money(preview.input.fractionSettlement.feeOffsetAmount)} · {copy.netCash}: {money(preview.input.fractionSettlement.cashAmount)} · {copy.feeCashPaid}: {money(preview.input.fractionSettlement.feeCashPaidAmount)}</p></section> : null}

@@ -2,6 +2,7 @@
 
 import type {
   ChatGptTransactionDraftWidgetDto,
+  McpTransactionDraftPostingPreviewDto,
   TransactionDraftPostingResultDto,
 } from "@vakwen/shared-types";
 import type { ChatGptAccountManagerWidgetPayload } from "./chatGptWidgetTypes";
@@ -87,6 +88,17 @@ function maybePostingResult(value: unknown): TransactionDraftPostingResultDto | 
   return null;
 }
 
+function maybeDraftPostingPreview(value: unknown): McpTransactionDraftPostingPreviewDto | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.batchId === "string" && typeof candidate.batchVersion === "number" && Array.isArray(candidate.selectedRowIds) && candidate.selectedRowIds.every(item => typeof item === "string") && Array.isArray(candidate.rows) && Array.isArray(candidate.groups)) {
+    return value as McpTransactionDraftPostingPreviewDto;
+  }
+  if (candidate.postingPreview) return maybeDraftPostingPreview(candidate.postingPreview);
+  if (candidate.widget) return maybeDraftPostingPreview(candidate.widget);
+  return null;
+}
+
 export function getOpenAiBridge(): OpenAiBridge | null {
   if (typeof window === "undefined") return null;
   return window.openai ?? null;
@@ -123,11 +135,13 @@ export function persistWidgetViewState(next: ChatGptTransactionDraftWidgetViewSt
 export function extractToolPayload(result: OpenAiToolCallResult | null | undefined): {
   accountManager: ChatGptAccountManagerWidgetPayload | null;
   postingResult: TransactionDraftPostingResultDto | null;
+  draftPostingPreview: McpTransactionDraftPostingPreviewDto | null;
   widget: ChatGptTransactionDraftWidgetDto | null;
 } {
   return {
     accountManager: readAccountManagerPayload(result?._meta) ?? readAccountManagerPayload(result?.structuredContent),
     widget: maybeWidgetPayload(result?._meta) ?? maybeWidgetPayload(result?.structuredContent),
     postingResult: maybePostingResult(result?._meta) ?? maybePostingResult(result?.structuredContent),
+    draftPostingPreview: maybeDraftPostingPreview(result?.structuredContent) ?? maybeDraftPostingPreview(result?._meta),
   };
 }

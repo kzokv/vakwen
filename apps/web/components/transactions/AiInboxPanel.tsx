@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, CheckCircle2, Pencil, RefreshCw, Trash2, XCircle } from "lucide-react";
-import type { LocaleCode } from "@vakwen/shared-types";
+import type { LocaleCode, McpTransactionDraftPostingPreviewDto } from "@vakwen/shared-types";
 import { cn, formatCurrencyAmount, formatNumber } from "../../lib/utils";
 import { readContextCookie, writeContextCookie } from "../../lib/context";
 import { useEventStream } from "../../hooks/useEventStream";
@@ -23,6 +23,7 @@ import {
   deleteDraftBatch,
   fetchAiInboxBadge,
   fetchDraftBatch,
+  fetchDraftPostingPreview,
   fetchDraftBatches,
   transitionDraftRows,
   updateDraftRow,
@@ -32,6 +33,8 @@ import {
   type DraftRowPatch,
 } from "../../features/ai-inbox/service";
 import { aiInboxCopy } from "./aiInboxI18n";
+import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
+import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
 
 interface AiInboxPanelProps {
   initialBatchId?: string | null;
@@ -159,6 +162,8 @@ function parseEditDraft(value: EditDraft): DraftRowPatch {
 
 export function AiInboxPanel({ initialBatchId, initialContextId, locale, permissions = null }: AiInboxPanelProps) {
   const copy = aiInboxCopy[locale];
+  const capitalCopy = getCapitalReductionCopy(locale);
+  const [draftReview, setDraftReview] = useState<{ selectionKey: string; preview: McpTransactionDraftPostingPreviewDto } | null>(null);
   const [batches, setBatches] = useState<DraftBatchSummary[]>([]);
   const [detail, setDetail] = useState<DraftBatchDetail | null>(null);
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(new Set());
@@ -235,6 +240,10 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
   const canSelectRows = canEditDrafts || canPostDraftRows;
   const typedPhrase = `POST ${selectedReadyRows.length} TRADES`;
   const requiresTypedConfirm = selectedReadyRows.length >= 6 || selectedGrossTwd >= 1_000_000;
+  const draftSelectionKey = JSON.stringify([initialContextId, readContextCookie(), detail?.batch.ownerUserId, detail?.batch.id, detail?.batch.version, selectedReadyRows.map(row => [row.id, row.version]).sort()]);
+  const draftSelectionKeyRef = useRef(draftSelectionKey);
+  draftSelectionKeyRef.current = draftSelectionKey;
+  const currentDraftPreview = draftReview?.selectionKey === draftSelectionKey ? draftReview.preview : null;
   const activeEditRow = detail?.rows.find((row) => row.id === editRowId) ?? null;
   const activeEditIssues = activeEditRow
     ? [...activeEditRow.preflightIssues, ...activeEditRow.warnings].map(issueText)
@@ -263,6 +272,41 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
     } finally {
       setIsMutating(false);
     }
+  }
+
+  async function postSelectedRows() {
+    if (!detail || isMutating || selectedReadyRows.length === 0) return;
+    let reviewed = currentDraftPreview;
+    if (!reviewed) {
+      setIsMutating(true); setError(""); setMessage("");
+      try {
+        reviewed = await fetchDraftPostingPreview(detail.batch.id, selectedReadyRows.map(row => row.id), detail.batch.version);
+        if (draftSelectionKeyRef.current !== draftSelectionKey) return;
+        if (reviewed.batchId !== detail.batch.id || reviewed.batchVersion !== detail.batch.version || JSON.stringify([...reviewed.selectedRowIds].sort()) !== JSON.stringify(selectedReadyRows.map(row => row.id).sort())) throw new Error(capitalCopy.dependentPreviewUnavailable);
+        if (reviewed.dependentCapitalReductions?.length) {
+          if (!reviewed.capitalReductionDependencyDigest) throw new Error(capitalCopy.dependentPreviewUnavailable);
+          setDraftReview({ selectionKey: draftSelectionKey, preview: reviewed });
+          setMessage(capitalCopy.dependentPreviewReady);
+          return;
+        }
+      } catch (cause) { setError(cause instanceof Error ? cause.message : copy.actionError); return; }
+      finally { setIsMutating(false); }
+    }
+    const acceptedPreview = reviewed;
+    await mutate(async () => {
+      try {
+        return await confirmDraftRows(detail.batch.id, selectedReadyRows.map(row => ({ id: row.id, version: row.version })), detail.batch.version, confirmText || undefined, acceptedPreview?.capitalReductionDependencyDigest);
+      } catch (cause) {
+        setDraftReview(null);
+        if (acceptedPreview?.dependentCapitalReductions?.length) {
+          try {
+            const refreshed = await fetchDraftPostingPreview(detail.batch.id, selectedReadyRows.map(row => row.id), detail.batch.version);
+            if (draftSelectionKeyRef.current === draftSelectionKey && (!refreshed.dependentCapitalReductions?.length || refreshed.capitalReductionDependencyDigest)) { setDraftReview({ selectionKey: draftSelectionKey, preview: refreshed }); setMessage(capitalCopy.postingPreviewRefreshed); }
+          } catch { /* Preserve the original rejection; never resubmit a rejected write. */ }
+        }
+        throw cause;
+      }
+    }, copy.rowsPostedMessage);
   }
 
   function toggleRow(id: string, checked: boolean) {
@@ -464,6 +508,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                   </div>
                 </div>
 
+                <CapitalReductionDependentChanges changes={currentDraftPreview?.dependentCapitalReductions} locale={locale} />
                 <div className="mt-4 flex flex-col gap-3 rounded-md border border-border bg-slate-50 p-3 lg:flex-row lg:items-end lg:justify-between">
                   <div>
                     <p className="text-sm font-medium text-slate-900">
@@ -492,13 +537,10 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                       || selectedReadyRows.length === 0
                       || (requiresTypedConfirm && confirmText !== typedPhrase)
                     }
-                    onClick={() => void mutate(
-                      () => confirmDraftRows(detail.batch.id, selectedReadyRows.map((row) => ({ id: row.id, version: row.version })), batchVersion, confirmText || undefined),
-                      copy.rowsPostedMessage,
-                    )}
+                    onClick={() => void postSelectedRows()}
                   >
                     <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" />
-                    {copy.postSelected}
+                    {currentDraftPreview?.dependentCapitalReductions?.length ? capitalCopy.confirmDraftPosting : copy.postSelected}
                   </Button>
                 </div>
               </Card>

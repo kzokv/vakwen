@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import type { FastifyRequest } from "fastify";
+import { routeError } from "../../src/lib/routeError.js";
+import { setStoreInstruments } from "../../src/services/store.js";
+import { DefaultMcpPolicyService, resetMcpRateLimitBucketsForTest } from "../../src/mcp/policy.js";
+import { getMcpToolDefinition, listMcpToolDefinitions, type McpToolName } from "../../src/mcp/tools.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp, type AppInstance } from "../../src/app.js";
 import type { McpRequestContext, McpToolHandlerContext } from "../../src/mcp/types.js";
@@ -16,9 +21,13 @@ import type { BookedTradeEvent, DividendEvent, DividendEventType, DividendLedger
 const USER_ID = "user-1";
 
 let app: AppInstance;
+let actualRequest: FastifyRequest;
+const policy = new DefaultMcpPolicyService(Object.fromEntries(
+  listMcpToolDefinitions({ includeRolloutDisabled: true }).map(tool => [tool.name, tool.scope]),
+));
 
-function requestContext(): McpRequestContext {
-  return {
+function requestContext(toolName: McpToolName): McpRequestContext {
+  const context: McpRequestContext = {
     auth: {
       token: "vakwen-dev.test",
       clientId: "vakwen-dev-client",
@@ -39,13 +48,32 @@ function requestContext(): McpRequestContext {
     sourceIp: "127.0.0.1",
     userAgent: "vitest",
     logger: app.log,
+    authorizeTransaction: async reader => {
+      const actor = await reader.getAuthUserById(context.auth.sessionUserId);
+      if (!actor || actor.deactivatedAt || actor.deletedAt) throw routeError(403, "user_disabled", "Account access is disabled");
+      let auth = context.auth;
+      if (auth.connection) {
+        const connection = await reader.getAiConnectorConnection(auth.connection.id);
+        if (!connection || connection.revokedAt || connection.status !== "active" || (connection.expiresAt && Date.parse(connection.expiresAt) <= Date.now())) {
+          throw routeError(403, "mcp_connection_revoked", "Connector authorization changed");
+        }
+        auth = { ...auth, connection, scopes: connection.scopes, toolToggles: connection.toolToggles };
+      }
+      const tool = getMcpToolDefinition(toolName);
+      const active = await policy.assertToolAccess(app, actualRequest, auth, toolName, tool.accessKind, context.resolvedContext.portfolioContextUserId, reader);
+      if (tool.accessKind !== "read" && !active.shareId && actor.role !== "admin" && actor.role !== "member") {
+        throw routeError(403, "writer_role_required", "Writer role required");
+      }
+      return JSON.stringify({ actor: active.sessionUserId, owner: active.portfolioContextUserId, share: active.shareId, capabilities: active.shareCapabilities, scopes: auth.scopes });
+    },
   };
+  return context;
 }
 
-function serviceContext(): McpToolHandlerContext {
+function serviceContext(toolName: McpToolName = "post_dividend_receipt"): McpToolHandlerContext {
   return {
     app,
-    requestContext: requestContext(),
+    requestContext: requestContext(toolName),
   };
 }
 
@@ -137,6 +165,8 @@ async function seedExpectedDividendRow(options: {
     store.accounting.facts.dividendLedgerEntries.push(ledgerEntry);
   }
 
+  setStoreInstruments(store, store.instruments);
+  await app.persistence.saveStore(store);
   const review = await app.persistence.listDividendReviewRows(USER_ID, {
     page: 1,
     limit: 50,
@@ -155,7 +185,7 @@ async function seedExpectedDividendRow(options: {
 }
 
 async function postSeededReceipt(rowId: string, idempotencyKey = `mcp-dividend-${randomUUID()}`) {
-  const preview = await previewPostDividendReceipt(serviceContext(), { rowId });
+  const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId });
   return postDividendReceipt(serviceContext(), {
     rowId,
     confirmationSummary: preview.confirmationSummary,
@@ -223,10 +253,33 @@ async function expectLaterRuleBEntitlement(
 describe("MCP dividend services", () => {
   beforeEach(async () => {
     app = await buildApp({ persistenceBackend: "memory" });
+    resetMcpRateLimitBucketsForTest();
+    app.addHook("onRequest", async request => { actualRequest = request; });
+    await app.persistence.ensureDevBypassUser();
+    await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
+    await app.inject({ method: "GET", url: "/settings" });
   });
 
   afterEach(async () => {
     await app.close();
+  });
+
+  it("[server authorization]: missing callback → rejects receipt preview without financial changes", async () => {
+    const rowId = await seedExpectedDividendRow();
+    const before = await app.persistence.loadStore(USER_ID);
+    const deps = serviceContext("preview_post_dividend_receipt");
+    delete deps.requestContext.authorizeTransaction;
+    await expect(previewPostDividendReceipt(deps, { rowId })).rejects.toMatchObject({ statusCode: 403, code: "mcp_authorization_context_required" });
+    expect(await app.persistence.loadStore(USER_ID)).toEqual(before);
+  });
+
+  it("[server authorization]: write policy revoked after preview → rejects confirm without financial changes", async () => {
+    const rowId = await seedExpectedDividendRow();
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId });
+    await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: false } });
+    const before = await app.persistence.loadStore(USER_ID);
+    await expect(postDividendReceipt(serviceContext(), { rowId, confirmationSummary: preview.confirmationSummary, confirmationDigest: preview.confirmationDigest, idempotencyKey: "synthetic-revoked-policy" })).rejects.toMatchObject({ statusCode: 403, code: "mcp_tool_group_disabled" });
+    expect(await app.persistence.loadStore(USER_ID)).toEqual(before);
   });
 
   it("posts a previewed receipt when source lines omit caller-provided ids and status", async () => {
@@ -243,7 +296,7 @@ describe("MCP dividend services", () => {
         currencyCode: "TWD" as const,
       }],
     };
-    const preview = await previewPostDividendReceipt(serviceContext(), receiptInput);
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), receiptInput);
     expect(preview.receipt.sourceCompositionStatus).toBe("provided");
 
     const posted = await postDividendReceipt(serviceContext(), {
@@ -268,7 +321,7 @@ describe("MCP dividend services", () => {
   it("mirrors stock cash dividend source auto-fill in receipt previews", async () => {
     const rowId = await seedExpectedDividendRow();
 
-    const preview = await previewPostDividendReceipt(serviceContext(), { rowId });
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId });
 
     expect(preview.receipt.sourceCompositionStatus).toBe("provided");
     expect(preview.receipt.sourceLines).toEqual([
@@ -296,7 +349,7 @@ describe("MCP dividend services", () => {
   it("allows stock cash auto-fill when caller explicitly marks source composition unknown", async () => {
     const rowId = await seedExpectedDividendRow();
 
-    const preview = await previewPostDividendReceipt(serviceContext(), {
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), {
       rowId,
       sourceCompositionStatus: "unknown_pending_disclosure",
     });
@@ -330,7 +383,7 @@ describe("MCP dividend services", () => {
       }],
     };
 
-    const preview = await previewPostDividendReceipt(serviceContext(), receiptInput);
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), receiptInput);
 
     expect(preview.receipt.deductions).toEqual([
       expect.objectContaining({ currencyCode: "USD", amount: 100 }),
@@ -345,7 +398,7 @@ describe("MCP dividend services", () => {
 
   it("posts persisted expected ledger rows returned by dividend review", async () => {
     const rowId = await seedExpectedDividendRow({ materializeLedgerEntry: true });
-    const review = await getDividendReview(serviceContext(), {
+    const review = await getDividendReview(serviceContext("get_dividend_review"), {
       postingStatus: "expected",
       tickerMarkets: [{ ticker: "2330", marketCode: "TW" }],
     });
@@ -360,7 +413,7 @@ describe("MCP dividend services", () => {
       }),
     ]));
 
-    const preview = await previewPostDividendReceipt(serviceContext(), { rowId });
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId });
     const posted = await postDividendReceipt(serviceContext(), {
       rowId,
       confirmationSummary: preview.confirmationSummary,
@@ -379,7 +432,7 @@ describe("MCP dividend services", () => {
     await seedExpectedDividendRow({ ticker: "0050", paymentDate: "2024-08-10" });
     await seedExpectedDividendRow({ ticker: "2317", paymentDate: "2024-09-10" });
 
-    const review = await getDividendReview(serviceContext(), {
+    const review = await getDividendReview(serviceContext("get_dividend_review"), {
       tickerMarkets: [
         { ticker: "2330", marketCode: "TW" },
         { ticker: "0050", marketCode: "TW" },
@@ -399,16 +452,19 @@ describe("MCP dividend services", () => {
 
   it("rejects conflicting account ID and name filters", async () => {
     const store = await app.persistence.loadStore(USER_ID);
+    const secondaryProfile = { ...store.feeProfiles[0]!, id: "fp-mcp-dividends-acc-2", accountId: "acc-2" };
+    store.feeProfiles.push(secondaryProfile);
     store.accounts.push({
       id: "acc-2",
       userId: USER_ID,
       name: "Secondary",
-      feeProfileId: store.feeProfiles[0]!.id,
+      feeProfileId: secondaryProfile.id,
       defaultCurrency: "TWD",
       accountType: "broker",
     });
 
-    await expect(getDividendReview(serviceContext(), {
+    await app.persistence.saveStore(store);
+    await expect(getDividendReview(serviceContext("get_dividend_review"), {
       accountIds: [store.accounts[0]!.id],
       accountNames: ["Secondary"],
     })).rejects.toMatchObject({ code: "mcp_account_filter_conflict", statusCode: 409 });
@@ -416,11 +472,12 @@ describe("MCP dividend services", () => {
 
   it("rejects a receipt confirmation when row facts changed after preview", async () => {
     const rowId = await seedExpectedDividendRow();
-    const preview = await previewPostDividendReceipt(serviceContext(), { rowId });
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId });
     const store = await app.persistence.loadStore(USER_ID);
     const eventId = rowId.split(":").at(-1);
     const event = store.marketData.dividendEvents.find((candidate) => candidate.id === eventId)!;
     event.cashDividendPerShare = 4;
+    await app.persistence.saveStore(store);
 
     await expect(postDividendReceipt(serviceContext(), {
       rowId,
@@ -433,7 +490,7 @@ describe("MCP dividend services", () => {
   it("requires the latest confirmation payload before posting a dividend receipt", async () => {
     const rowId = await seedExpectedDividendRow();
 
-    await previewPostDividendReceipt(serviceContext(), { rowId });
+    await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId });
 
     await expect(postDividendReceipt(serviceContext(), {
       rowId,
@@ -449,7 +506,7 @@ describe("MCP dividend services", () => {
     const idempotencyKey = "mcp-dividend-duplicate-key";
 
     await postSeededReceipt(firstRowId, idempotencyKey);
-    const preview = await previewPostDividendReceipt(serviceContext(), { rowId: secondRowId });
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId: secondRowId });
 
     await expect(postDividendReceipt(serviceContext(), {
       rowId: secondRowId,
@@ -459,24 +516,25 @@ describe("MCP dividend services", () => {
     })).rejects.toMatchObject({ code: "duplicate_idempotency_key", statusCode: 409 });
   });
 
-  it("checks receipt idempotency before resolving a posted expected row retry", async () => {
+  it("[receipt idempotency]: same issued proof and key → returns original response without repeated effects", async () => {
     const rowId = await seedExpectedDividendRow();
     const idempotencyKey = "mcp-dividend-retry-after-post";
-    const preview = await previewPostDividendReceipt(serviceContext(), { rowId });
-
-    await postDividendReceipt(serviceContext(), {
-      rowId,
-      confirmationSummary: preview.confirmationSummary,
-      confirmationDigest: preview.confirmationDigest,
-      idempotencyKey,
-    });
-
-    await expect(postDividendReceipt(serviceContext(), {
-      rowId,
-      confirmationSummary: preview.confirmationSummary,
-      confirmationDigest: preview.confirmationDigest,
-      idempotencyKey,
-    })).rejects.toMatchObject({ code: "duplicate_idempotency_key", statusCode: 409 });
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId });
+    const confirmation = { rowId, confirmationSummary: preview.confirmationSummary, confirmationDigest: preview.confirmationDigest, idempotencyKey };
+    const original = await postDividendReceipt(serviceContext(), confirmation);
+    const before = await app.persistence.loadStore(USER_ID);
+    const audits = await app.persistence.listAuditLog({ page: 1, limit: 100 });
+    expect(before.accounting.facts.capitalReductions?.sourceMutationPreviews).toHaveLength(1);
+    const retry = await postDividendReceipt(serviceContext(), confirmation);
+    expect(retry).toEqual(original);
+    const after = await app.persistence.loadStore(USER_ID);
+    expect(after.accounting.facts.dividendLedgerEntries).toEqual(before.accounting.facts.dividendLedgerEntries);
+    expect(after.accounting.facts.tradeEvents).toEqual(before.accounting.facts.tradeEvents);
+    expect(after.accounting.facts.cashLedgerEntries).toEqual(before.accounting.facts.cashLedgerEntries);
+    expect(after.accounting.facts.positionActions).toEqual(before.accounting.facts.positionActions);
+    expect(after.accounting.facts.capitalReductions?.replayAudits).toEqual(before.accounting.facts.capitalReductions?.replayAudits);
+    expect(after.accounting.facts.capitalReductions?.sourceMutationPreviews).toEqual(before.accounting.facts.capitalReductions?.sourceMutationPreviews);
+    expect(await app.persistence.listAuditLog({ page: 1, limit: 100 })).toEqual(audits);
   });
 
   it("posts stock-only dividend receipts with stock lot impact details", async () => {
@@ -486,8 +544,9 @@ describe("MCP dividend services", () => {
       stockDividendPerShare: 0.1,
       stockParValueAmount: 10,
     });
+    const originalTrades = (await app.persistence.loadStore(USER_ID)).accounting.facts.tradeEvents;
     const receiptInput = { rowId, receivedCashAmount: 0, receivedStockQuantity: 100 };
-    const preview = await previewPostDividendReceipt(serviceContext(), receiptInput);
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), receiptInput);
 
     expect(preview.receipt.stockLotImpact).toContain("stock-dividend position action");
 
@@ -523,11 +582,19 @@ describe("MCP dividend services", () => {
         accountId: "acc-1",
         ticker: "2330",
         openQuantity: 100,
-        totalCostAmount: 0,
+        totalCostAmount: 9090.91,
         costCurrency: "TWD",
         openedAt: "2024-07-10",
       }),
     ]));
+    const scopeLots = store.accounting.projections.lots.filter(lot => lot.accountId === "acc-1" && lot.ticker === "2330");
+    expect(scopeLots).toHaveLength(2);
+    expect(scopeLots).toContainEqual(expect.objectContaining({ id: `lot-${originalTrades[0]!.id}`, openQuantity: 1000, totalCostAmount: 90909.09, openedAt: "2024-05-20", costCurrency: "TWD" }));
+    expect(scopeLots.reduce((sum, lot) => sum + lot.openQuantity, 0)).toBe(1100);
+    expect(scopeLots.reduce((sum, lot) => sum + Math.round(lot.totalCostAmount * 100), 0)).toBe(10000000);
+    expect(store.accounting.facts.tradeEvents).toEqual(originalTrades);
+    expect(originalTrades[0]).toMatchObject({ quantity: 1000, unitPrice: 100, commissionAmount: 0, taxAmount: 0 });
+    expect(originalTrades[0]!.quantity * originalTrades[0]!.unitPrice + originalTrades[0]!.commissionAmount + originalTrades[0]!.taxAmount).toBe(100000);
   });
 
   it("persists Rule B entitlement changes for a later dividend after posting a stock receipt", async () => {
@@ -539,7 +606,7 @@ describe("MCP dividend services", () => {
     });
     const laterLedgerEntryId = await seedLaterCashDividendLedger();
     const receiptInput = { rowId, receivedCashAmount: 0, receivedStockQuantity: 100 };
-    const preview = await previewPostDividendReceipt(serviceContext(), receiptInput);
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), receiptInput);
 
     const posted = await postDividendReceipt(serviceContext(), {
       ...receiptInput,
@@ -560,9 +627,10 @@ describe("MCP dividend services", () => {
       stockDividendPerShare: 0.1,
       stockParValueAmount: 10,
     });
+    const originalTrades = (await app.persistence.loadStore(USER_ID)).accounting.facts.tradeEvents;
     const posted = await postSeededReceipt(rowId, "mcp-dividend-stock-amend-post");
 
-    const preview = await previewAmendDividendReceipt(serviceContext(), {
+    const preview = await previewAmendDividendReceipt(serviceContext("preview_amend_dividend_receipt"), {
       rowId: posted.dividendLedgerEntryId,
       receivedCashAmount: 0,
       receivedStockQuantity: 120,
@@ -571,7 +639,7 @@ describe("MCP dividend services", () => {
 
     expect(preview.receipt.stockLotImpact).toContain("linked stock-dividend position action");
 
-    const amended = await amendDividendReceipt(serviceContext(), {
+    const amended = await amendDividendReceipt(serviceContext("amend_dividend_receipt"), {
       rowId: posted.dividendLedgerEntryId,
       receivedCashAmount: 0,
       receivedStockQuantity: 120,
@@ -597,17 +665,25 @@ describe("MCP dividend services", () => {
       expect.objectContaining({
         id: `lot-pa-${positionAction!.id}`,
         openQuantity: 120,
-        totalCostAmount: 0,
+        totalCostAmount: 10714.29,
       }),
     ]));
+    const scopeLots = store.accounting.projections.lots.filter(lot => lot.accountId === "acc-1" && lot.ticker === "2330");
+    expect(scopeLots).toHaveLength(2);
+    expect(scopeLots).toContainEqual(expect.objectContaining({ id: `lot-${originalTrades[0]!.id}`, openQuantity: 1000, totalCostAmount: 89285.71, openedAt: "2024-05-20", costCurrency: "TWD" }));
+    expect(scopeLots.reduce((sum, lot) => sum + lot.openQuantity, 0)).toBe(1120);
+    expect(scopeLots.reduce((sum, lot) => sum + Math.round(lot.totalCostAmount * 100), 0)).toBe(10000000);
+    expect(store.accounting.facts.tradeEvents).toEqual(originalTrades);
+    expect(originalTrades[0]).toMatchObject({ quantity: 1000, unitPrice: 100, commissionAmount: 0, taxAmount: 0 });
+    expect(originalTrades[0]!.quantity * originalTrades[0]!.unitPrice + originalTrades[0]!.commissionAmount + originalTrades[0]!.taxAmount).toBe(100000);
 
-    const zeroPreview = await previewAmendDividendReceipt(serviceContext(), {
+    const zeroPreview = await previewAmendDividendReceipt(serviceContext("preview_amend_dividend_receipt"), {
       rowId: posted.dividendLedgerEntryId,
       receivedCashAmount: 0,
       receivedStockQuantity: 0,
       sourceCompositionStatus: "unknown_pending_disclosure",
     });
-    const zeroAmendment = await amendDividendReceipt(serviceContext(), {
+    const zeroAmendment = await amendDividendReceipt(serviceContext("amend_dividend_receipt"), {
       rowId: posted.dividendLedgerEntryId,
       receivedCashAmount: 0,
       receivedStockQuantity: 0,
@@ -647,9 +723,9 @@ describe("MCP dividend services", () => {
       receivedStockQuantity: 120,
       sourceCompositionStatus: "unknown_pending_disclosure" as const,
     };
-    const preview = await previewAmendDividendReceipt(serviceContext(), receiptInput);
+    const preview = await previewAmendDividendReceipt(serviceContext("preview_amend_dividend_receipt"), receiptInput);
 
-    const amended = await amendDividendReceipt(serviceContext(), {
+    const amended = await amendDividendReceipt(serviceContext("amend_dividend_receipt"), {
       ...receiptInput,
       confirmationSummary: preview.confirmationSummary,
       confirmationDigest: preview.confirmationDigest,
@@ -690,7 +766,7 @@ describe("MCP dividend services", () => {
       }],
       sourceCompositionStatus: "provided" as const,
     };
-    const preview = await previewPostDividendReceipt(serviceContext(), receiptInput);
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), receiptInput);
 
     expect(preview.receipt).toEqual(expect.objectContaining({
       deductionTotal: 100,
@@ -731,7 +807,7 @@ describe("MCP dividend services", () => {
       stockDividendPerShare: 0,
     });
 
-    await expect(previewPostDividendReceipt(serviceContext(), {
+    await expect(previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), {
       rowId,
       receivedCashAmount: 2000,
       receivedStockQuantity: 100,
@@ -741,7 +817,7 @@ describe("MCP dividend services", () => {
   it("rejects source lines when source composition is marked unknown", async () => {
     const rowId = await seedExpectedDividendRow();
 
-    await expect(previewPostDividendReceipt(serviceContext(), {
+    await expect(previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), {
       rowId,
       sourceLines: [{
         sourceBucket: "DIVIDEND_INCOME",
@@ -755,7 +831,7 @@ describe("MCP dividend services", () => {
   it("rejects mismatched provided source lines before issuing receipt confirmation", async () => {
     const rowId = await seedExpectedDividendRow();
 
-    await expect(previewPostDividendReceipt(serviceContext(), {
+    await expect(previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), {
       rowId,
       sourceLines: [{
         sourceBucket: "DIVIDEND_INCOME",
@@ -768,8 +844,11 @@ describe("MCP dividend services", () => {
 
   it("rejects provided source status without source lines when auto-fill does not apply", async () => {
     const rowId = await seedExpectedDividendRow({ instrumentType: "ETF" });
+    const persisted = await app.persistence.loadStore(USER_ID);
+    expect(persisted.instruments).toContainEqual(expect.objectContaining({ ticker: "2330", marketCode: "TW", type: "ETF" }));
+    expect(persisted.marketData.instruments).toContainEqual(expect.objectContaining({ ticker: "2330", marketCode: "TW", instrumentType: "ETF" }));
 
-    await expect(previewPostDividendReceipt(serviceContext(), {
+    await expect(previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), {
       rowId,
       sourceCompositionStatus: "provided",
     })).rejects.toMatchObject({ code: "mcp_dividend_source_line_mismatch", statusCode: 400 });
@@ -786,7 +865,7 @@ describe("MCP dividend services", () => {
         withheldAtSource: false,
       }],
     };
-    const preview = await previewPostDividendReceipt(serviceContext(), receiptInput);
+    const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), receiptInput);
 
     expect(preview.receipt).toEqual(expect.objectContaining({
       deductionTotal: 50,
@@ -799,7 +878,7 @@ describe("MCP dividend services", () => {
       confirmationDigest: preview.confirmationDigest,
       idempotencyKey: "mcp-dividend-non-withheld-deduction",
     });
-    const review = await getDividendReview(serviceContext(), {
+    const review = await getDividendReview(serviceContext("get_dividend_review"), {
       postingStatus: "posted",
       tickerMarkets: [{ ticker: "2330", marketCode: "TW" }],
     });
@@ -816,7 +895,7 @@ describe("MCP dividend services", () => {
     const rowId = await seedExpectedDividendRow();
     const posted = await postSeededReceipt(rowId);
 
-    await expect(previewUpdateDividendReconciliation(serviceContext(), {
+    await expect(previewUpdateDividendReconciliation(serviceContext("preview_update_dividend_reconciliation"), {
       rowId: posted.dividendLedgerEntryId,
       status: "explained",
     })).rejects.toMatchObject({ code: "mcp_dividend_reconciliation_note_required", statusCode: 400 });
@@ -825,7 +904,7 @@ describe("MCP dividend services", () => {
   it("rejects reconciliation previews for persisted expected ledger rows", async () => {
     const rowId = await seedExpectedDividendRow({ materializeLedgerEntry: true });
 
-    await expect(previewUpdateDividendReconciliation(serviceContext(), {
+    await expect(previewUpdateDividendReconciliation(serviceContext("preview_update_dividend_reconciliation"), {
       rowId,
       status: "matched",
     })).rejects.toMatchObject({ code: "mcp_dividend_reconciliation_requires_ledger_row", statusCode: 409 });
@@ -834,13 +913,13 @@ describe("MCP dividend services", () => {
   it("rejects a reconciliation confirmation when status changed after preview", async () => {
     const rowId = await seedExpectedDividendRow();
     const posted = await postSeededReceipt(rowId);
-    const preview = await previewUpdateDividendReconciliation(serviceContext(), {
+    const preview = await previewUpdateDividendReconciliation(serviceContext("preview_update_dividend_reconciliation"), {
       rowId: posted.dividendLedgerEntryId,
       status: "matched",
     });
     await app.persistence.updateDividendReconciliationStatus(USER_ID, posted.dividendLedgerEntryId, "resolved");
 
-    await expect(updateDividendReconciliation(serviceContext(), {
+    await expect(updateDividendReconciliation(serviceContext("update_dividend_reconciliation"), {
       rowId: posted.dividendLedgerEntryId,
       status: "matched",
       confirmationSummary: preview.confirmationSummary,
@@ -852,12 +931,12 @@ describe("MCP dividend services", () => {
     const rowId = await seedExpectedDividendRow();
     const posted = await postSeededReceipt(rowId);
 
-    await previewUpdateDividendReconciliation(serviceContext(), {
+    await previewUpdateDividendReconciliation(serviceContext("preview_update_dividend_reconciliation"), {
       rowId: posted.dividendLedgerEntryId,
       status: "matched",
     });
 
-    await expect(updateDividendReconciliation(serviceContext(), {
+    await expect(updateDividendReconciliation(serviceContext("update_dividend_reconciliation"), {
       rowId: posted.dividendLedgerEntryId,
       status: "matched",
       confirmationSummary: undefined as unknown as string,
@@ -895,13 +974,13 @@ describe("MCP dividend services", () => {
     const updateSpy = vi.spyOn(app.persistence, "updateDividendReconciliationStatus");
     const current = await app.persistence.findDividendLedgerEntryById(USER_ID, posted.dividendLedgerEntryId);
     const currentVersion = current!.version;
-    const preview = await previewUpdateDividendReconciliation(serviceContext(), {
+    const preview = await previewUpdateDividendReconciliation(serviceContext("preview_update_dividend_reconciliation"), {
       rowId: posted.dividendLedgerEntryId,
       status,
       note,
     });
 
-    const updated = await updateDividendReconciliation(serviceContext(), {
+    const updated = await updateDividendReconciliation(serviceContext("update_dividend_reconciliation"), {
       rowId: posted.dividendLedgerEntryId,
       status,
       note,

@@ -36,6 +36,8 @@ describe("smooth page read paths", () => {
       currency: "TWD",
     });
 
+    await app.persistence.saveStore(store);
+
     const response = await app.inject({ method: "GET", url: "/portfolio/page-data" });
 
     expect(response.statusCode).toBe(200);
@@ -84,6 +86,8 @@ describe("smooth page read paths", () => {
       marketCode: "TW",
       barsBackfillStatus: "pending",
     });
+
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({ method: "GET", url: "/portfolio/primary" });
 
@@ -294,6 +298,8 @@ describe("smooth page read paths", () => {
       currency: "TWD",
     });
 
+    await app.persistence.saveStore(store);
+
     const response = await app.inject({ method: "GET", url: "/dashboard/primary" });
 
     expect(response.statusCode).toBe(200);
@@ -361,6 +367,8 @@ describe("smooth page read paths", () => {
       currency: "USD",
     });
 
+    await app.persistence.saveStore(store);
+
     const response = await app.inject({ method: "GET", url: "/dashboard/primary" });
 
     expect(response.statusCode).toBe(200);
@@ -382,6 +390,8 @@ describe("smooth page read paths", () => {
       costBasisAmount: 1000,
       currency: "TWD",
     });
+
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({ method: "GET", url: "/dashboard/enrichment" });
 
@@ -442,6 +452,8 @@ describe("smooth page read paths", () => {
       feeSnapshot: feeProfile,
       bookedAt: "2026-06-02T09:00:00.000Z",
     });
+
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({ method: "GET", url: "/transactions/primary" });
 
@@ -574,6 +586,8 @@ describe("smooth page read paths", () => {
       costBasisAmount: 5000,
       currency: "TWD",
     });
+
+    await app.persistence.saveStore(store);
 
     const response = await app.inject({ method: "GET", url: "/portfolio/page-data" });
 

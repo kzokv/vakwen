@@ -557,12 +557,17 @@ describe("mcp name-first delegation", () => {
     });
     const store = await app.persistence.loadStore("user-1");
     const base = store.accounts[0]!;
+    const duplicateId = "duplicate-active-account-for-mcp-name-test";
+    const baseProfile = store.feeProfiles.find(profile => profile.id === base.feeProfileId)!;
+    const duplicateProfileId = `${duplicateId}-fee`;
+    store.feeProfiles.push({ ...baseProfile, id: duplicateProfileId, accountId: duplicateId, taxRules: baseProfile.taxRules?.map((rule, index) => ({ ...rule, id: `${duplicateProfileId}-rule-${index}` })) });
     store.accounts.push({
       ...base,
-      id: "duplicate-active-account-for-mcp-name-test",
+      id: duplicateId,
       name: base.name,
-      feeProfileId: base.feeProfileId,
+      feeProfileId: duplicateProfileId,
     });
+    await app.persistence.saveStore(store);
 
     const ambiguousActive = await callMcpTool(headers, sessionId, "preview_update_account_by_name", {
       portfolio,

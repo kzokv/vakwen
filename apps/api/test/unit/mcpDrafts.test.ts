@@ -29,6 +29,7 @@ function createRequestContext(): McpRequestContext {
         "transaction_draft:edit",
         "transaction_draft:archive",
         "transaction_draft:delete",
+        "transaction:write",
       ],
       toolToggles: {},
       expiresAt: null,
@@ -51,6 +52,7 @@ describe("mcp draft services", () => {
   beforeEach(async () => {
     app = await buildApp({ persistenceBackend: "memory", seedMemoryCatalog: true });
     await app.persistence.ensureDevBypassUser();
+    await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
   });
 
   afterEach(async () => {

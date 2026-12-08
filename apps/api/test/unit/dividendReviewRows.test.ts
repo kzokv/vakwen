@@ -20,6 +20,7 @@ async function seedTwdAccount(): Promise<string> {
   const store = await app.persistence.loadStore(USER_ID);
   const account = store.accounts[0]!;
   account.defaultCurrency = "TWD";
+  await app.persistence.saveStore(store);
   return account.id;
 }
 
@@ -27,12 +28,17 @@ async function seedSecondTwdAccount(name: string = "Account B"): Promise<string>
   const store = await app.persistence.loadStore(USER_ID);
   const primary = store.accounts[0]!;
   const accountId = `acc-${store.accounts.length + 1}`;
+  const primaryFeeProfile = store.feeProfiles.find((profile) => profile.id === primary.feeProfileId)!;
+  const feeProfile = { ...primaryFeeProfile, id: `fp-${accountId}`, accountId };
+  store.feeProfiles.push(feeProfile);
   store.accounts.push({
     ...primary,
     id: accountId,
+    feeProfileId: feeProfile.id,
     name,
     defaultCurrency: "TWD",
   });
+  await app.persistence.saveStore(store);
   return accountId;
 }
 
@@ -45,6 +51,7 @@ async function seedInstrumentName(
   const instrument = store.instruments.find((entry) => entry.ticker === ticker && entry.marketCode === marketCode);
   if (!instrument) throw new Error(`instrument_not_found:${ticker}:${marketCode}`);
   instrument.name = name;
+  await app.persistence.saveStore(store);
 }
 
 async function seedBuy(
@@ -70,10 +77,11 @@ async function seedBuy(
     commissionAmount: 0,
     taxAmount: 0,
     isDayTrade: false,
-    feeSnapshot: store.feeProfiles[0]!,
+    feeSnapshot: store.feeProfiles.find((profile) => profile.accountId === accountId)!,
     ...overrides,
   };
   store.accounting.facts.tradeEvents.push(trade);
+  await app.persistence.saveStore(store);
   return trade;
 }
 
@@ -92,6 +100,7 @@ async function seedDividendEvent(overrides: Partial<DividendEvent> = {}): Promis
     ...overrides,
   };
   store.marketData.dividendEvents.push(event);
+  await app.persistence.saveStore(store);
   return event;
 }
 
@@ -117,11 +126,13 @@ async function seedLedgerEntry(
     ...overrides,
   };
   store.accounting.facts.dividendLedgerEntries.push(entry);
+  await app.persistence.saveStore(store);
 }
 
 async function seedPositionAction(action: PositionAction): Promise<void> {
   const store = await app.persistence.loadStore(USER_ID);
   store.accounting.facts.positionActions.push(action);
+  await app.persistence.saveStore(store);
 }
 
 describe("MemoryPersistence.listDividendReviewRows", () => {
@@ -438,6 +449,7 @@ describe("MemoryPersistence.listDividendReviewRows", () => {
         source: "test",
       },
     );
+    await app.persistence.saveStore(store);
 
     const review = await app.persistence.listDividendReviewRows(USER_ID, defaultOpts);
 
@@ -459,6 +471,7 @@ describe("MemoryPersistence.listDividendReviewRows", () => {
     const accountB = await seedSecondTwdAccount();
     const store = await app.persistence.loadStore(USER_ID);
     store.accounts.find((account) => account.id === accountA)!.name = "Account A";
+    await app.persistence.saveStore(store);
     await seedBuy(accountA, "AAA", 100, "2024-05-01");
     await seedBuy(accountB, "AAA", 100, "2024-05-01");
     await seedBuy(accountA, "ZZZ", 100, "2024-05-01");
@@ -913,6 +926,7 @@ describe("MemoryPersistence.listDividendReviewRows", () => {
     };
     store.accounting.facts.dividendLedgerEntries.push(ledgerEntry);
     store.accounting.facts.positionActions.push(positionAction);
+    await app.persistence.saveStore(store);
     const loadStoreSpy = vi.spyOn(app.persistence, "loadStore");
 
     const reviewResponse = await app.inject({

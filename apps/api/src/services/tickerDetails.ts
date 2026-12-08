@@ -1,4 +1,6 @@
-import { capitalReductionAsOfDate, loadCapitalReductionValuations, registeredCapitalReductionValuationKey } from "./capitalReductionValuation.js";
+import { compareAccountingTimestamps } from "./accountingTimestamp.js";
+import { capitalReductionAsOfDate, capitalReductionInput, loadCapitalReductionValuations, registeredCapitalReductionValuationKey } from "./capitalReductionValuation.js";
+import { selectCapitalReductionAction, selectRegisteredCapitalReductionAnnouncement } from "./capitalReductionReporting.js";
 import {
   calculateDividendCashReconciliation,
   resolveDividendStockEntitlement,
@@ -212,9 +214,10 @@ export async function buildTickerDetails(
   const capitalActions = (input.store.accounting.facts.capitalReductions?.actions ?? []).filter((action) => action.ticker===normalizedTicker && scopedAccountIds.has(action.accountId));
   const capitalByAccount = new Map<string, import("@vakwen/shared-types").CapitalReductionValuationDto>();
   for (const accountId of scopedAccountIds) {
-    const action = capitalActions.filter((row) => row.accountId===accountId && row.status==="POSTED").sort((a,b) => b.revisions[b.revisions.length-1].input.announcement.conversionDate.localeCompare(a.revisions[a.revisions.length-1].input.announcement.conversionDate))[0];
-    const announced = input.store.accounting.facts.capitalReductions?.announcements.filter((row) => row.ticker===normalizedTicker && row.suspensionStartDate<=valuationDate).sort((a,b) => b.conversionDate.localeCompare(a.conversionDate) || b.version-a.version)[0];
-    const valuation = announced && (!action || announced.conversionDate>action.revisions[action.revisions.length-1].input.announcement.conversionDate)
+    if (resolvedMarketCode !== "TW") continue;
+    const action = selectCapitalReductionAction(input.store, accountId, normalizedTicker, valuationDate);
+    const announced = selectRegisteredCapitalReductionAnnouncement(input.store, accountId, normalizedTicker, valuationDate);
+    const valuation = announced && (!action || announced.suspensionStartDate > capitalReductionInput(action).announcement.suspensionStartDate)
       ? capitalValuations.get(registeredCapitalReductionValuationKey(accountId,announced)) : action ? capitalValuations.get(action.id) : undefined;
     if (valuation) capitalByAccount.set(accountId,valuation);
   }
@@ -1524,8 +1527,8 @@ function compareTransactionsForHistory(left: Transaction, right: Transaction): n
   return (
     right.tradeDate.localeCompare(left.tradeDate)
     || (right.bookingSequence ?? 0) - (left.bookingSequence ?? 0)
-    || (right.tradeTimestamp ?? "").localeCompare(left.tradeTimestamp ?? "")
-    || (right.bookedAt ?? "").localeCompare(left.bookedAt ?? "")
+    || compareAccountingTimestamps(right.tradeTimestamp, left.tradeTimestamp)
+    || compareAccountingTimestamps(right.bookedAt, left.bookedAt)
     || right.id.localeCompare(left.id)
   );
 }
@@ -1586,8 +1589,8 @@ function resolveInstrumentType(store: Store, ticker: string, marketCode: MarketC
 function comparePositionActionsDescending(left: HoldingActivityPositionActionDto, right: HoldingActivityPositionActionDto): number {
   return (
     right.actionDate.localeCompare(left.actionDate)
-    || (right.actionTimestamp ?? "").localeCompare(left.actionTimestamp ?? "")
-    || (right.bookedAt ?? "").localeCompare(left.bookedAt ?? "")
+    || compareAccountingTimestamps(right.actionTimestamp, left.actionTimestamp)
+    || compareAccountingTimestamps(right.bookedAt, left.bookedAt)
     || left.id.localeCompare(right.id)
   );
 }

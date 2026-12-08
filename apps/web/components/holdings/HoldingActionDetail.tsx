@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
+  CapitalReductionSourceMutationPreviewDto,
+  TradeConfirmationProofDto,
   DashboardOverviewHoldingChildDto,
   DashboardOverviewHoldingGroupDto,
   LocaleCode,
@@ -12,13 +14,16 @@ import type { AppDictionary } from "../../lib/i18n";
 import { cn, formatCurrencyAmount, formatDateLabel, formatNumber } from "../../lib/utils";
 import type { DividendLedgerEntryDetails } from "../../features/dividends/types";
 import { fetchDividendLedgerReview } from "../../features/dividends/services/dividendService";
-import { buildHoldingActionTimelineItems, buildSplitPreview, getHoldingChildren, applySplitPreviewToLineItems } from "../../features/portfolio/holdingActionTimeline";
-import { fetchTransactionHistory, submitCorporateAction } from "../../features/portfolio/services/portfolioService";
+import { buildHoldingActionTimelineItems, getHoldingChildren } from "../../features/portfolio/holdingActionTimeline";
+import { fetchTransactionHistory, previewCorporateAction, submitCorporateAction, type CorporateActionInput } from "../../features/portfolio/services/portfolioService";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Input } from "../ui/shadcn/input";
 import { Tabs, TabsList, TabsTrigger } from "../ui/shadcn/tabs";
 import { CapitalReductionPanel } from "../../features/capital-reduction/CapitalReductionPanel";
+import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
+import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
+import { useOptionalAppShellData } from "../layout/AppShellDataContext";
 
 interface HoldingActionDetailProps {
   dict: AppDictionary;
@@ -57,6 +62,9 @@ export function HoldingActionDetail({
   showCapitalReduction = true,
 }: HoldingActionDetailProps) {
   const children = useMemo(() => getHoldingChildren(row), [row]);
+  const shellData = useOptionalAppShellData();
+  const capitalCopy = getCapitalReductionCopy(locale);
+  const [sourceReview, setSourceReview] = useState<{ inputKey: string; preview: CapitalReductionSourceMutationPreviewDto } | null>(null);
   const [timelineTransactions, setTimelineTransactions] = useState<TransactionHistoryItemDto[]>(transactions ?? []);
   const [dividendEntries, setDividendEntries] = useState<DividendLedgerEntryDetails[]>([]);
   const [isLoading, setIsLoading] = useState(transactions === undefined);
@@ -123,24 +131,32 @@ export function HoldingActionDetail({
   }, [actionMode]);
 
   const selectedChild = children.find((child) => child.accountId === selectedAccountId) ?? children[0] ?? null;
+  const corporateInput: CorporateActionInput | null = selectedChild ? {
+    accountId: selectedChild.accountId,
+    ticker: row.ticker,
+    actionType: actionMode,
+    numerator: Number(numerator),
+    denominator: Number(denominator),
+    actionDate,
+    actionTimestamp: actionDate && actionTime ? toOffsetDateTime(actionDate, actionTime) : undefined,
+    cashInLieuAmount: cashInLieuAmount ? Number(cashInLieuAmount) : undefined,
+    cashInLieuCurrency: cashInLieuAmount ? selectedChild.currency : undefined,
+  } : null;
+  const corporateInputKey = JSON.stringify([shellData?.contextOwnerId ?? shellData?.sessionUserId ?? null, marketCode, corporateInput]);
+  const corporateInputKeyRef = useRef(corporateInputKey);
+  corporateInputKeyRef.current = corporateInputKey;
+  const capitalReductionPreview = sourceReview?.inputKey === corporateInputKey ? sourceReview.preview : null;
+  useEffect(() => { setSourceReview(null); }, [corporateInputKey]);
   const scopedAccountIds = new Set(children.map((child) => child.accountId));
-  const preview = buildSplitPreview({
-    costBasis: selectedChild?.reportingCostBasisAmount ?? ("children" in row ? row.reportingCostBasisAmount : row.reportingCostBasisAmount),
-    currentQuantity: selectedChild?.quantity ?? row.quantity,
-    numerator: Math.max(0, Number(numerator) || 0),
-    denominator: Math.max(0, Number(denominator) || 0),
-    cashInLieuAmount: cashInLieuAmount ? Number(cashInLieuAmount) : null,
-  });
-  const previewRows = applySplitPreviewToLineItems(
-    children.map((child) => ({
-      accountId: child.accountId,
-      accountLabel: child.accountName?.trim() || child.accountId,
-      beforeQuantity: child.quantity,
-      afterQuantity: child.quantity,
-      fractionalQuantity: 0,
-    })),
-    Math.max(0, Number(numerator) || 0),
-    Math.max(0, Number(denominator) || 0),
+  const positionPreview = capitalReductionPreview?.positionActionPreview;
+  const unavailablePositionValue = capitalReductionPreview ? capitalCopy.datedPreviewUnavailable : capitalCopy.awaitingDatedPreview;
+  const hasValidCorporateInput = Boolean(
+    selectedChild?.accountId.trim()
+    && /^\d{4}-\d{2}-\d{2}$/.test(actionDate)
+    && Number.isFinite(Date.parse(actionDate))
+    && numerator.trim() && Number.isFinite(Number(numerator)) && Number(numerator) > 0
+    && denominator.trim() && Number.isFinite(Number(denominator)) && Number(denominator) > 0
+    && (cashInLieuAmount === "" || (cashInLieuAmount.trim() && Number.isFinite(Number(cashInLieuAmount)) && Number(cashInLieuAmount) >= 0)),
   );
   const timelineItems = buildHoldingActionTimelineItems({
     dividendEntries: dividendEntries.filter((entry) =>
@@ -165,26 +181,52 @@ export function HoldingActionDetail({
   const pagedPostedDividends = paginateItems(postedDividendEntries, postedPage, postedLimit);
 
   async function handleSubmitAction() {
-    if (!selectedChild || !actionDate || preview.blocked || Number(numerator) <= 0 || Number(denominator) <= 0) return;
+    if (!corporateInput || !hasValidCorporateInput || positionPreview?.blocked || isSubmitting) return;
+    let issued = capitalReductionPreview;
     setIsSubmitting(true);
     setSubmitError("");
     setSubmitMessage("");
     try {
-      await submitCorporateAction({
-        accountId: selectedChild.accountId,
-        ticker: row.ticker,
-        actionType: actionMode,
-        numerator: Number(numerator),
-        denominator: Number(denominator),
-        actionDate,
-        actionTimestamp: actionTime ? toOffsetDateTime(actionDate, actionTime) : undefined,
-        cashInLieuAmount: cashInLieuAmount ? Number(cashInLieuAmount) : undefined,
-        cashInLieuCurrency: cashInLieuAmount ? selectedChild.currency : undefined,
-      });
+      if (!issued || Date.parse(issued.expiresAt) <= Date.now()) {
+        const refreshing = issued !== null;
+        const next = await previewCorporateAction(corporateInput);
+        if (corporateInputKeyRef.current !== corporateInputKey) return;
+        if (next.positionActionPreview?.blocked) {
+          setSourceReview({ inputKey: corporateInputKey, preview: next });
+          return;
+        }
+        if (refreshing || next.dependentCapitalReductions.length > 0) {
+          setSourceReview({ inputKey: corporateInputKey, preview: next });
+          setSubmitMessage(refreshing ? capitalCopy.postingPreviewRefreshed : capitalCopy.dependentPreviewReady);
+          return;
+        }
+        issued = next;
+      }
+      const proof: TradeConfirmationProofDto = {
+        capitalReductionPreviewId: issued.previewId,
+        capitalReductionDependencyDigest: issued.capitalReductionDependencyDigest,
+        capitalReductionConfirmationDigest: issued.confirmationDigest,
+      };
+      setSourceReview({ inputKey: corporateInputKey, preview: issued });
+      await submitCorporateAction(corporateInput, proof);
+      setSourceReview(null);
       setSubmitMessage(dict.holdings.actionDetail.actionPosted);
       await onActionPosted?.();
     } catch (error) {
+      if (corporateInputKeyRef.current !== corporateInputKey) return;
+      const rejected = error !== null && typeof error === "object" && "status" in error && typeof error.status === "number" && error.status >= 400 && error.status < 500;
+      if (issued && !rejected) setSourceReview({ inputKey: corporateInputKey, preview: issued });
+      else setSourceReview(null);
       setSubmitError(error instanceof Error ? error.message : String(error));
+      if (rejected && issued?.dependentCapitalReductions.length) {
+        try {
+          const updated = await previewCorporateAction(corporateInput);
+          if (corporateInputKeyRef.current === corporateInputKey) {
+            setSourceReview({ inputKey: corporateInputKey, preview: updated });
+            setSubmitMessage(capitalCopy.postingPreviewRefreshed);
+          }
+        } catch { /* Preserve the original rejection; a refreshed preview never posts. */ }
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -380,18 +422,21 @@ export function HoldingActionDetail({
               <Input inputMode="decimal" value={cashInLieuAmount} onChange={(event) => setCashInLieuAmount(event.target.value)} data-testid="holding-split-cash-in-lieu" />
             </label>
 
-            {preview.blocked ? (
+            {positionPreview?.blocked ? (
               <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" data-testid="holding-split-blocked-preview">
                 <p className="font-semibold">{dict.holdings.actionDetail.postingBlockedTitle}</p>
-                <p className="mt-1">{formatToken(dict.holdings.actionDetail.postingBlockedDescription, formatNumber(preview.fractionalQuantity, locale, 6))}</p>
+                <p className="mt-1">{formatToken(dict.holdings.actionDetail.postingBlockedDescription, formatNumber(positionPreview.fractionalQuantity, locale, 6))}</p>
               </div>
             ) : (
               <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" data-testid="holding-split-impact-preview">
                 <p className="font-semibold">{dict.holdings.actionDetail.previewImpactTitle}</p>
-                <p className="mt-1">{dict.holdings.actionDetail.previewImpactBody}</p>
+                <p className="mt-1">{positionPreview ? dict.holdings.actionDetail.previewImpactBody : unavailablePositionValue}</p>
+                <p className="mt-1">{capitalCopy.datedPreviewHelp}</p>
               </div>
             )}
 
+            <CapitalReductionDependentChanges changes={capitalReductionPreview?.dependentCapitalReductions} locale={locale} />
+            {capitalReductionPreview?.dependentCapitalReductions.length ? <p className="text-xs text-muted-foreground">{capitalCopy.expires}: {new Date(capitalReductionPreview.expiresAt).toLocaleString(locale)}</p> : null}
             {submitError ? <p className="text-sm text-rose-700" data-testid="holding-split-submit-error">{submitError}</p> : null}
             {submitMessage ? <p className="text-sm text-emerald-700" data-testid="holding-split-submit-success">{submitMessage}</p> : null}
 
@@ -405,31 +450,20 @@ export function HoldingActionDetail({
               </Button>
               <Button
                 type="button"
-                disabled={!selectedChild || !actionDate || preview.blocked || Number(numerator) <= 0 || Number(denominator) <= 0 || isSubmitting}
+                disabled={!hasValidCorporateInput || positionPreview?.blocked || isSubmitting}
                 onClick={() => { void handleSubmitAction(); }}
                 data-testid="holding-split-submit"
               >
-                {isSubmitting ? dict.actions.savingSettings : dict.holdings.actionDetail.postAction}
+                {isSubmitting ? dict.actions.savingSettings : capitalReductionPreview?.dependentCapitalReductions.length ? capitalCopy.confirmDraftPosting : dict.holdings.actionDetail.postAction}
               </Button>
             </div>
           </div>
 
           <div className="grid gap-3">
             <div className="grid gap-3 sm:grid-cols-2">
-              <MetricCard label={dict.holdings.actionDetail.beforeQuantity} value={formatNumber(selectedChild?.quantity ?? row.quantity, locale)} />
-              <MetricCard label={dict.holdings.actionDetail.afterQuantity} value={formatNumber(preview.afterQuantity, locale, 6)} />
-              <MetricCard
-                label={dict.holdings.actionDetail.costBasis}
-                value={selectedChild?.reportingCostBasisAmount != null
-                  ? formatCurrencyAmount(selectedChild.reportingCostBasisAmount, selectedChild.reportingCurrency, locale)
-                  : dict.tickerHistory.noHoldingData}
-              />
-              <MetricCard
-                label={dict.holdings.actionDetail.averageCost}
-                value={preview.averageCost != null && selectedChild
-                  ? formatCurrencyAmount(preview.averageCost, selectedChild.reportingCurrency, locale)
-                  : dict.tickerHistory.noHoldingData}
-              />
+              <MetricCard label={dict.holdings.actionDetail.beforeQuantity} value={positionPreview ? formatNumber(positionPreview.beforeQuantity, locale, 6) : unavailablePositionValue} testId="holding-split-before-quantity" />
+              <MetricCard label={dict.holdings.actionDetail.afterQuantity} value={positionPreview ? formatNumber(positionPreview.afterQuantity, locale, 6) : unavailablePositionValue} testId="holding-split-after-quantity" />
+              <MetricCard label={dict.holdings.actionDetail.fractionColumn} value={positionPreview ? formatNumber(positionPreview.fractionalQuantity, locale, 6) : unavailablePositionValue} testId="holding-split-fractional-quantity" />
             </div>
 
             <div className="overflow-hidden rounded-lg border border-border/70">
@@ -443,14 +477,14 @@ export function HoldingActionDetail({
                   </tr>
                 </thead>
                 <tbody>
-                  {previewRows.map((previewRow) => (
-                    <tr key={previewRow.accountId} className="border-t border-border/70">
-                      <td className="px-3 py-2">{previewRow.accountLabel}</td>
-                      <td className="px-3 py-2 text-right">{formatNumber(previewRow.beforeQuantity, locale)}</td>
-                      <td className="px-3 py-2 text-right">{formatNumber(previewRow.afterQuantity, locale, 6)}</td>
-                      <td className="px-3 py-2 text-right">{previewRow.fractionalQuantity > 0 ? formatNumber(previewRow.fractionalQuantity, locale, 6) : "0"}</td>
+                  {positionPreview ? (
+                    <tr className="border-t border-border/70" data-testid="holding-split-dated-preview-row">
+                      <td className="px-3 py-2">{children.find(child => child.accountId === positionPreview.accountId)?.accountName?.trim() || positionPreview.accountId}</td>
+                      <td className="px-3 py-2 text-right">{formatNumber(positionPreview.beforeQuantity, locale, 6)}</td>
+                      <td className="px-3 py-2 text-right">{formatNumber(positionPreview.afterQuantity, locale, 6)}</td>
+                      <td className="px-3 py-2 text-right">{formatNumber(positionPreview.fractionalQuantity, locale, 6)}</td>
                     </tr>
-                  ))}
+                  ) : <tr><td colSpan={4} className="px-3 py-4 text-muted-foreground">{unavailablePositionValue}</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -468,9 +502,9 @@ export function HoldingActionDetail({
   );
 }
 
-function MetricCard({ label, value }: { label: string; value: string }) {
+function MetricCard({ label, value, testId }: { label: string; value: string; testId?: string }) {
   return (
-    <div className="rounded-lg border border-border/70 px-4 py-3">
+    <div className="rounded-lg border border-border/70 px-4 py-3" data-testid={testId}>
       <p className="text-xs text-muted-foreground">{label}</p>
       <p className="mt-2 text-lg font-semibold text-foreground">{value}</p>
     </div>

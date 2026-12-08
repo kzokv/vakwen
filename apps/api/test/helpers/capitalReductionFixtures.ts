@@ -35,3 +35,25 @@ export function amendInput(action: AccountCapitalReductionDto, updates: Partial<
 }
 export const syntheticFraction = { id: "synthetic-fraction", evidenceReference: "synthetic-fraction-proof", receivedDate: "2026-02-12", grossAmount: 2, processingFeeAmount: 3, feeOffsetAmount: 2, cashAmount: 0, feeCashPaidAmount: 0 };
 export const syntheticFeePayment = { id: "synthetic-fee-payment", evidenceReference: "synthetic-fee-payment-proof", occurredDate: "2026-02-13", processingFeeAmount: 0, feeOffsetAmount: 0, cashAmount: 0, feeCashPaidAmount: 1 };
+
+/** Canonical synthetic6/cost600 sequential history, reusable across Memory and managed PG. */
+export async function seedSequentialCapitalReductionFixture(persistence: Persistence, options: {
+  userId?: string; accountId?: string; ticker?: string; calculatedFees?: boolean;
+  beforeCapital?: (store: import("../../src/types/store.js").Store) => void;
+} = {}) {
+  const userId = options.userId ?? "user-1", ticker = options.ticker ?? "SYNTH";
+  await persistence.upsertInstruments(userId, [{ ticker, type: "STOCK", marketCode: "TW", name: "Synthetic Writer Coverage Stock" }]);
+  const store = await persistence.loadStore(userId), accountId = options.accountId ?? store.accounts[0]!.id;
+  const profile = store.feeProfiles.find(row => row.accountId === accountId)!;
+  if (options.calculatedFees) { profile.boardCommissionRate = 0; profile.minimumCommissionAmount = 0; profile.commissionDiscountPercent = 0; }
+  const buyId = `synthetic-writer-buy-${accountId}-${ticker}`;
+  createTransaction(store, userId, { id: buyId, accountId, ticker, marketCode: "TW", type: "BUY", quantity: 6, unitPrice: 100, priceCurrency: "TWD", tradeDate: "2026-01-02", isDayTrade: false,
+    ...(options.calculatedFees ? {} : { commissionAmount: 0, taxAmount: 0 }) });
+  options.beforeCapital?.(store); await persistence.saveStore(store);
+  const inputA = capitalReductionInput(accountId, { ticker, confirmedWholeQuantity: 3 });
+  inputA.announcement = { ...inputA.announcement, ticker, eventId: `synthetic-writer-${ticker}-A`, officialReference: `synthetic-writer-${ticker}-source-A`, ratioNumerator: "1", ratioDenominator: "2", repaymentPerOldShare: "10" };
+  const inputB = capitalReductionInput(accountId, { ticker, confirmedWholeQuantity: 1 });
+  inputB.announcement = { ...inputA.announcement, eventId: `synthetic-writer-${ticker}-B`, officialReference: `synthetic-writer-${ticker}-source-B`, reductionDate: "2026-03-01", suspensionStartDate: "2026-03-02", suspensionEndDate: "2026-03-05", exchangeRecordDate: "2026-03-04", conversionDate: "2026-03-06", scheduledPaymentDate: "2026-03-10" };
+  const actionA = await postCapitalReduction(persistence, inputA, ownerContext(userId)), actionB = await postCapitalReduction(persistence, inputB, ownerContext(userId));
+  return { userId, accountId, ticker, buyId, profileId: profile.id, inputA, inputB, actionA, actionB };
+}

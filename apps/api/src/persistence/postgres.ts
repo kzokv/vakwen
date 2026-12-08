@@ -1,3 +1,5 @@
+import { capitalReductionDigest, snapshotReplacementMatches, completeSnapshotReplacement, assertCapitalReductionMetadataOnly, invalidateCapitalReductionGenerations, capitalReductionGenerationMatches, completeCapitalReductionGeneration, mergeCapitalReductionFacts } from "../services/capitalReductionReplay.js";
+import { normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp, assertExecutableAccountingTimestamp } from "../services/accountingTimestamp.js";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -97,6 +99,7 @@ import type {
 } from "@vakwen/shared-types";
 import {
   ACCOUNT_DEFAULT_CURRENCIES,
+  MARKET_CODES,
   marketCodeFor,
   normalizeInstrumentSector,
   type MarketCode as SharedMarketCode,
@@ -166,6 +169,7 @@ import type {
   ResolveOrCreateUserResult,
   ReplayedPositionScopeInput,
   TransactionWriteContext,
+  TransactionAuthorizationReader,
   RevokeAnonymousShareTokenInput,
   RevokeAnonymousShareTokenResult,
   SaveDividendDestructivePreviewInput,
@@ -922,11 +926,11 @@ function mapAiTransactionDraftBatchRow(row: {
     provenance: { ...(row.provenance ?? {}) },
     rowCount: Number(row.row_count),
     unsupportedCount: Number(row.unsupported_count),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    archivedAt: row.archived_at,
+    createdAt: normalizeDateTime(row.created_at),
+    updatedAt: normalizeDateTime(row.updated_at),
+    archivedAt: row.archived_at === null ? null : normalizeDateTime(row.archived_at),
     archivedByUserId: row.archived_by_user_id,
-    deletedAt: row.deleted_at,
+    deletedAt: row.deleted_at === null ? null : normalizeDateTime(row.deleted_at),
     deletedByUserId: row.deleted_by_user_id,
   };
 }
@@ -982,7 +986,7 @@ function mapAiTransactionDraftRowRow(row: {
     unitPrice: row.unit_price === null ? null : Number(row.unit_price),
     priceCurrency: row.price_currency,
     tradeDate: row.trade_date,
-    tradeTimestamp: row.trade_timestamp,
+    tradeTimestamp: row.trade_timestamp === null ? null : normalizeDateTime(row.trade_timestamp),
     bookingSequence: row.booking_sequence === null ? null : Number(row.booking_sequence),
     isDayTrade: row.is_day_trade,
     commissionAmount: row.commission_amount === null ? null : Number(row.commission_amount),
@@ -996,10 +1000,10 @@ function mapAiTransactionDraftRowRow(row: {
     warnings: [...(row.warnings ?? [])],
     duplicateTradeEventId: row.duplicate_trade_event_id,
     confirmedTradeEventId: row.confirmed_trade_event_id,
-    confirmedAt: row.confirmed_at,
+    confirmedAt: row.confirmed_at === null ? null : normalizeDateTime(row.confirmed_at),
     confirmedByUserId: row.confirmed_by_user_id,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: normalizeDateTime(row.created_at),
+    updatedAt: normalizeDateTime(row.updated_at),
   };
 }
 
@@ -1021,7 +1025,7 @@ function mapAiTransactionDraftUnsupportedItemRow(row: {
     reason: row.reason,
     sourceSnippet: row.source_snippet,
     rawPayload: { ...(row.raw_payload ?? {}) },
-    createdAt: row.created_at,
+    createdAt: normalizeDateTime(row.created_at),
   };
 }
 
@@ -1053,7 +1057,7 @@ function mapAiTransactionDraftEventRow(row: {
     afterState: row.after_state ? { ...row.after_state } : null,
     metadata: { ...(row.metadata ?? {}) },
     sourceIp: row.source_ip,
-    createdAt: row.created_at,
+    createdAt: normalizeDateTime(row.created_at),
   };
 }
 
@@ -1469,7 +1473,11 @@ export class PostgresPersistence implements Persistence {
   }
 
   async getAuthUserById(userId: string): Promise<AuthUserRecord | null> {
-    const result = await this.pool.query<{
+    return this.getAuthUserByIdWithClient(this.pool, userId);
+  }
+
+  private async getAuthUserByIdWithClient(client: Pool | PoolClient, userId: string): Promise<AuthUserRecord | null> {
+    const result = await client.query<{
       user_id: string;
       email: string | null;
       display_name: string | null;
@@ -1611,6 +1619,8 @@ export class PostgresPersistence implements Persistence {
       counts: input.record.affectedCounts,
       reviewedArtifacts: input.record.reviewedArtifacts,
       accountRevision: input.record.accountRevision,
+      dependentCapitalReductions:input.record.dependentCapitalReductions,
+      capitalReductionDependencyDigest:input.record.capitalReductionDependencyDigest,
     };
     const client = await this.pool.connect();
     try {
@@ -1755,6 +1765,8 @@ export class PostgresPersistence implements Persistence {
           counts: DividendDestructivePreviewState["affectedCounts"];
           reviewedArtifacts?: DividendDestructivePreviewState["reviewedArtifacts"];
           accountRevision?: number;
+          dependentCapitalReductions?:DividendDestructivePreviewState["dependentCapitalReductions"];
+          capitalReductionDependencyDigest?:string;
         };
     const affectedCounts = "counts" in affectedCountsPayload ? affectedCountsPayload.counts : affectedCountsPayload;
     const reviewedArtifacts = "counts" in affectedCountsPayload
@@ -1813,6 +1825,8 @@ export class PostgresPersistence implements Persistence {
       expiresAt: previewRow.expires_at,
       createdAt: previewRow.created_at,
       affectedCounts,
+      dependentCapitalReductions:"counts" in affectedCountsPayload ? affectedCountsPayload.dependentCapitalReductions : undefined,
+      capitalReductionDependencyDigest:"counts" in affectedCountsPayload ? affectedCountsPayload.capitalReductionDependencyDigest : undefined,
       affectedDividends: previewRow.affected_dividends,
       manualReceiptReentryLedgerEntryIds: previewRow.manual_receipt_reentry_ledger_entry_ids,
       reviewedArtifacts,
@@ -1898,6 +1912,18 @@ export class PostgresPersistence implements Persistence {
     }
   }
 
+  private transactionAuthorizationReader(client: PoolClient): TransactionAuthorizationReader {
+    return {
+      getAuthUserById: userId => this.getAuthUserByIdWithClient(client, userId),
+      validateActiveShare: (owner, actor) => this.validateActiveShareWithClient(client, owner, actor),
+      listSharesForOwner: owner => this.listSharesForOwnerWithClient(client, owner),
+      listInboundSharesForGrantee: actor => this.listInboundSharesForGranteeWithClient(client, actor),
+      getShareCapabilities: shareId => this.getShareCapabilitiesWithClient(client, shareId),
+      getAiConnectorConnection: id => this.getAiConnectorConnectionTx(client, id),
+      getAiConnectorPolicySettings: () => this.getAiConnectorPolicySettingsWithClient(client),
+    };
+  }
+
   async withTransactionWriteLock<T>(
     ownerUserId: string,
     execute: (writer: TransactionWriteContext) => Promise<T>,
@@ -1911,36 +1937,63 @@ export class PostgresPersistence implements Persistence {
         [ownerUserId],
       );
       const result = await execute({
+        ...this.transactionAuthorizationReader(client),
+        appendAuditLog: input => {
+          if(input.targetUserId && input.targetUserId!==ownerUserId) throw new Error("transaction writer audit owner mismatch");
+          return this.appendAuditLogTx(client,input);
+        },
+        getDailyBarsForTickerMarket: (ticker,market,start,end) => this.getDailyBarsForTickerMarketWithClient(client,ticker,market,start,end),
+        listHoldingSnapshots: (userId,options) => {
+          if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
+          return this.listHoldingSnapshotsWithClient(client,userId,options);
+        },
+        getAccountMarketDividendSettings:(userId,accountId,marketCode)=>{
+          if(userId!==ownerUserId) throw new Error("transaction writer owner mismatch");
+          const supported=MARKET_CODES.find(code=>code===marketCode);
+          if(!supported) throw routeError(400,"unsupported_market_code","Unsupported dividend market code");
+          return this.getAccountMarketDividendSettingsWithClient(client,userId,accountId,supported);
+        },
+        getLatestDividendCalculation:(userId,accountId,eventId)=>{
+          if(userId!==ownerUserId) throw new Error("transaction writer owner mismatch");
+          return this.getLatestDividendCalculationWithClient(client,userId,accountId,eventId);
+        },
+        getAccountAccountingRevision: async (userId,accountId) => {
+          if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
+          const result=await client.query<{accounting_revision:string}>("SELECT accounting_revision::text FROM accounts WHERE user_id=$1 AND id=$2",[userId,accountId]);
+          return Number(result.rows[0]?.accounting_revision ?? -1);
+        },
+        commitCapitalReductionGeneration: async (userId, batch) => {
+          if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
+          const store = await this.loadStoreWithClient(userId, client);
+          if ("replacement" in batch) {
+            if (!snapshotReplacementMatches(store,batch)) return false;
+            completeSnapshotReplacement(store,batch);
+            if(batch.replaceAllHoldings) await client.query("DELETE FROM daily_holding_snapshots WHERE user_id=$1",[userId]);
+            else for(const scope of batch.holdingScopes) await client.query("DELETE FROM daily_holding_snapshots WHERE user_id=$1 AND account_id=$2 AND ticker=$3 AND market_code=$4 AND ($5::date IS NULL OR snapshot_date >= $5::date)",[userId,scope.accountId,scope.ticker,scope.marketCode,"fromDate" in scope ? scope.fromDate : batch.fromDate]);
+            await this.writeHoldingSnapshotBatchTx(client,batch.holdingSnapshots);
+            if(batch.walletAccountIds.length) await client.query("DELETE FROM currency_wallet_snapshots WHERE user_id=$1 AND account_id=ANY($2::text[])",[userId,batch.walletAccountIds]);
+            await this.writeWalletSnapshotBatchTx(client,batch.walletSnapshots);
+            await this.saveCapitalReductionStateTx(client,userId,store.accounting.facts.capitalReductions);
+            return true;
+          }
+          if (!capitalReductionGenerationMatches(store, batch)) return false;
+          completeCapitalReductionGeneration(store, batch);
+          await client.query("DELETE FROM daily_holding_snapshots WHERE user_id=$1 AND account_id=$2 AND ticker=$3 AND market_code='TW' AND snapshot_date >= $4::date", [userId,batch.accountId,batch.ticker,batch.fromDate]);
+          await this.writeHoldingSnapshotBatchTx(client, batch.holdingSnapshots);
+          await client.query("DELETE FROM currency_wallet_snapshots WHERE user_id=$1 AND account_id=$2", [userId,batch.accountId]);
+          await this.writeWalletSnapshotBatchTx(client, batch.walletSnapshots);
+          await this.saveCapitalReductionStateTx(client,userId,store.accounting.facts.capitalReductions,[batch.accountId]);
+          return true;
+        },
         saveCapitalReductionStore: async (userId, store, commitAccounting = false) => {
           if (userId !== ownerUserId || store.userId !== userId) throw new Error("transaction writer owner mismatch");
           validateAccountingStoreInvariants(store.accounting);
           if (commitAccounting) await this.saveAccountingStoreTx(client, userId, store.accounting, store.accounts.map((account) => account.id));
-          await client.query(`INSERT INTO capital_reduction_state(user_id, facts) VALUES ($1,$2::jsonb)
-            ON CONFLICT(user_id) DO UPDATE SET facts = EXCLUDED.facts`, [userId, JSON.stringify(store.accounting.facts.capitalReductions)]);
-          for (const announcement of [...(store.accounting.facts.capitalReductions?.announcements ?? [])].sort((a,b) => `${a.eventId}:${a.version}:${a.ticker}:${a.venue}`.localeCompare(`${b.eventId}:${b.version}:${b.ticker}:${b.venue}`))) {
-            await client.query(`SELECT pg_advisory_xact_lock(hashtext('capital_reduction_event:' || $1))`,[announcement.eventId]);
-            const identity = await client.query(`SELECT ticker,venue FROM capital_reduction_announcements WHERE event_id=$1 LIMIT 1`,[announcement.eventId]);
-            if (identity.rows[0] && (identity.rows[0].ticker!==announcement.ticker || identity.rows[0].venue!==announcement.venue)) throw routeError(409,"announcement_identity_conflict","Announcement identity belongs to another security or venue");
-            await client.query(`SELECT pg_advisory_xact_lock(hashtext('capital_reduction_announcement:' || $1 || ':' || $2))`,[announcement.ticker,announcement.venue]);
-            const duplicate = await client.query(`SELECT event_id FROM capital_reduction_announcements WHERE event_id<>$1 AND ticker=$2 AND venue=$3 AND
-              (official_reference=$4 OR terms->>'conversionDate'=$5 OR terms->>'exchangeRecordDate'=$6) LIMIT 1`,
-              [announcement.eventId,announcement.ticker,announcement.venue,announcement.officialReference,announcement.conversionDate,announcement.exchangeRecordDate]);
-            if (duplicate.rowCount) throw routeError(409,"announcement_ambiguous","Resolve the existing announcement identity before publishing new terms");
-            await client.query(`INSERT INTO capital_reduction_announcements(event_id,version,ticker,venue,official_reference,terms)
-              VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(event_id,version) DO NOTHING`,
-              [announcement.eventId,announcement.version,announcement.ticker,announcement.venue,announcement.officialReference,JSON.stringify(announcement)]);
-            const stored = await client.query(`SELECT terms FROM capital_reduction_announcements WHERE event_id=$1 AND version=$2`,[announcement.eventId,announcement.version]);
-            if (JSON.stringify(stored.rows[0]?.terms) !== JSON.stringify(JSON.parse(JSON.stringify(announcement)))) {
-              // JSONB key order differs from JS object order; compare structurally through PostgreSQL.
-              const equal = await client.query(`SELECT terms=$3::jsonb AS equal FROM capital_reduction_announcements WHERE event_id=$1 AND version=$2`,[announcement.eventId,announcement.version,JSON.stringify(announcement)]);
-              if (!equal.rows[0]?.equal) throw routeError(409,"announcement_immutable","Announcement version already contains different terms");
-            }
+          if (!commitAccounting) {
+            const previous=await client.query<{facts:AccountingStore["facts"]["capitalReductions"]}>("SELECT facts FROM capital_reduction_state WHERE user_id=$1",[userId]);
+            assertCapitalReductionMetadataOnly(previous.rows[0]?.facts,store.accounting.facts.capitalReductions);
           }
-          for (const action of store.accounting.facts.capitalReductions?.actions ?? []) {
-            await client.query(`INSERT INTO account_capital_reductions(id,user_id,account_id,event_id,current_revision,status,history)
-              VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb) ON CONFLICT(id) DO UPDATE SET current_revision=EXCLUDED.current_revision,status=EXCLUDED.status,history=EXCLUDED.history`,
-              [action.id,userId,action.accountId,action.eventId,action.revision,action.status,JSON.stringify(action)]);
-          }
+          if (!commitAccounting) await this.saveCapitalReductionStateTx(client, userId, store.accounting.facts.capitalReductions);
         },
         loadStore: async (userId) => {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
@@ -1980,6 +2033,8 @@ export class PostgresPersistence implements Persistence {
           return this.saveReplayedPositionScopeTx(client, userId, accounting, input);
         },
       });
+      const finalStore=await this.loadStoreWithClient(ownerUserId,client);
+      (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(finalStore.accounting);
       await client.query("COMMIT");
       return result;
     } catch (error) {
@@ -2494,8 +2549,12 @@ export class PostgresPersistence implements Persistence {
   }
 
   async listSharesForOwner(ownerUserId: string): Promise<ListSharesForOwnerResult> {
+    return this.listSharesForOwnerWithClient(this.pool, ownerUserId);
+  }
+
+  private async listSharesForOwnerWithClient(client: Pool | PoolClient, ownerUserId: string): Promise<ListSharesForOwnerResult> {
     const [sharesResult, invitesResult] = await Promise.all([
-      this.pool.query<{
+      client.query<{
         id: string;
         owner_user_id: string;
         owner_email: string | null;
@@ -2524,7 +2583,7 @@ export class PostgresPersistence implements Persistence {
          ORDER BY ps.created_at DESC`,
         [ownerUserId],
       ),
-      this.pool.query<{
+      client.query<{
         code: string;
         email: string;
         role: UserRole;
@@ -2585,7 +2644,11 @@ export class PostgresPersistence implements Persistence {
   }
 
   async listInboundSharesForGrantee(granteeUserId: string): Promise<ListInboundSharesForGranteeResult> {
-    const sharesResult = await this.pool.query<{
+    return this.listInboundSharesForGranteeWithClient(this.pool, granteeUserId);
+  }
+
+  private async listInboundSharesForGranteeWithClient(client: Pool | PoolClient, granteeUserId: string): Promise<ListInboundSharesForGranteeResult> {
+    const sharesResult = await client.query<{
       id: string;
       owner_user_id: string;
       owner_email: string | null;
@@ -2622,7 +2685,11 @@ export class PostgresPersistence implements Persistence {
   }
 
   async validateActiveShare(ownerUserId: string, granteeUserId: string): Promise<boolean> {
-    const result = await this.pool.query<{ exists: boolean }>(
+    return this.validateActiveShareWithClient(this.pool, ownerUserId, granteeUserId);
+  }
+
+  private async validateActiveShareWithClient(client: Pool | PoolClient, ownerUserId: string, granteeUserId: string): Promise<boolean> {
+    const result = await client.query<{ exists: boolean }>(
       `SELECT EXISTS (
          SELECT 1 FROM portfolio_shares
          WHERE owner_user_id = $1
@@ -2861,7 +2928,11 @@ export class PostgresPersistence implements Persistence {
   }
 
   async getShareCapabilities(shareId: string): Promise<ShareCapability[]> {
-    const result = await this.pool.query<{ capability: ShareCapability }>(
+    return this.getShareCapabilitiesWithClient(this.pool, shareId);
+  }
+
+  private async getShareCapabilitiesWithClient(client: Pool | PoolClient, shareId: string): Promise<ShareCapability[]> {
+    const result = await client.query<{ capability: ShareCapability }>(
       `SELECT capability
        FROM portfolio_share_capabilities
        WHERE share_id = $1
@@ -3262,7 +3333,11 @@ export class PostgresPersistence implements Persistence {
   }
 
   async getAiConnectorPolicySettings(): Promise<AiConnectorPolicySettingsRecord> {
-    const result = await this.pool.query<Parameters<typeof mapAiConnectorPolicySettingsRow>[0]>(
+    return this.getAiConnectorPolicySettingsWithClient(this.pool);
+  }
+
+  private async getAiConnectorPolicySettingsWithClient(client: Pool | PoolClient): Promise<AiConnectorPolicySettingsRecord> {
+    const result = await client.query<Parameters<typeof mapAiConnectorPolicySettingsRow>[0]>(
       `SELECT enabled,
               max_active_connections_per_user,
               allow_chatgpt,
@@ -3300,7 +3375,7 @@ export class PostgresPersistence implements Persistence {
     );
     if (result.rows[0]) return mapAiConnectorPolicySettingsRow(result.rows[0]);
 
-    const inserted = await this.pool.query<Parameters<typeof mapAiConnectorPolicySettingsRow>[0]>(
+    const inserted = await client.query<Parameters<typeof mapAiConnectorPolicySettingsRow>[0]>(
       `INSERT INTO ai_connector_policy_settings (id)
        VALUES (TRUE)
        ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id
@@ -4775,7 +4850,7 @@ export class PostgresPersistence implements Persistence {
         input.unitPrice ?? null,
         input.priceCurrency ?? null,
         input.tradeDate ?? null,
-        input.tradeTimestamp ?? null,
+        input.tradeTimestamp ? normalizeExecutableAccountingTimestamp(input.tradeTimestamp) : null,
         input.bookingSequence ?? null,
         input.isDayTrade ?? null,
         input.commissionAmount ?? null,
@@ -5042,12 +5117,13 @@ export class PostgresPersistence implements Persistence {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      for (const row of input.rows) {
-        if (!row.confirmedTradeEventId) {
-          throw new Error(`confirmed draft row ${row.id} is missing a trade event id`);
-        }
-        await this.savePostedTradeTx(client, input.ownerUserId, input.accounting, row.confirmedTradeEventId);
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))",[input.ownerUserId]);
+      await input.authorize?.(this.transactionAuthorizationReader(client));
+      for (const [accountId,expected] of Object.entries(input.expectedAccountRevisions ?? {})) {
+        const result=await client.query<{accounting_revision:string}>("SELECT accounting_revision::text FROM accounts WHERE user_id=$1 AND id=$2 FOR UPDATE",[input.ownerUserId,accountId]);
+        if (Number(result.rows[0]?.accounting_revision ?? -1)!==expected) throw routeError(409,"capital_reduction_preview_stale","Accounting changed after draft preview");
       }
+      await this.saveAccountingStoreTx(client,input.ownerUserId,input.accounting,[...new Set(input.rows.flatMap(row => row.accountId ? [row.accountId] : []))]);
 
       const savedRows: AiTransactionDraftRowRecord[] = [];
       for (const row of input.rows) {
@@ -5586,7 +5662,15 @@ export class PostgresPersistence implements Persistence {
     accountId: string,
     marketCode: SharedMarketCode,
   ): Promise<AccountMarketDividendSettingsDto> {
-    const accountResult = await this.pool.query<{ default_currency: string }>(
+    return this.getAccountMarketDividendSettingsWithClient(this.pool,userId, accountId, marketCode);
+  }
+
+  private async getAccountMarketDividendSettingsWithClient(client:Pool|PoolClient,
+    userId: string,
+    accountId: string,
+    marketCode: SharedMarketCode,
+  ): Promise<AccountMarketDividendSettingsDto> {
+    const accountResult = await client.query<{ default_currency: string }>(
       `SELECT default_currency
        FROM accounts
        WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
@@ -5606,7 +5690,7 @@ export class PostgresPersistence implements Persistence {
       return defaultSettings;
     }
 
-    const result = await this.pool.query<{
+    const result = await client.query<{
       account_id: string;
       market_code: string;
       version: number;
@@ -5725,16 +5809,24 @@ export class PostgresPersistence implements Persistence {
     accountId: string,
     dividendEventId: string,
   ): Promise<DividendCalculationVersionDto | null> {
-    await this.assertOwnedDividendCalculationAccount(userId, accountId);
-    const activeResult = await this.pool.query(
-      `SELECT *
-         FROM dividend_event_calculation_versions
-        WHERE user_id = $1
-          AND account_id = $2
-          AND dividend_event_id = $3
-          AND superseded_at IS NULL
-          AND calculation_status IN ('confirmed', 'amended')
-        ORDER BY calculation_version DESC, created_at DESC, id DESC
+    return this.getLatestDividendCalculationWithClient(this.pool,userId, accountId, dividendEventId);
+  }
+
+  private async getLatestDividendCalculationWithClient(client:Pool|PoolClient,
+    userId: string,
+    accountId: string,
+    dividendEventId: string,
+  ): Promise<DividendCalculationVersionDto | null> {
+    await this.assertOwnedDividendCalculationAccountWithClient(client,userId, accountId);
+    const activeResult = await client.query(
+      `SELECT ${dividendCalculationVersionProjection("calculation")}
+         FROM dividend_event_calculation_versions AS calculation
+        WHERE calculation.user_id = $1
+          AND calculation.account_id = $2
+          AND calculation.dividend_event_id = $3
+          AND calculation.superseded_at IS NULL
+          AND calculation.calculation_status IN ('confirmed', 'amended')
+        ORDER BY calculation.calculation_version DESC, calculation.created_at DESC, calculation.id DESC
         LIMIT 1`,
       [userId, accountId, dividendEventId],
     );
@@ -5808,7 +5900,7 @@ export class PostgresPersistence implements Persistence {
            $19::timestamptz, $19::timestamptz, $20::jsonb, TRUE, $21::numeric,
            $22::numeric, $23, $24::numeric
          )
-         RETURNING *`,
+         RETURNING ${dividendCalculationVersionProjection("dividend_event_calculation_versions")}`,
         [
           randomUUID(),
           userId,
@@ -6064,7 +6156,7 @@ export class PostgresPersistence implements Persistence {
            $20::timestamptz, $20::timestamptz, $21::jsonb, TRUE, $22::numeric,
            $23::numeric, $24, $25::numeric
          )
-         RETURNING *`,
+         RETURNING ${dividendCalculationVersionProjection("dividend_event_calculation_versions")}`,
         [
           randomUUID(),
           userId,
@@ -6141,7 +6233,11 @@ export class PostgresPersistence implements Persistence {
   }
 
   private async assertOwnedDividendCalculationAccount(userId: string, accountId: string): Promise<void> {
-    const result = await this.pool.query(
+    return this.assertOwnedDividendCalculationAccountWithClient(this.pool,userId,accountId);
+  }
+
+  private async assertOwnedDividendCalculationAccountWithClient(client:Pool|PoolClient,userId:string,accountId:string):Promise<void> {
+    const result = await client.query(
       `SELECT 1
          FROM accounts
         WHERE id = $1
@@ -6181,14 +6277,14 @@ export class PostgresPersistence implements Persistence {
     forUpdate: boolean,
   ): Promise<Record<string, unknown> | null> {
     const result = await client.query(
-      `SELECT *
-         FROM dividend_event_calculation_versions
-        WHERE user_id = $1
-          AND account_id = $2
-          AND dividend_event_id = $3
-          AND superseded_at IS NULL
-          AND calculation_status IN ('confirmed', 'amended')
-        ORDER BY calculation_version DESC, created_at DESC, id DESC
+      `SELECT ${dividendCalculationVersionProjection("calculation")}
+         FROM dividend_event_calculation_versions AS calculation
+        WHERE calculation.user_id = $1
+          AND calculation.account_id = $2
+          AND calculation.dividend_event_id = $3
+          AND calculation.superseded_at IS NULL
+          AND calculation.calculation_status IN ('confirmed', 'amended')
+        ORDER BY calculation.calculation_version DESC, calculation.created_at DESC, calculation.id DESC
         LIMIT 1
         ${forUpdate ? "FOR UPDATE" : ""}`,
       [userId, accountId, dividendEventId],
@@ -6476,9 +6572,9 @@ export class PostgresPersistence implements Persistence {
         `SELECT trade_event.id, trade_event.user_id, trade_event.account_id, trade_event.ticker,
                 trade_event.market_code, trade_event.instrument_type, trade_event.trade_type, trade_event.quantity,
                 trade_event.unit_price, trade_event.price_currency, trade_event.trade_date,
-                trade_event.trade_timestamp, trade_event.booking_sequence, trade_event.commission_amount,
+                trade_event.trade_timestamp::text AS trade_timestamp, trade_event.booking_sequence, trade_event.commission_amount,
                 trade_event.tax_amount, trade_event.is_day_trade, trade_event.fee_policy_snapshot_id, trade_event.source,
-                trade_event.source_reference, trade_event.booked_at, trade_event.reversal_of_trade_event_id,
+                trade_event.source_reference, trade_event.booked_at::text AS booked_at, trade_event.reversal_of_trade_event_id,
                 trade_event.fees_source,
                 snapshot.profile_id_at_booking, snapshot.profile_name_at_booking, snapshot.board_commission_rate,
                 snapshot.commission_discount_percent, snapshot.minimum_commission_amount,
@@ -6497,7 +6593,7 @@ export class PostgresPersistence implements Persistence {
       this.pool.query(
         `SELECT id, user_id, account_id, entry_date, entry_type, amount, currency,
                 related_trade_event_id, related_dividend_ledger_entry_id, source,
-                source_reference, note, booked_at, reversal_of_cash_ledger_entry_id,
+                source_reference, note, booked_at::text AS booked_at, reversal_of_cash_ledger_entry_id,
                 fx_rate_to_usd, fx_transfer_id::text AS fx_transfer_id, related_capital_reduction_id
          FROM cash_ledger_entries
          WHERE user_id = $1
@@ -6560,7 +6656,7 @@ export class PostgresPersistence implements Persistence {
       accountIds.length
         ? this.pool.query(
             `SELECT id, user_id, account_id, trade_event_id, ticker, lot_id, lot_opened_at,
-                    lot_opened_sequence, allocated_quantity, allocated_cost_amount, cost_currency, created_at
+                    lot_opened_sequence, allocated_quantity, allocated_cost_amount, cost_currency, created_at::text AS created_at
              FROM lot_allocations
              WHERE user_id = $1
                AND account_id = ANY($2)
@@ -6570,11 +6666,11 @@ export class PostgresPersistence implements Persistence {
         : Promise.resolve({ rows: [] }),
       accountIds.length
         ? this.pool.query(
-            `SELECT id, account_id, ticker, market_code, action_type, action_date, action_timestamp,
-                    booked_at, quantity, ratio_numerator, ratio_denominator, cash_in_lieu_quantity,
+            `SELECT id, account_id, ticker, market_code, action_type, action_date, action_timestamp::text AS action_timestamp,
+                    booked_at::text AS booked_at, quantity, ratio_numerator, ratio_denominator, cash_in_lieu_quantity,
                     cash_in_lieu_amount, cash_in_lieu_currency, par_value_per_share,
                     premium_base_amount, nhi_premium_base_amount, related_dividend_ledger_entry_id,
-                    source, source_reference, reversal_of_position_action_id, superseded_at, capital_reduction_detail
+                    source, source_reference, reversal_of_position_action_id, superseded_at::text AS superseded_at, capital_reduction_detail
              FROM position_actions
              WHERE account_id = ANY($1)
              ORDER BY action_date, action_timestamp NULLS FIRST, booked_at NULLS FIRST, id`,
@@ -6588,8 +6684,8 @@ export class PostgresPersistence implements Persistence {
                     expected_stock_calc_state, expected_stock_distribution_ratio, expected_stock_par_value_amount,
                     received_stock_quantity,
                     posting_status, reconciliation_status, version,
-                    source_composition_status, reconciliation_note, booked_at,
-                    reversal_of_dividend_ledger_entry_id, superseded_at
+                    source_composition_status, reconciliation_note, booked_at::text AS booked_at,
+                    reversal_of_dividend_ledger_entry_id, superseded_at::text AS superseded_at
              FROM dividend_ledger_entries
              WHERE account_id = ANY($1)
              ORDER BY booked_at, id`,
@@ -6630,7 +6726,7 @@ export class PostgresPersistence implements Persistence {
       dividendLedgerEntryIds.length
         ? this.pool.query(
             `SELECT id, dividend_ledger_entry_id, deduction_type, amount, currency_code,
-                    withheld_at_source, source, source_reference, note, booked_at
+                    withheld_at_source, source, source_reference, note, booked_at::text AS booked_at
              FROM dividend_deduction_entries
              WHERE dividend_ledger_entry_id = ANY($1)
              ORDER BY dividend_ledger_entry_id, booked_at, id`,
@@ -6647,7 +6743,7 @@ export class PostgresPersistence implements Persistence {
                     stock_provider_authoritative_ratio::text AS stock_provider_authoritative_ratio,
                     stock_distribution_ratio, stock_distribution_ratio_state,
                     stock_par_value_amount, stock_par_value_currency,
-                    source, source_reference, ingested_at AS created_at,
+                    source, source_reference, ingested_at::text AS created_at,
                     fiscal_year_period, announcement_date, total_distribution_shares
              FROM market_data.dividend_events
              WHERE ticker = ANY($1)
@@ -6994,9 +7090,9 @@ export class PostgresPersistence implements Persistence {
         `SELECT trade_event.id, trade_event.user_id, trade_event.account_id, trade_event.ticker,
                 trade_event.market_code, trade_event.instrument_type, trade_event.trade_type, trade_event.quantity,
                 trade_event.unit_price, trade_event.price_currency, trade_event.trade_date,
-                trade_event.trade_timestamp, trade_event.booking_sequence, trade_event.commission_amount,
+                trade_event.trade_timestamp::text AS trade_timestamp, trade_event.booking_sequence, trade_event.commission_amount,
                 trade_event.tax_amount, trade_event.is_day_trade, trade_event.fee_policy_snapshot_id, trade_event.source,
-                trade_event.source_reference, trade_event.booked_at, trade_event.reversal_of_trade_event_id,
+                trade_event.source_reference, trade_event.booked_at::text AS booked_at, trade_event.reversal_of_trade_event_id,
                 trade_event.fees_source,
                 snapshot.profile_id_at_booking, snapshot.profile_name_at_booking, snapshot.board_commission_rate,
                 snapshot.commission_discount_percent, snapshot.minimum_commission_amount,
@@ -7014,7 +7110,7 @@ export class PostgresPersistence implements Persistence {
       ),
       client.query(
         `SELECT id, user_id, account_id, trade_event_id, ticker, lot_id, lot_opened_at,
-                lot_opened_sequence, allocated_quantity, allocated_cost_amount, cost_currency, created_at
+                lot_opened_sequence, allocated_quantity, allocated_cost_amount, cost_currency, created_at::text AS created_at
          FROM lot_allocations
          WHERE user_id = $1
            AND account_id IN (SELECT id FROM accounts WHERE user_id = $1 AND deleted_at IS NULL)
@@ -7030,7 +7126,7 @@ export class PostgresPersistence implements Persistence {
                 stock_provider_authoritative_ratio::text AS stock_provider_authoritative_ratio,
                 stock_distribution_ratio, stock_distribution_ratio_state,
                 stock_par_value_amount, stock_par_value_currency,
-                source, source_reference, ingested_at AS created_at,
+                source, source_reference, ingested_at::text AS created_at,
                 fiscal_year_period, announcement_date, total_distribution_shares
          FROM market_data.dividend_events
          ORDER BY ex_dividend_date, id`,
@@ -7051,7 +7147,7 @@ export class PostgresPersistence implements Persistence {
       client.query(
         `SELECT id, user_id, account_id, entry_date, entry_type, amount, currency,
                 related_trade_event_id, related_dividend_ledger_entry_id, source,
-                source_reference, note, booked_at, reversal_of_cash_ledger_entry_id,
+                source_reference, note, booked_at::text AS booked_at, reversal_of_cash_ledger_entry_id,
                 fx_rate_to_usd, fx_transfer_id::text AS fx_transfer_id, related_capital_reduction_id
          FROM cash_ledger_entries
          WHERE user_id = $1
@@ -7125,11 +7221,11 @@ export class PostgresPersistence implements Persistence {
         : Promise.resolve({ rows: [] }),
       accountIds.length
         ? client.query(
-            `SELECT id, account_id, ticker, market_code, action_type, action_date, action_timestamp,
-                    booked_at, quantity, ratio_numerator, ratio_denominator, cash_in_lieu_quantity,
+            `SELECT id, account_id, ticker, market_code, action_type, action_date, action_timestamp::text AS action_timestamp,
+                    booked_at::text AS booked_at, quantity, ratio_numerator, ratio_denominator, cash_in_lieu_quantity,
                     cash_in_lieu_amount, cash_in_lieu_currency, par_value_per_share,
                     premium_base_amount, nhi_premium_base_amount, related_dividend_ledger_entry_id,
-                    source, source_reference, reversal_of_position_action_id, superseded_at, capital_reduction_detail
+                    source, source_reference, reversal_of_position_action_id, superseded_at::text AS superseded_at, capital_reduction_detail
              FROM position_actions
              WHERE account_id = ANY($1)
              ORDER BY action_date, action_timestamp NULLS FIRST, booked_at NULLS FIRST, id`,
@@ -7143,10 +7239,10 @@ export class PostgresPersistence implements Persistence {
                     expected_stock_calc_state, expected_stock_distribution_ratio, expected_stock_par_value_amount,
                     received_stock_quantity,
                     posting_status, reconciliation_status, version,
-                    source_composition_status, reconciliation_note, booked_at,
+                    source_composition_status, reconciliation_note, booked_at::text AS booked_at,
                     active_calculation_id, cash_reconciliation_status,
                     stock_reconciliation_status, stock_reconciliation_note,
-                    reversal_of_dividend_ledger_entry_id, superseded_at
+                    reversal_of_dividend_ledger_entry_id, superseded_at::text AS superseded_at
              FROM dividend_ledger_entries
              WHERE account_id = ANY($1)
              ORDER BY booked_at, id`,
@@ -7161,7 +7257,7 @@ export class PostgresPersistence implements Persistence {
                     provider_authoritative_ratio, selected_par_value, custom_ratio,
                     resolved_ratio, theoretical_shares, expected_whole_shares,
                     fractional_remainder, requires_high_ratio_confirmation,
-                    confirmed_at, superseded_at, created_at, provenance
+                    confirmed_at::text AS confirmed_at, superseded_at::text AS superseded_at, created_at::text AS created_at, provenance
              FROM dividend_event_calculation_versions
              WHERE user_id = $1
                AND account_id = ANY($2)
@@ -7188,7 +7284,7 @@ export class PostgresPersistence implements Persistence {
       ? await Promise.all([
           client.query(
             `SELECT id, dividend_ledger_entry_id, deduction_type, amount, currency_code,
-                    withheld_at_source, source, source_reference, note, booked_at
+                    withheld_at_source, source, source_reference, note, booked_at::text AS booked_at
              FROM dividend_deduction_entries
              WHERE dividend_ledger_entry_id = ANY($1)
              ORDER BY dividend_ledger_entry_id, booked_at, id`,
@@ -7196,7 +7292,7 @@ export class PostgresPersistence implements Persistence {
           ),
           client.query(
             `SELECT id, dividend_ledger_entry_id, source_bucket, amount, currency_code,
-                    source, source_reference, note, booked_at
+                    source, source_reference, note, booked_at::text AS booked_at
              FROM dividend_source_lines
              WHERE dividend_ledger_entry_id = ANY($1)
              ORDER BY dividend_ledger_entry_id, booked_at, id`,
@@ -7494,6 +7590,10 @@ export class PostgresPersistence implements Persistence {
     store.accounting.facts.capitalReductions = capitalState.rows[0]?.facts ?? { announcements: [], actions: [], previews: [] };
     const publicAnnouncements = await client.query(`SELECT terms FROM capital_reduction_announcements ORDER BY event_id,version`);
     store.accounting.facts.capitalReductions!.announcements = publicAnnouncements.rows.map((row) => row.terms);
+    for(const job of store.recomputeJobs){
+      const record=store.accounting.facts.capitalReductions!.recomputePreviews?.find(row=>row.jobId===job.id);
+      if(record){job.dependentCapitalReductions=structuredClone(record.dependentCapitalReductions);job.capitalReductionDependencyDigest=record.capitalReductionDependencyDigest;}
+    }
     syncTradeEventRealizedPnl(store.accounting);
     rebuildHoldingProjection(store);
     return store;
@@ -7541,6 +7641,7 @@ export class PostgresPersistence implements Persistence {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))",[store.userId]);
 
       for (const [accountId, expectedRevision] of Object.entries(options?.expectedAccountRevisions ?? {}).sort()) {
         const revisionResult = await client.query<{ accounting_revision: string }>(
@@ -7745,12 +7846,18 @@ export class PostgresPersistence implements Persistence {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))",[job.userId]);
       const owner = await client.query(
         `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`,
         [job.userId],
       );
       if (!owner.rows[0]) throw routeError(404, "user_not_found", "User not found");
       await saveRecomputeJobTx(client, job);
+      const store=await this.loadStoreWithClient(job.userId,client);
+      const facts=store.accounting.facts.capitalReductions!;
+      facts.recomputePreviews=(facts.recomputePreviews ?? []).filter(record=>record.jobId!==job.id);
+      facts.recomputePreviews.push({jobId:job.id,affectedAccountIds:[...new Set([...Object.keys(job.accountRevisions),...(job.accountId?[job.accountId]:[]),...store.accounting.facts.tradeEvents.filter(trade=>job.items.some(item=>item.tradeEventId===trade.id)).map(trade=>trade.accountId)])].sort(),dependentCapitalReductions:structuredClone(job.dependentCapitalReductions ?? []),capitalReductionDependencyDigest:job.capitalReductionDependencyDigest ?? capitalReductionDigest([])});
+      await this.saveCapitalReductionStateTx(client,job.userId,facts);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -7807,8 +7914,8 @@ export class PostgresPersistence implements Persistence {
     const accountIds = Object.keys(job.accountRevisions).sort();
     const client = await this.pool.connect();
     try {
-      await client.query("BEGIN");
-      await client.query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+      await client.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))",[userId]);
       const lockedJob = await client.query<{ status: string }>(
         `SELECT status
            FROM recompute_jobs
@@ -8094,7 +8201,16 @@ export class PostgresPersistence implements Persistence {
     startDate: string,
     endDate: string,
   ): Promise<DailyBar[]> {
-    const result = await this.pool.query<{
+    return this.getDailyBarsForTickerMarketWithClient(this.pool, ticker, marketCode, startDate, endDate);
+  }
+
+  private async getDailyBarsForTickerMarketWithClient(client: Pool | PoolClient,
+    ticker: string,
+    marketCode: MarketCode,
+    startDate: string,
+    endDate: string,
+  ): Promise<DailyBar[]> {
+    const result = await client.query<{
       ticker: string; bar_date: string; open: string; high: string; low: string;
       close: string; volume: string; quality: DailyBarQuality; source: string; ingested_at: string;
     }>(
@@ -8256,8 +8372,7 @@ export class PostgresPersistence implements Persistence {
       incomplete_rows: string;
     }>(
       `WITH trade_scopes AS (
-         SELECT
-           te.user_id,
+         SELECT te.user_id,
            te.account_id,
            te.ticker,
            te.market_code,
@@ -8632,7 +8747,7 @@ export class PostgresPersistence implements Persistence {
       // [active-only filter ADDED]
       `SELECT id, account_id, currency, entry_date::text, amount::text,
               fx_rate_to_usd::text, fx_transfer_id::text, related_capital_reduction_id, entry_type,
-              reversal_of_cash_ledger_entry_id, booked_at
+              reversal_of_cash_ledger_entry_id, booked_at::text AS booked_at
        FROM cash_ledger_entries c
        WHERE user_id = $1
          AND account_id IN (SELECT id FROM accounts WHERE user_id = $1 AND deleted_at IS NULL)
@@ -8748,7 +8863,7 @@ export class PostgresPersistence implements Persistence {
       divParams,
     );
 
-    const actionRows = await this.pool.query(`SELECT action.* FROM position_actions action JOIN accounts account ON account.id=action.account_id
+    const actionRows = await this.pool.query(`SELECT action.*, action.action_timestamp::text AS action_timestamp, action.booked_at::text AS booked_at, action.superseded_at::text AS superseded_at FROM position_actions action JOIN accounts account ON account.id=action.account_id
       WHERE account.user_id=$1 AND account.deleted_at IS NULL AND ($2::text IS NULL OR action.account_id=$2) AND ($3::text IS NULL OR action.ticker=$3)
         AND ($4::text IS NULL OR action.market_code=$4) ORDER BY action.action_date,action.action_timestamp NULLS FIRST,action.booked_at,action.id`,
       [userId,scope?.accountId ?? null,scope?.ticker ?? null,scope?.marketCode ?? null]);
@@ -8792,13 +8907,8 @@ export class PostgresPersistence implements Persistence {
     };
   }
 
-  async bulkUpsertHoldingSnapshots(_userId: string, snapshots: HoldingSnapshot[]): Promise<void> {
-    if (snapshots.length === 0) return;
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      // Build a single multi-row INSERT with unnest-style arrays. Each column
-      // becomes a parallel array; Postgres expands them into rows server-side.
+  private async writeHoldingSnapshotBatchTx(client: PoolClient, snapshots: HoldingSnapshot[]): Promise<void> {
+    if (!snapshots.length) return;
       await client.query(
         `INSERT INTO daily_holding_snapshots (
            id, user_id, account_id, ticker, market_code, snapshot_date, quantity,
@@ -8854,6 +8964,16 @@ export class PostgresPersistence implements Persistence {
           snapshots.map(s => s.providerSource),
         ],
       );
+  }
+
+  async bulkUpsertHoldingSnapshots(_userId: string, snapshots: HoldingSnapshot[]): Promise<void> {
+    if (snapshots.length === 0) return;
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Build a single multi-row INSERT with unnest-style arrays. Each column
+      // becomes a parallel array; Postgres expands them into rows server-side.
+      await this.writeHoldingSnapshotBatchTx(client, snapshots);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -9516,6 +9636,13 @@ export class PostgresPersistence implements Persistence {
     userId: string,
     options: import("./types.js").ListHoldingSnapshotsOptions,
   ): Promise<import("./types.js").ListHoldingSnapshotsResult> {
+    return this.listHoldingSnapshotsWithClient(this.pool, userId, options);
+  }
+
+  private async listHoldingSnapshotsWithClient(client: Pool | PoolClient,
+    userId: string,
+    options: import("./types.js").ListHoldingSnapshotsOptions,
+  ): Promise<import("./types.js").ListHoldingSnapshotsResult> {
     const where = ["s.user_id = $1"];
     const params: unknown[] = [userId];
     let i = 2;
@@ -9547,7 +9674,7 @@ export class PostgresPersistence implements Persistence {
       params.push(options.pairs.map((pair) => pair.marketCode ?? ""));
     }
     const whereClause = where.join(" AND ");
-    const countResult = await this.pool.query<{
+    const countResult = await client.query<{
       total_count: string;
       provisional_count: string;
     }>(
@@ -9558,7 +9685,7 @@ export class PostgresPersistence implements Persistence {
         WHERE ${whereClause}`,
       params,
     );
-    const result = await this.pool.query<{
+    const result = await client.query<{
       id: string;
       user_id: string;
       account_id: string;
@@ -9872,14 +9999,8 @@ export class PostgresPersistence implements Persistence {
   // even though it's denormalized for indexing. KZO-166 will populate
   // wac_fx_to_usd / realized_fx_pnl_lifetime; KZO-165 always writes null/0 stubs.
 
-  async bulkUpsertCurrencyWalletSnapshots(
-    _userId: string,
-    snapshots: import("./types.js").CurrencyWalletSnapshot[],
-  ): Promise<void> {
-    if (snapshots.length === 0) return;
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+  private async writeWalletSnapshotBatchTx(client: PoolClient, snapshots: import("./types.js").CurrencyWalletSnapshot[]): Promise<void> {
+    if (!snapshots.length) return;
       await client.query(
         `INSERT INTO currency_wallet_snapshots (
            user_id, account_id, currency, date,
@@ -9912,6 +10033,17 @@ export class PostgresPersistence implements Persistence {
           snapshots.map((s) => s.generationRunId),
         ],
       );
+  }
+
+  async bulkUpsertCurrencyWalletSnapshots(
+    _userId: string,
+    snapshots: import("./types.js").CurrencyWalletSnapshot[],
+  ): Promise<void> {
+    if (snapshots.length === 0) return;
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await this.writeWalletSnapshotBatchTx(client, snapshots);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -10191,6 +10323,7 @@ export class PostgresPersistence implements Persistence {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))",[userId]);
       const accountIds = await this.listUserAccountIds(client, userId);
       await this.saveAccountingStoreTx(client, userId, accounting, accountIds);
       await client.query("COMMIT");
@@ -10213,6 +10346,7 @@ export class PostgresPersistence implements Persistence {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))",[userId]);
       if (options?.expectedAccountRevision) {
         const revisionResult = await client.query<{ accounting_revision: string }>(
           `SELECT accounting_revision::text AS accounting_revision
@@ -10289,6 +10423,7 @@ export class PostgresPersistence implements Persistence {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))",[input.userId]);
       if (input.options.expectedAccountRevision) {
         const revisionResult = await client.query<{ accounting_revision: string }>(
           `SELECT accounting_revision::text AS accounting_revision
@@ -10608,6 +10743,7 @@ export class PostgresPersistence implements Persistence {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))",[userId]);
 
       const feePolicySnapshotId = feePolicySnapshotIdForTrade(trade.id);
       await insertTradeFeePolicySnapshot(client, userId, feePolicySnapshotId, trade, trade.feeSnapshot, trade.bookedAt);
@@ -10637,7 +10773,7 @@ export class PostgresPersistence implements Persistence {
           trade.unitPrice,
           trade.priceCurrency,
           trade.tradeDate,
-          trade.tradeTimestamp ?? trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString(),
+          accountingTimestampParameter(trade.tradeTimestamp ?? trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
           trade.bookingSequence ?? 1,
           trade.commissionAmount,
           trade.taxAmount,
@@ -10645,7 +10781,7 @@ export class PostgresPersistence implements Persistence {
           feePolicySnapshotId,
           trade.source ?? "legacy_transaction",
           trade.sourceReference ?? trade.id,
-          trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString(),
+          accountingTimestampParameter(trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
           trade.reversalOfTradeEventId ?? null,
           trade.feesSource ?? "CALCULATED",
         ],
@@ -10676,7 +10812,7 @@ export class PostgresPersistence implements Persistence {
           cashEntry.source,
           cashEntry.sourceReference ?? null,
           cashEntry.note ?? null,
-          cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString(),
+          accountingTimestampParameter(cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString()),
           cashEntry.reversalOfCashLedgerEntryId ?? null,
           cashEntry.fxRateToUsd ?? null,
           cashEntry.fxTransferId ?? null,
@@ -10711,7 +10847,7 @@ export class PostgresPersistence implements Persistence {
             allocation.allocatedQuantity,
             allocation.allocatedCostAmount,
             allocation.costCurrency,
-            allocation.createdAt ?? new Date().toISOString(),
+            accountingTimestampParameter(allocation.createdAt ?? new Date().toISOString()),
           ],
         );
       }
@@ -10745,6 +10881,8 @@ export class PostgresPersistence implements Persistence {
     accounting: AccountingStore,
     tradeEventId: string,
   ): Promise<void> {
+    (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(accounting);
+    await this.saveCapitalReductionStateTx(client, userId, accounting.facts.capitalReductions);
     const trade = accounting.facts.tradeEvents.find((item) => item.id === tradeEventId);
     if (!trade) {
       throw new Error(`trade event ${tradeEventId} not found in accounting store`);
@@ -10789,7 +10927,7 @@ export class PostgresPersistence implements Persistence {
         trade.unitPrice,
         trade.priceCurrency,
         trade.tradeDate,
-        trade.tradeTimestamp ?? trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString(),
+        accountingTimestampParameter(trade.tradeTimestamp ?? trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
         trade.bookingSequence ?? 1,
         trade.commissionAmount,
         trade.taxAmount,
@@ -10797,7 +10935,7 @@ export class PostgresPersistence implements Persistence {
         feePolicySnapshotId,
         trade.source ?? "legacy_transaction",
         trade.sourceReference ?? trade.id,
-        trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString(),
+        accountingTimestampParameter(trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
         trade.reversalOfTradeEventId ?? null,
         trade.feesSource ?? "CALCULATED",
       ],
@@ -10828,7 +10966,7 @@ export class PostgresPersistence implements Persistence {
         cashEntry.source,
         cashEntry.sourceReference ?? null,
         cashEntry.note ?? null,
-        cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString(),
+        accountingTimestampParameter(cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString()),
         cashEntry.reversalOfCashLedgerEntryId ?? null,
         cashEntry.fxRateToUsd ?? null,
         cashEntry.fxTransferId ?? null,
@@ -10863,7 +11001,7 @@ export class PostgresPersistence implements Persistence {
           allocation.allocatedQuantity,
           allocation.allocatedCostAmount,
           allocation.costCurrency,
-          allocation.createdAt ?? new Date().toISOString(),
+          accountingTimestampParameter(allocation.createdAt ?? new Date().toISOString()),
         ],
       );
     }
@@ -10898,6 +11036,8 @@ export class PostgresPersistence implements Persistence {
     accounting: AccountingStore,
     input: ReplayedPositionScopeInput,
   ): Promise<DividendLedgerRecomputeChange[]> {
+    (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(accounting);
+    await this.saveCapitalReductionStateTx(client, userId, accounting.facts.capitalReductions, [input.accountId]);
     if (input.newTradeEventId) {
       await this.savePostedTradeTx(client, userId, accounting, input.newTradeEventId);
     }
@@ -10953,7 +11093,7 @@ export class PostgresPersistence implements Persistence {
           cashEntry.source,
           cashEntry.sourceReference ?? null,
           cashEntry.note ?? null,
-          cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString(),
+          accountingTimestampParameter(cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString()),
           cashEntry.reversalOfCashLedgerEntryId ?? null,
           cashEntry.fxRateToUsd ?? null,
           cashEntry.fxTransferId ?? null,
@@ -11005,7 +11145,7 @@ export class PostgresPersistence implements Persistence {
           allocation.allocatedQuantity,
           allocation.allocatedCostAmount,
           allocation.costCurrency,
-          allocation.createdAt ?? new Date().toISOString(),
+          accountingTimestampParameter(allocation.createdAt ?? new Date().toISOString()),
         ],
       );
     }
@@ -11038,8 +11178,8 @@ export class PostgresPersistence implements Persistence {
         action.marketCode,
         action.actionType,
         action.actionDate,
-        action.actionTimestamp ?? null,
-        action.bookedAt ?? null,
+        accountingTimestampParameter(action.actionTimestamp ?? null),
+        accountingTimestampParameter(action.bookedAt ?? null),
         action.quantity,
         action.ratioNumerator ?? null,
         action.ratioDenominator ?? null,
@@ -11053,7 +11193,7 @@ export class PostgresPersistence implements Persistence {
         action.source,
         action.sourceReference ?? null,
         action.reversalOfPositionActionId ?? null,
-        action.supersededAt ?? null,
+        accountingTimestampParameter(action.supersededAt ?? null),
             action.capitalReduction ? JSON.stringify(action.capitalReduction) : null,
       ],
     );
@@ -11185,9 +11325,9 @@ export class PostgresPersistence implements Persistence {
             calculationVersion.expectedWholeShares,
             calculationVersion.fractionalRemainder ?? null,
             calculationVersion.requiresHighRatioConfirmation,
-            calculationVersion.confirmedAt ?? null,
-            calculationVersion.supersededAt ?? null,
-            calculationVersion.createdAt ?? calculationVersion.confirmedAt ?? new Date().toISOString(),
+            accountingTimestampParameter(calculationVersion.confirmedAt ?? null),
+            accountingTimestampParameter(calculationVersion.supersededAt ?? null),
+            accountingTimestampParameter(calculationVersion.createdAt ?? calculationVersion.confirmedAt ?? new Date().toISOString()),
             JSON.stringify({ drift: calculationVersion.drift ?? null, customRatio: calculationVersion.customRatio ?? null }),
             !calculationVersion.supersededAt && (calculationVersion.status === "confirmed" || calculationVersion.status === "amended"),
             calculationVersion.providerAuthoritativeRatio ?? null,
@@ -11259,13 +11399,13 @@ export class PostgresPersistence implements Persistence {
           dividendLedgerVersion,
           dividendSourceCompositionStatus,
           dividendLedgerEntry.reconciliationNote ?? null,
-          dividendLedgerEntry.bookedAt ?? new Date().toISOString(),
+          accountingTimestampParameter(dividendLedgerEntry.bookedAt ?? new Date().toISOString()),
           dividendLedgerEntry.activeCalculationId ?? null,
           dividendLedgerEntry.cashReconciliationStatus ?? dividendLedgerEntry.reconciliationStatus,
           dividendLedgerEntry.stockReconciliationStatus ?? null,
           dividendLedgerEntry.stockReconciliationNote ?? null,
           dividendLedgerEntry.reversalOfDividendLedgerEntryId ?? null,
-          dividendLedgerEntry.supersededAt ?? null,
+          accountingTimestampParameter(dividendLedgerEntry.supersededAt ?? null),
         ],
       );
 
@@ -11312,7 +11452,7 @@ export class PostgresPersistence implements Persistence {
             deduction.source,
             deduction.sourceReference ?? null,
             deduction.note ?? null,
-            deduction.bookedAt ?? dividendLedgerEntry.bookedAt ?? new Date().toISOString(),
+            accountingTimestampParameter(deduction.bookedAt ?? dividendLedgerEntry.bookedAt ?? new Date().toISOString()),
           ],
         );
       }
@@ -11336,7 +11476,7 @@ export class PostgresPersistence implements Persistence {
             sourceLine.source,
             sourceLine.sourceReference ?? null,
             sourceLine.note ?? null,
-            sourceLine.bookedAt ?? dividendLedgerEntry.bookedAt ?? new Date().toISOString(),
+            accountingTimestampParameter(sourceLine.bookedAt ?? dividendLedgerEntry.bookedAt ?? new Date().toISOString()),
           ],
         );
       }
@@ -11373,7 +11513,7 @@ export class PostgresPersistence implements Persistence {
             cashEntry.source,
             cashEntry.sourceReference ?? null,
             cashEntry.note ?? null,
-            cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString(),
+            accountingTimestampParameter(cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString()),
             cashEntry.reversalOfCashLedgerEntryId ?? null,
             cashEntry.fxRateToUsd ?? null,
             cashEntry.fxTransferId ?? null,
@@ -11410,8 +11550,8 @@ export class PostgresPersistence implements Persistence {
             action.marketCode,
             action.actionType,
             action.actionDate,
-            action.actionTimestamp ?? null,
-            action.bookedAt ?? null,
+            accountingTimestampParameter(action.actionTimestamp ?? null),
+            accountingTimestampParameter(action.bookedAt ?? null),
             action.quantity,
             action.ratioNumerator ?? null,
             action.ratioDenominator ?? null,
@@ -11425,7 +11565,7 @@ export class PostgresPersistence implements Persistence {
             action.source,
             action.sourceReference ?? null,
             action.reversalOfPositionActionId ?? null,
-            action.supersededAt ?? null,
+            accountingTimestampParameter(action.supersededAt ?? null),
             action.capitalReduction ? JSON.stringify(action.capitalReduction) : null,
           ],
         );
@@ -11498,7 +11638,7 @@ export class PostgresPersistence implements Persistence {
             sourceLine.source,
             sourceLine.sourceReference ?? null,
             sourceLine.note ?? null,
-            sourceLine.bookedAt ?? new Date().toISOString(),
+            accountingTimestampParameter(sourceLine.bookedAt ?? new Date().toISOString()),
           ],
         );
       }
@@ -11518,9 +11658,9 @@ export class PostgresPersistence implements Persistence {
               dle.expected_stock_calc_state, dle.expected_stock_distribution_ratio, dle.expected_stock_par_value_amount,
               dle.received_stock_quantity,
               dle.posting_status, dle.reconciliation_status, dle.version,
-              dle.source_composition_status, dle.reconciliation_note, dle.booked_at,
+              dle.source_composition_status, dle.reconciliation_note, dle.booked_at::text AS booked_at,
               dle.active_calculation_id, dle.cash_reconciliation_status, dle.stock_reconciliation_status, dle.stock_reconciliation_note,
-              dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at,
+              dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at::text AS superseded_at,
               COALESCE((
                 SELECT SUM(entry.amount)
                 FROM cash_ledger_entries AS entry
@@ -11562,7 +11702,7 @@ export class PostgresPersistence implements Persistence {
     const [deductionsResult, sourceLinesResult] = await Promise.all([
       this.pool.query(
         `SELECT id, dividend_ledger_entry_id, deduction_type, amount, currency_code,
-                withheld_at_source, source, source_reference, note, booked_at
+                withheld_at_source, source, source_reference, note, booked_at::text AS booked_at
          FROM dividend_deduction_entries
          WHERE dividend_ledger_entry_id = $1
          ORDER BY booked_at, id`,
@@ -11570,7 +11710,7 @@ export class PostgresPersistence implements Persistence {
       ),
       this.pool.query(
         `SELECT id, dividend_ledger_entry_id, source_bucket, amount, currency_code,
-                source, source_reference, note, booked_at
+                source, source_reference, note, booked_at::text AS booked_at
          FROM dividend_source_lines
          WHERE dividend_ledger_entry_id = $1
          ORDER BY booked_at, id`,
@@ -11622,8 +11762,8 @@ export class PostgresPersistence implements Persistence {
                 dle.expected_stock_calc_state, dle.expected_stock_distribution_ratio, dle.expected_stock_par_value_amount,
                 dle.received_stock_quantity,
                 dle.posting_status, dle.reconciliation_status, dle.version,
-                dle.source_composition_status, dle.reconciliation_note, dle.booked_at,
-                dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at,
+                dle.source_composition_status, dle.reconciliation_note, dle.booked_at::text AS booked_at,
+                dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at::text AS superseded_at,
                 COALESCE((
                   SELECT SUM(entry.amount)
                   FROM cash_ledger_entries AS entry
@@ -11705,9 +11845,9 @@ export class PostgresPersistence implements Persistence {
                 dle.expected_stock_calc_state, dle.expected_stock_distribution_ratio, dle.expected_stock_par_value_amount,
                 dle.received_stock_quantity,
                 dle.posting_status, dle.reconciliation_status, dle.version,
-                dle.source_composition_status, dle.reconciliation_note, dle.booked_at,
+                dle.source_composition_status, dle.reconciliation_note, dle.booked_at::text AS booked_at,
                 dle.active_calculation_id, dle.cash_reconciliation_status, dle.stock_reconciliation_status, dle.stock_reconciliation_note,
-                dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at,
+                dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at::text AS superseded_at,
                 event.event_type,
                 COALESCE((
                   SELECT SUM(entry.amount)
@@ -11807,8 +11947,8 @@ export class PostgresPersistence implements Persistence {
                 dle.expected_stock_calc_state, dle.expected_stock_distribution_ratio, dle.expected_stock_par_value_amount,
                 dle.received_stock_quantity,
                 dle.posting_status, dle.reconciliation_status, dle.version,
-                dle.source_composition_status, dle.reconciliation_note, dle.booked_at,
-                dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at,
+                dle.source_composition_status, dle.reconciliation_note, dle.booked_at::text AS booked_at,
+                dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at::text AS superseded_at,
                 event.event_type, event.ticker
          FROM dividend_ledger_entries AS dle
          JOIN accounts AS account
@@ -11895,9 +12035,9 @@ export class PostgresPersistence implements Persistence {
             entry.version,
             entry.sourceCompositionStatus,
             entry.reconciliationNote ?? null,
-            entry.bookedAt ?? new Date().toISOString(),
+            accountingTimestampParameter(entry.bookedAt ?? new Date().toISOString()),
             entry.reversalOfDividendLedgerEntryId ?? null,
-            entry.supersededAt ?? null,
+            accountingTimestampParameter(entry.supersededAt ?? null),
           ],
         );
       }
@@ -11923,7 +12063,7 @@ export class PostgresPersistence implements Persistence {
             deduction.source,
             deduction.sourceReference ?? null,
             deduction.note ?? null,
-            deduction.bookedAt ?? input.dividendLedgerEntry.bookedAt ?? new Date().toISOString(),
+            accountingTimestampParameter(deduction.bookedAt ?? input.dividendLedgerEntry.bookedAt ?? new Date().toISOString()),
           ],
         );
       }
@@ -11947,7 +12087,7 @@ export class PostgresPersistence implements Persistence {
             sourceLine.source,
             sourceLine.sourceReference ?? null,
             sourceLine.note ?? null,
-            sourceLine.bookedAt ?? input.dividendLedgerEntry.bookedAt ?? new Date().toISOString(),
+            accountingTimestampParameter(sourceLine.bookedAt ?? input.dividendLedgerEntry.bookedAt ?? new Date().toISOString()),
           ],
         );
       }
@@ -11984,7 +12124,7 @@ export class PostgresPersistence implements Persistence {
             cashEntry.source,
             cashEntry.sourceReference ?? null,
             cashEntry.note ?? null,
-            cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString(),
+            accountingTimestampParameter(cashEntry.bookedAt ?? new Date(`${cashEntry.entryDate}T00:00:00.000Z`).toISOString()),
             cashEntry.reversalOfCashLedgerEntryId ?? null,
             cashEntry.fxRateToUsd ?? null,
             cashEntry.fxTransferId ?? null,
@@ -12043,8 +12183,8 @@ export class PostgresPersistence implements Persistence {
             action.marketCode,
             action.actionType,
             action.actionDate,
-            action.actionTimestamp ?? null,
-            action.bookedAt ?? null,
+            accountingTimestampParameter(action.actionTimestamp ?? null),
+            accountingTimestampParameter(action.bookedAt ?? null),
             action.quantity,
             action.ratioNumerator ?? null,
             action.ratioDenominator ?? null,
@@ -12058,7 +12198,7 @@ export class PostgresPersistence implements Persistence {
             action.source,
             action.sourceReference ?? null,
             action.reversalOfPositionActionId ?? null,
-            action.supersededAt ?? null,
+            accountingTimestampParameter(action.supersededAt ?? null),
             action.capitalReduction ? JSON.stringify(action.capitalReduction) : null,
           ],
         );
@@ -12169,9 +12309,9 @@ export class PostgresPersistence implements Persistence {
               nextEntry.version,
               nextEntry.sourceCompositionStatus ?? "unknown_pending_disclosure",
               nextEntry.reconciliationNote ?? null,
-              nextEntry.bookedAt ?? new Date().toISOString(),
+              accountingTimestampParameter(nextEntry.bookedAt ?? new Date().toISOString()),
               nextEntry.reversalOfDividendLedgerEntryId ?? null,
-              nextEntry.supersededAt ?? null,
+              accountingTimestampParameter(nextEntry.supersededAt ?? null),
               userId,
             ],
           );
@@ -12239,7 +12379,7 @@ export class PostgresPersistence implements Persistence {
             nextEntry.reconciliationStatus,
             nextEntry.reconciliationNote ?? null,
             nextEntry.version,
-            nextEntry.supersededAt ?? null,
+            accountingTimestampParameter(nextEntry.supersededAt ?? null),
           ],
         );
 
@@ -12273,7 +12413,7 @@ export class PostgresPersistence implements Persistence {
               stock_provider_authoritative_ratio::text AS stock_provider_authoritative_ratio,
               stock_distribution_ratio, stock_distribution_ratio_state,
               stock_par_value_amount, stock_par_value_currency,
-              source, source_reference, ingested_at AS created_at,
+              source, source_reference, ingested_at::text AS created_at,
               fiscal_year_period, announcement_date, total_distribution_shares
        FROM market_data.dividend_events
        WHERE ($4::text IS NULL OR market_code = $4::text)
@@ -12331,7 +12471,7 @@ export class PostgresPersistence implements Persistence {
               stock_provider_authoritative_ratio::text AS stock_provider_authoritative_ratio,
               stock_distribution_ratio, stock_distribution_ratio_state,
               stock_par_value_amount, stock_par_value_currency,
-              source, source_reference, ingested_at AS created_at,
+              source, source_reference, ingested_at::text AS created_at,
               fiscal_year_period, announcement_date, total_distribution_shares
        FROM market_data.dividend_events AS event
        WHERE (
@@ -12484,9 +12624,9 @@ export class PostgresPersistence implements Persistence {
              )
              SELECT trade.id, trade.user_id, trade.account_id, trade.ticker, trade.market_code,
                     trade.instrument_type, trade.trade_type, trade.quantity, trade.unit_price,
-                    trade.price_currency, trade.trade_date, trade.trade_timestamp,
+                    trade.price_currency, trade.trade_date, trade.trade_timestamp::text AS trade_timestamp,
                     trade.booking_sequence, trade.commission_amount, trade.tax_amount,
-                    trade.is_day_trade, trade.source, trade.source_reference, trade.booked_at,
+                    trade.is_day_trade, trade.source, trade.source_reference, trade.booked_at::text AS booked_at,
                     trade.reversal_of_trade_event_id, trade.fees_source
              FROM trade_events AS trade
              JOIN accounts AS account
@@ -12513,14 +12653,14 @@ export class PostgresPersistence implements Persistence {
            FROM unnest($2::text[], $3::text[])
          )
          SELECT action.id, action.account_id, action.ticker, action.market_code,
-                action.action_type, action.action_date, action.action_timestamp,
-                action.booked_at, action.quantity, action.ratio_numerator,
+                action.action_type, action.action_date, action.action_timestamp::text AS action_timestamp,
+                action.booked_at::text AS booked_at, action.quantity, action.ratio_numerator,
                 action.ratio_denominator, action.cash_in_lieu_quantity,
                 action.cash_in_lieu_amount, action.cash_in_lieu_currency,
                 action.par_value_per_share, action.premium_base_amount,
                 action.nhi_premium_base_amount, action.related_dividend_ledger_entry_id,
                 action.source, action.source_reference,
-                action.reversal_of_position_action_id, action.superseded_at, action.capital_reduction_detail
+                action.reversal_of_position_action_id, action.superseded_at::text AS superseded_at, action.capital_reduction_detail
          FROM position_actions AS action
          JOIN accounts AS account
            ON account.id = action.account_id
@@ -12547,8 +12687,8 @@ export class PostgresPersistence implements Persistence {
               dle.expected_stock_calc_state, dle.expected_stock_distribution_ratio, dle.expected_stock_par_value_amount,
               dle.received_stock_quantity,
               dle.posting_status, dle.reconciliation_status, dle.version,
-              dle.source_composition_status, dle.reconciliation_note, dle.booked_at,
-              dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at,
+              dle.source_composition_status, dle.reconciliation_note, dle.booked_at::text AS booked_at,
+              dle.reversal_of_dividend_ledger_entry_id, dle.superseded_at::text AS superseded_at,
               COALESCE(receipts.received_cash_amount, 0) AS received_cash_amount
        FROM dividend_ledger_entries AS dle
        JOIN accounts AS account
@@ -12586,7 +12726,7 @@ export class PostgresPersistence implements Persistence {
       ? await Promise.all([
           this.pool.query(
               `SELECT id, dividend_ledger_entry_id, deduction_type, amount, currency_code,
-                      withheld_at_source, source, source_reference, note, booked_at
+                      withheld_at_source, source, source_reference, note, booked_at::text AS booked_at
                FROM dividend_deduction_entries
                WHERE dividend_ledger_entry_id = ANY($1)
                ORDER BY dividend_ledger_entry_id, booked_at, id`,
@@ -12594,7 +12734,7 @@ export class PostgresPersistence implements Persistence {
             ),
           this.pool.query(
             `SELECT id, dividend_ledger_entry_id, source_bucket, amount, currency_code,
-                    source, source_reference, note, booked_at
+                    source, source_reference, note, booked_at::text AS booked_at
              FROM dividend_source_lines
              WHERE dividend_ledger_entry_id = ANY($1)
              ORDER BY dividend_ledger_entry_id, booked_at, id`,
@@ -12924,7 +13064,7 @@ export class PostgresPersistence implements Persistence {
       ? await Promise.all([
           this.pool.query(
             `SELECT id, dividend_ledger_entry_id, deduction_type, amount, currency_code,
-                    withheld_at_source, source, source_reference, note, booked_at
+                    withheld_at_source, source, source_reference, note, booked_at::text AS booked_at
              FROM dividend_deduction_entries
              WHERE dividend_ledger_entry_id = ANY($1)
              ORDER BY dividend_ledger_entry_id, booked_at, id`,
@@ -12932,7 +13072,7 @@ export class PostgresPersistence implements Persistence {
           ),
           this.pool.query(
             `SELECT id, dividend_ledger_entry_id, source_bucket, amount, currency_code,
-                    source, source_reference, note, booked_at
+                    source, source_reference, note, booked_at::text AS booked_at
              FROM dividend_source_lines
              WHERE dividend_ledger_entry_id = ANY($1)
              ORDER BY dividend_ledger_entry_id, booked_at, id`,
@@ -12990,14 +13130,14 @@ export class PostgresPersistence implements Persistence {
                event.stock_provider_authoritative_ratio::text AS provider_authoritative_ratio,
                to_jsonb(active_calculation) AS active_calculation,
                instrument.name AS ticker_name,
-               COALESCE(instrument.instrument_type, 'STOCK') AS instrument_type
+               COALESCE(instrument.instrument_type, 'STOCK') AS instrument_type, ledger.booked_at::text AS booked_at, ledger.superseded_at::text AS superseded_at
         FROM dividend_ledger_entries AS ledger
         JOIN accounts AS account ON account.id = ledger.account_id
         JOIN market_data.dividend_events AS event ON event.id = ledger.dividend_event_id
         LEFT JOIN market_data.instruments AS instrument
           ON instrument.market_code = event.market_code AND instrument.ticker = event.ticker
         LEFT JOIN LATERAL (
-          SELECT calculation.*
+          SELECT ${dividendCalculationVersionProjection("calculation")}
           FROM dividend_event_calculation_versions AS calculation
           WHERE calculation.user_id = account.user_id
             AND calculation.account_id = ledger.account_id
@@ -13151,7 +13291,7 @@ export class PostgresPersistence implements Persistence {
         LEFT JOIN market_data.instruments AS instrument
           ON instrument.market_code = event.market_code AND instrument.ticker = event.ticker
         LEFT JOIN LATERAL (
-          SELECT calculation.*
+          SELECT ${dividendCalculationVersionProjection("calculation")}
           FROM dividend_event_calculation_versions AS calculation
           WHERE calculation.user_id = account.user_id
             AND calculation.account_id = account.id
@@ -13230,10 +13370,10 @@ export class PostgresPersistence implements Persistence {
                ratio_numerator, ratio_denominator, cash_in_lieu_amount, capital_reduction_detail
         FROM (
           SELECT candidate.candidate_key, trade.trade_date AS entry_date,
-                 trade.trade_timestamp AS entry_timestamp, 1 AS kind_order,
+                 trade.trade_timestamp::text AS entry_timestamp, 1 AS kind_order,
                  COALESCE(trade.booking_sequence, 0) AS booking_sequence,
                  trade.booking_sequence AS lot_sequence,
-                 trade.booked_at, trade.id AS entry_id,
+                 trade.booked_at::text AS booked_at, trade.id AS entry_id,
                  'trade'::text AS entry_kind, trade.trade_type, NULL::text AS action_type,
                  trade.quantity, NULL::numeric AS ratio_numerator,
                  NULL::numeric AS ratio_denominator, NULL::numeric AS cash_in_lieu_amount, NULL::jsonb AS capital_reduction_detail
@@ -13251,9 +13391,9 @@ export class PostgresPersistence implements Persistence {
             )
           UNION ALL
           SELECT candidate.candidate_key, action.action_date AS entry_date,
-                 action.action_timestamp AS entry_timestamp, 0 AS kind_order,
+                 action.action_timestamp::text AS entry_timestamp, 0 AS kind_order,
                  0 AS booking_sequence, NULL::int AS lot_sequence,
-                 action.booked_at, action.id AS entry_id,
+                 action.booked_at::text AS booked_at, action.id AS entry_id,
                  'action'::text AS entry_kind, NULL::text AS trade_type, action.action_type,
                  action.quantity, action.ratio_numerator, action.ratio_denominator,
                  action.cash_in_lieu_amount, action.capital_reduction_detail
@@ -14165,7 +14305,7 @@ export class PostgresPersistence implements Persistence {
         [userId, ledgerIds],
       ),
       this.pool.query(
-        `SELECT ledger.id AS ledger_id, ledger.reconciliation_note, ledger.booked_at,
+        `SELECT ledger.id AS ledger_id, ledger.reconciliation_note, ledger.booked_at::text AS booked_at,
                 action.id AS action_id, action.action_type, action.quantity AS action_quantity,
                 action.cash_in_lieu_amount, action.par_value_per_share,
                 action.premium_base_amount, action.nhi_premium_base_amount,
@@ -14174,7 +14314,10 @@ export class PostgresPersistence implements Persistence {
          JOIN accounts AS account ON account.id = ledger.account_id
          JOIN market_data.dividend_events AS event ON event.id = ledger.dividend_event_id
          LEFT JOIN LATERAL (
-           SELECT candidate.* FROM position_actions AS candidate
+           SELECT candidate.id, candidate.action_type, candidate.quantity, candidate.action_date,
+                  candidate.action_timestamp, candidate.cash_in_lieu_amount, candidate.par_value_per_share,
+                  candidate.premium_base_amount, candidate.nhi_premium_base_amount
+           FROM position_actions AS candidate
            WHERE candidate.related_dividend_ledger_entry_id = ledger.id
              AND candidate.reversal_of_position_action_id IS NULL
              AND candidate.superseded_at IS NULL
@@ -14207,7 +14350,7 @@ export class PostgresPersistence implements Persistence {
         [userId, ledgerIds],
       ),
       this.pool.query(
-        `SELECT ledger.id AS ledger_id, calc.*
+        `SELECT ledger.id AS ledger_id, ${dividendCalculationVersionProjection("calc")}
            FROM dividend_ledger_entries AS ledger
            JOIN accounts AS account
              ON account.id = ledger.account_id
@@ -14495,7 +14638,7 @@ export class PostgresPersistence implements Persistence {
     const queryC = `
       SELECT id, user_id, account_id, entry_date, entry_type, amount, currency,
              related_trade_event_id, related_dividend_ledger_entry_id, source,
-             source_reference, note, booked_at, reversal_of_cash_ledger_entry_id,
+             source_reference, note, booked_at::text AS booked_at, reversal_of_cash_ledger_entry_id,
              fx_rate_to_usd, fx_transfer_id::text AS fx_transfer_id, related_capital_reduction_id
       FROM cash_ledger_entries ${whereClause}
       ORDER BY ${sortColumn} ${sortDirection}, booked_at DESC NULLS LAST, id ASC
@@ -15222,7 +15365,7 @@ export class PostgresPersistence implements Persistence {
           affectedLotIds.has(entry.lotId)).length,
       };
 
-      const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
+      const simulation = MemoryPersistence.forAccountingReplay();
       await simulation.init();
       const workingStore = structuredClone(latestStore);
       workingStore.accounting.facts.dividendLedgerEntries = workingStore.accounting.facts.dividendLedgerEntries.filter(
@@ -15253,6 +15396,7 @@ export class PostgresPersistence implements Persistence {
         for (const scope of affectedScopes.values()) {
           await replayPositionHistory(simulation, ownerUserId, scope.accountId, scope.ticker, {
             marketCode: scope.marketCode,
+            capitalReductionOrigin:{kind:"LEGACY_REPAIR",operationId:`legacy-dividend-${capitalReductionDigest([...affectedLedgerIds].sort())}`,repairKey:[...affectedLedgerIds].sort().join(",")},
           });
         }
 
@@ -15310,6 +15454,7 @@ export class PostgresPersistence implements Persistence {
 
         const auditMetadata = {
           result: "migrated",
+          capitalReductionReplayAudits:repairedStore.accounting.facts.capitalReductions?.replayAudits?.filter(audit=>audit.origin.kind==="LEGACY_REPAIR" && audit.origin.repairKey===[...affectedLedgerIds].sort().join(",")) ?? [],
           affectedCounts,
           deletedPayloadSnapshotsRetained: false,
           queuedLedgerEntryCount: affectedLedgerIds.size,
@@ -16410,12 +16555,49 @@ export class PostgresPersistence implements Persistence {
     return result.rows.map((row) => row.id);
   }
 
+  private async saveCapitalReductionStateTx(client: PoolClient, userId: string, next: AccountingStore["facts"]["capitalReductions"], accountIds?: readonly string[]): Promise<void> {
+    if (!next) return;
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))", [userId]);
+    const previous = await client.query<{ facts: NonNullable<AccountingStore["facts"]["capitalReductions"]> }>("SELECT facts FROM capital_reduction_state WHERE user_id=$1 FOR UPDATE", [userId]);
+    const facts = mergeCapitalReductionFacts(previous.rows[0]?.facts, next, accountIds);
+          await client.query(`INSERT INTO capital_reduction_state(user_id, facts) VALUES ($1,$2::jsonb)
+            ON CONFLICT(user_id) DO UPDATE SET facts = EXCLUDED.facts`, [userId, JSON.stringify(facts)]);
+          for (const announcement of [...(facts?.announcements ?? [])].sort((a,b) => `${a.eventId}:${a.version}:${a.ticker}:${a.venue}`.localeCompare(`${b.eventId}:${b.version}:${b.ticker}:${b.venue}`))) {
+            await client.query(`SELECT pg_advisory_xact_lock(hashtext('capital_reduction_event:' || $1))`,[announcement.eventId]);
+            const identity = await client.query(`SELECT ticker,venue FROM capital_reduction_announcements WHERE event_id=$1 LIMIT 1`,[announcement.eventId]);
+            if (identity.rows[0] && (identity.rows[0].ticker!==announcement.ticker || identity.rows[0].venue!==announcement.venue)) throw routeError(409,"announcement_identity_conflict","Announcement identity belongs to another security or venue");
+            await client.query(`SELECT pg_advisory_xact_lock(hashtext('capital_reduction_announcement:' || $1 || ':' || $2))`,[announcement.ticker,announcement.venue]);
+            const duplicate = await client.query(`SELECT event_id FROM capital_reduction_announcements WHERE event_id<>$1 AND ticker=$2 AND venue=$3 AND
+              (official_reference=$4 OR terms->>'conversionDate'=$5 OR terms->>'exchangeRecordDate'=$6) LIMIT 1`,
+              [announcement.eventId,announcement.ticker,announcement.venue,announcement.officialReference,announcement.conversionDate,announcement.exchangeRecordDate]);
+            if (duplicate.rowCount) throw routeError(409,"announcement_ambiguous","Resolve the existing announcement identity before publishing new terms");
+            await client.query(`INSERT INTO capital_reduction_announcements(event_id,version,ticker,venue,official_reference,terms)
+              VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT(event_id,version) DO NOTHING`,
+              [announcement.eventId,announcement.version,announcement.ticker,announcement.venue,announcement.officialReference,JSON.stringify(announcement)]);
+            const stored = await client.query(`SELECT terms FROM capital_reduction_announcements WHERE event_id=$1 AND version=$2`,[announcement.eventId,announcement.version]);
+            if (JSON.stringify(stored.rows[0]?.terms) !== JSON.stringify(JSON.parse(JSON.stringify(announcement)))) {
+              // JSONB key order differs from JS object order; compare structurally through PostgreSQL.
+              const equal = await client.query(`SELECT terms=$3::jsonb AS equal FROM capital_reduction_announcements WHERE event_id=$1 AND version=$2`,[announcement.eventId,announcement.version,JSON.stringify(announcement)]);
+              if (!equal.rows[0]?.equal) throw routeError(409,"announcement_immutable","Announcement version already contains different terms");
+            }
+          }
+          for (const action of facts?.actions ?? []) {
+            await client.query(`INSERT INTO account_capital_reductions(id,user_id,account_id,event_id,current_revision,status,history)
+              VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb) ON CONFLICT(id) DO UPDATE SET current_revision=EXCLUDED.current_revision,status=EXCLUDED.status,history=EXCLUDED.history`,
+              [action.id,userId,action.accountId,action.eventId,action.revision,action.status,JSON.stringify(action)]);
+          }
+  }
+
   private async saveAccountingStoreTx(
     client: PoolClient,
     userId: string,
     accounting: AccountingStore,
     accountIds: string[],
   ): Promise<void> {
+    (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(accounting);
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))", [userId]);
+    invalidateCapitalReductionGenerations(accounting);
+    await this.saveCapitalReductionStateTx(client, userId, accounting.facts.capitalReductions, accountIds);
     const accountIdSet = new Set(accountIds);
     let confirmedDraftTradeLinks: Array<{ row_id: string; confirmed_trade_event_id: string }> = [];
     if (accountIds.length) {
@@ -16545,9 +16727,9 @@ export class PostgresPersistence implements Persistence {
           calculationVersion.expectedWholeShares,
           calculationVersion.fractionalRemainder ?? null,
           calculationVersion.requiresHighRatioConfirmation,
-          calculationVersion.confirmedAt ?? null,
-          calculationVersion.supersededAt ?? null,
-          calculationVersion.createdAt ?? calculationVersion.confirmedAt ?? new Date().toISOString(),
+          accountingTimestampParameter(calculationVersion.confirmedAt ?? null),
+          accountingTimestampParameter(calculationVersion.supersededAt ?? null),
+          accountingTimestampParameter(calculationVersion.createdAt ?? calculationVersion.confirmedAt ?? new Date().toISOString()),
           JSON.stringify({ drift: calculationVersion.drift ?? null, customRatio: calculationVersion.customRatio ?? null }),
           !calculationVersion.supersededAt
             && (calculationVersion.status === "confirmed" || calculationVersion.status === "amended"),
@@ -16599,13 +16781,13 @@ export class PostgresPersistence implements Persistence {
           dividendLedgerVersion,
           dividendSourceCompositionStatus,
           dividendLedgerEntry.reconciliationNote ?? null,
-          dividendLedgerEntry.bookedAt ?? new Date().toISOString(),
+          accountingTimestampParameter(dividendLedgerEntry.bookedAt ?? new Date().toISOString()),
           dividendLedgerEntry.activeCalculationId ?? null,
           dividendLedgerEntry.cashReconciliationStatus ?? dividendLedgerEntry.reconciliationStatus,
           dividendLedgerEntry.stockReconciliationStatus ?? null,
           dividendLedgerEntry.stockReconciliationNote ?? null,
           dividendLedgerEntry.reversalOfDividendLedgerEntryId ?? null,
-          dividendLedgerEntry.supersededAt ?? null,
+          accountingTimestampParameter(dividendLedgerEntry.supersededAt ?? null),
         ],
       );
 
@@ -16630,7 +16812,7 @@ export class PostgresPersistence implements Persistence {
             deduction.source,
             deduction.sourceReference ?? null,
             deduction.note ?? null,
-            deduction.bookedAt ?? dividendLedgerEntry.bookedAt ?? new Date().toISOString(),
+            accountingTimestampParameter(deduction.bookedAt ?? dividendLedgerEntry.bookedAt ?? new Date().toISOString()),
           ],
         );
       }
@@ -16655,7 +16837,7 @@ export class PostgresPersistence implements Persistence {
             sourceLine.source,
             sourceLine.sourceReference ?? null,
             sourceLine.note ?? null,
-            sourceLine.bookedAt ?? dividendLedgerEntry.bookedAt ?? new Date().toISOString(),
+            accountingTimestampParameter(sourceLine.bookedAt ?? dividendLedgerEntry.bookedAt ?? new Date().toISOString()),
           ],
         );
       }
@@ -16717,7 +16899,7 @@ export class PostgresPersistence implements Persistence {
           tx.unitPrice,
           tx.priceCurrency,
           tx.tradeDate,
-          tx.tradeTimestamp ?? tx.bookedAt ?? new Date(`${tx.tradeDate}T00:00:00.000Z`).toISOString(),
+          accountingTimestampParameter(tx.tradeTimestamp ?? tx.bookedAt ?? new Date(`${tx.tradeDate}T00:00:00.000Z`).toISOString()),
           tx.bookingSequence ?? 1,
           tx.commissionAmount,
           tx.taxAmount,
@@ -16725,7 +16907,7 @@ export class PostgresPersistence implements Persistence {
           feePolicySnapshotId,
           tx.source ?? "legacy_transaction",
           tx.sourceReference ?? tx.id,
-          tx.bookedAt ?? new Date(`${tx.tradeDate}T00:00:00.000Z`).toISOString(),
+          accountingTimestampParameter(tx.bookedAt ?? new Date(`${tx.tradeDate}T00:00:00.000Z`).toISOString()),
           tx.reversalOfTradeEventId ?? null,
           tx.feesSource ?? "CALCULATED",
         ],
@@ -16779,7 +16961,7 @@ export class PostgresPersistence implements Persistence {
           entry.source,
           entry.sourceReference ?? null,
           entry.note ?? null,
-          entry.bookedAt ?? new Date(`${entry.entryDate}T00:00:00.000Z`).toISOString(),
+          accountingTimestampParameter(entry.bookedAt ?? new Date(`${entry.entryDate}T00:00:00.000Z`).toISOString()),
           entry.reversalOfCashLedgerEntryId ?? null,
           entry.fxRateToUsd ?? null,
           entry.fxTransferId ?? null,
@@ -16810,7 +16992,7 @@ export class PostgresPersistence implements Persistence {
           allocation.allocatedQuantity,
           allocation.allocatedCostAmount,
           allocation.costCurrency,
-          allocation.createdAt ?? new Date().toISOString(),
+          accountingTimestampParameter(allocation.createdAt ?? new Date().toISOString()),
         ],
       );
     }
@@ -16849,8 +17031,8 @@ export class PostgresPersistence implements Persistence {
             action.marketCode,
             action.actionType,
             action.actionDate,
-            action.actionTimestamp ?? null,
-            action.bookedAt ?? null,
+            accountingTimestampParameter(action.actionTimestamp ?? null),
+            accountingTimestampParameter(action.bookedAt ?? null),
             action.quantity,
             action.ratioNumerator ?? null,
             action.ratioDenominator ?? null,
@@ -16864,7 +17046,7 @@ export class PostgresPersistence implements Persistence {
             action.source,
             action.sourceReference ?? null,
             action.reversalOfPositionActionId ?? null,
-            action.supersededAt ?? null,
+            accountingTimestampParameter(action.supersededAt ?? null),
             action.capitalReduction ? JSON.stringify(action.capitalReduction) : null,
           ],
         );
@@ -16884,9 +17066,9 @@ export class PostgresPersistence implements Persistence {
       `SELECT te.id, te.user_id, te.account_id, te.ticker,
               te.market_code, te.instrument_type, te.trade_type, te.quantity,
               te.unit_price, te.price_currency, te.trade_date,
-              te.trade_timestamp, te.booking_sequence, te.commission_amount,
+              te.trade_timestamp::text AS trade_timestamp, te.booking_sequence, te.commission_amount,
               te.tax_amount, te.is_day_trade, te.fee_policy_snapshot_id, te.source,
-              te.source_reference, te.booked_at, te.reversal_of_trade_event_id, te.fees_source,
+              te.source_reference, te.booked_at::text AS booked_at, te.reversal_of_trade_event_id, te.fees_source,
               s.profile_id_at_booking, s.profile_name_at_booking, s.board_commission_rate,
               s.commission_discount_percent, s.minimum_commission_amount,
               s.commission_currency, s.commission_rounding_mode, s.tax_rounding_mode,
@@ -17083,9 +17265,9 @@ export class PostgresPersistence implements Persistence {
       `SELECT te.id, te.user_id, te.account_id, te.ticker,
               te.market_code, te.instrument_type, te.trade_type, te.quantity,
               te.unit_price, te.price_currency, te.trade_date,
-              te.trade_timestamp, te.booking_sequence, te.commission_amount,
+              te.trade_timestamp::text AS trade_timestamp, te.booking_sequence, te.commission_amount,
               te.tax_amount, te.is_day_trade, te.fee_policy_snapshot_id, te.source,
-              te.source_reference, te.booked_at, te.reversal_of_trade_event_id, te.fees_source,
+              te.source_reference, te.booked_at::text AS booked_at, te.reversal_of_trade_event_id, te.fees_source,
               s.profile_id_at_booking, s.profile_name_at_booking, s.board_commission_rate,
               s.commission_discount_percent, s.minimum_commission_amount,
               s.commission_currency, s.commission_rounding_mode, s.tax_rounding_mode,
@@ -17128,11 +17310,11 @@ export class PostgresPersistence implements Persistence {
     const params = marketCode ? [userId, accountId, ticker, marketCode] : [userId, accountId, ticker];
     const result = await this.pool.query(
       `SELECT pa.id, pa.account_id, pa.ticker, pa.market_code, pa.action_type, pa.action_date,
-              pa.action_timestamp, pa.booked_at, pa.quantity, pa.ratio_numerator, pa.ratio_denominator,
+              pa.action_timestamp::text AS action_timestamp, pa.booked_at::text AS booked_at, pa.quantity, pa.ratio_numerator, pa.ratio_denominator,
               pa.cash_in_lieu_quantity, pa.cash_in_lieu_amount, pa.cash_in_lieu_currency,
               pa.par_value_per_share, pa.premium_base_amount, pa.nhi_premium_base_amount,
               pa.related_dividend_ledger_entry_id, pa.source, pa.source_reference,
-              pa.reversal_of_position_action_id, pa.superseded_at, pa.capital_reduction_detail
+              pa.reversal_of_position_action_id, pa.superseded_at::text AS superseded_at, pa.capital_reduction_detail
        FROM position_actions pa
        JOIN accounts a ON a.id = pa.account_id
        WHERE a.user_id = $1 AND pa.account_id = $2 AND pa.ticker = $3
@@ -17383,12 +17565,13 @@ export class PostgresPersistence implements Persistence {
         dividendEvent.stockParValueCurrency ?? null,
         dividendEvent.source,
         dividendEvent.sourceReference ?? null,
-        dividendEvent.createdAt ?? new Date().toISOString(),
+        accountingTimestampParameter(dividendEvent.createdAt ?? new Date().toISOString()),
       ],
     );
   }
 
   async bulkInsertLotAllocations(_userId: string, allocations: LotAllocationProjection[]): Promise<void> {
+    for (const row of allocations) if (row.createdAt) assertExecutableAccountingTimestamp(row.createdAt, `${row.id}.createdAt`);
     for (const allocation of allocations) {
       await this.pool.query(
         `INSERT INTO lot_allocations (
@@ -17410,13 +17593,14 @@ export class PostgresPersistence implements Persistence {
           allocation.allocatedQuantity,
           allocation.allocatedCostAmount,
           allocation.costCurrency,
-          allocation.createdAt ?? new Date().toISOString(),
+          accountingTimestampParameter(allocation.createdAt ?? new Date().toISOString()),
         ],
       );
     }
   }
 
   async bulkInsertCashLedgerEntries(_userId: string, entries: CashLedgerEntry[]): Promise<void> {
+    for (const row of entries) if (row.bookedAt) assertExecutableAccountingTimestamp(row.bookedAt, `${row.id}.bookedAt`);
     for (const entry of entries) {
       await this.pool.query(
         `INSERT INTO cash_ledger_entries (
@@ -17442,7 +17626,7 @@ export class PostgresPersistence implements Persistence {
           entry.source,
           entry.sourceReference ?? null,
           entry.note ?? null,
-          entry.bookedAt ?? new Date(`${entry.entryDate}T00:00:00.000Z`).toISOString(),
+          accountingTimestampParameter(entry.bookedAt ?? new Date(`${entry.entryDate}T00:00:00.000Z`).toISOString()),
           entry.reversalOfCashLedgerEntryId ?? null,
           entry.fxRateToUsd ?? null,
           entry.fxTransferId ?? null,
@@ -21140,6 +21324,11 @@ export class PostgresPersistence implements Persistence {
       // adds zero user-observable benefit; reaped on user hard-purge or remain
       // harmless. Same orphan tolerance pattern as fee_profiles).
       await client.query("DELETE FROM daily_holding_snapshots WHERE account_id = $1", [accountId]);
+      await client.query(`UPDATE capital_reduction_state SET facts=jsonb_set(facts,'{sourceMutationPreviews}',coalesce((SELECT jsonb_agg(entry) FROM jsonb_array_elements(coalesce(facts->'sourceMutationPreviews','[]'::jsonb)) entry WHERE NOT coalesce(entry->'affectedAccountIds','[]'::jsonb) ? $2),'[]'::jsonb)) WHERE user_id=$1`,[userId,accountId]);
+      await client.query(`UPDATE capital_reduction_state SET facts=jsonb_set(facts,'{recomputePreviews}',coalesce((SELECT jsonb_agg(entry) FROM jsonb_array_elements(coalesce(facts->'recomputePreviews','[]'::jsonb)) entry WHERE NOT coalesce(entry->'affectedAccountIds','[]'::jsonb) ? $2),'[]'::jsonb)) WHERE user_id=$1`,[userId,accountId]);
+      await client.query(`UPDATE capital_reduction_state SET facts=jsonb_set(facts,'{replayAudits}',coalesce((SELECT jsonb_agg(entry) FROM jsonb_array_elements(coalesce(facts->'replayAudits','[]'::jsonb)) entry WHERE entry->>'accountId'<>$2),'[]'::jsonb)) WHERE user_id=$1`,[userId,accountId]);
+      await client.query(`UPDATE capital_reduction_state SET facts=jsonb_set(facts,'{tradePreviews}',coalesce((SELECT jsonb_agg(entry) FROM jsonb_array_elements(coalesce(facts->'tradePreviews','[]'::jsonb)) entry WHERE NOT coalesce(entry->'affectedAccountIds','[]'::jsonb) ? $2),'[]'::jsonb)) WHERE user_id=$1`,[userId,accountId]);
+      await client.query(`UPDATE capital_reduction_state SET facts=jsonb_set(facts,'{draftPostingPreviews}',coalesce((SELECT jsonb_agg(entry) FROM jsonb_array_elements(coalesce(facts->'draftPostingPreviews','[]'::jsonb)) entry WHERE NOT coalesce(entry->'affectedAccountIds','[]'::jsonb) ? $2),'[]'::jsonb)) WHERE user_id=$1`,[userId,accountId]);
       await client.query(
         "DELETE FROM position_action_migration_audit WHERE account_id = $1",
         [accountId],
@@ -24571,8 +24760,21 @@ function normalizeDate(value: string | Date): string {
 }
 
 function normalizeDateTime(value: string | Date): string {
-  if (typeof value === "string") return new Date(value).toISOString();
+  if (typeof value === "string") {
+    if (/^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(value)) {
+      return normalizeAccountingTimestamp(value);
+    }
+    // Retain the generic metadata adapter's accepted historical/date-only formats.
+    const naive = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value);
+    return new Date(naive ? `${value.replace(" ", "T")}Z` : value).toISOString();
+  }
   return value.toISOString();
+}
+
+function accountingTimestampParameter(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  assertExecutableAccountingTimestamp(value);
+  return normalizeAccountingTimestamp(value);
 }
 
 function normalizeNumericText(value: string | null): string | null {
@@ -24632,6 +24834,28 @@ function deriveDividendReviewStockStatus(row: {
   if (row.postingStatus === "expected") return "pending_receipt";
   if (row.reconciliationStatus === "explained") return "explained";
   return row.receivedStockQuantity === row.expectedStockQuantity ? "matched" : "variance";
+}
+
+/** Fixed SQL identities only: one output column per calculation field, with source timestamps read as text. */
+function dividendCalculationVersionProjection(
+  alias: "calculation" | "calc" | "dividend_event_calculation_versions",
+): string {
+  const columns = [
+    "id", "user_id", "account_id", "dividend_event_id", "prior_calculation_id",
+    "dividend_ledger_entry_id", "calculation_version", "calculation_status", "method",
+    "provider_value", "provider_unit", "provider_source", "provider_dataset",
+    "selected_par_value", "custom_ratio", "resolved_ratio", "theoretical_shares",
+    "expected_whole_shares", "fractional_remainder", "requires_high_ratio_confirmation",
+    "provenance", "is_active", "provider_authoritative_ratio", "drifted_provider_value",
+    "drifted_provider_unit", "drifted_provider_source", "drifted_provider_dataset",
+    "drifted_authoritative_ratio", "ledger_snapshot_expected_stock_quantity",
+    "ledger_snapshot_received_stock_quantity", "ledger_snapshot_cash_reconciliation_status",
+    "ledger_snapshot_stock_reconciliation_status",
+  ];
+  return [
+    ...columns.map(column => `${alias}.${column}`),
+    ...["confirmed_at", "superseded_at", "created_at"].map(column => `${alias}.${column}::text AS ${column}`),
+  ].join(", ");
 }
 
 function mapDividendCalculationVersionRow(
@@ -24850,7 +25074,7 @@ async function insertTradeFeePolicySnapshot(
       feeSnapshot.etfSellTaxRateBps,
       feeSnapshot.bondEtfSellTaxRateBps,
       feeSnapshot.commissionChargeMode,
-      bookedAt ?? new Date().toISOString(),
+      accountingTimestampParameter(bookedAt ?? new Date().toISOString()),
     ],
   );
 
