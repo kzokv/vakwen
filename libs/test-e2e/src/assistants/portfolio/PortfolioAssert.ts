@@ -12,6 +12,11 @@ export class PortfolioAssert extends BaseAssert {
   }
 
   @Step()
+  async holdingActivityItemCount(item: "position-action" | "posted-dividend", count: number): Promise<void> {
+    await expect(this.el.holdingActivity.getByTestId(`holding-${item}-item`)).toHaveCount(count);
+  }
+
+  @Step()
   async capitalReductionVisible(name: string): Promise<void> {
     await expect(this.el.capitalReduction(name)).toBeVisible();
   }

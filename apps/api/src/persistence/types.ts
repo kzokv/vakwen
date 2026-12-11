@@ -371,6 +371,11 @@ export type TransactionAuthorizationReader = Pick<Persistence,
   "getAuthUserById" | "validateActiveShare" | "listSharesForOwner" | "listInboundSharesForGrantee" | "getShareCapabilities" |
   "getAiConnectorConnection" | "getAiConnectorPolicySettings">;
 
+/** Limit market reference reads while retaining the complete owner accounting state. */
+export type TransactionStoreLoadOptions =
+  | { marketDataTicker: string }
+  | { capitalReductionPreview: { previewId: string; actorId: string } };
+
 export interface TransactionWriteContext extends TransactionAuthorizationReader {
   getAccountMarketDividendSettings:Persistence["getAccountMarketDividendSettings"];
   getLatestDividendCalculation:Persistence["getLatestDividendCalculation"];
@@ -381,7 +386,7 @@ export interface TransactionWriteContext extends TransactionAuthorizationReader 
   commitCapitalReductionGeneration(userId: string, batch: CapitalReductionGenerationCommit | SnapshotReplacementCommit): Promise<boolean>;
 
   saveCapitalReductionStore(userId: string, store: Store, commitAccounting?: boolean): Promise<void>;
-  loadStore(userId: string): Promise<Store>;
+  loadStore(userId: string, options?: TransactionStoreLoadOptions): Promise<Store>;
   getInstrument(ticker: string, marketCode?: string): Promise<InstrumentRow | null>;
   upsertInstruments(userId: string, instruments: Store["instruments"]): Promise<void>;
   savePostedTrade(userId: string, accounting: AccountingStore, tradeEventId: string): Promise<void>;

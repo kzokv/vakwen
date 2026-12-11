@@ -36,6 +36,63 @@ describe("cash capital reduction public contracts", () => {
     const changed = structuredClone(input); changed.announcement.ratioNumerator = "500";
     expect((await previewCapitalReductionAnnouncement(app.persistence, ownerContext(), { accountId: input.accountId, announcement: changed.announcement, reason: "Synthetic changed version" })).blockers.length).toBeGreaterThan(0);
   });
+  it("[KZO-270 replay scope]: Taiwanese reduction → same-symbol historical US sale keeps its cost", async () => {
+    const store = await app.persistence.loadStore("user-1");
+    const { facts, projections } = store.accounting;
+    // Current booking prevents foreign trades in a TWD account. Seed historical
+    // facts directly to verify that replay respects their original market.
+    const usBuy = {
+      ...facts.tradeEvents[0]!,
+      id: "synthetic-us-buy",
+      marketCode: "US",
+      priceCurrency: "USD" as const,
+      quantity: 5,
+      unitPrice: 20,
+    };
+    const usSell = {
+      ...usBuy,
+      id: "synthetic-us-sell",
+      tradeDate: "2026-03-01",
+      type: "SELL" as const,
+      quantity: 3,
+      unitPrice: 30,
+      realizedPnlAmount: 30,
+      realizedPnlCurrency: "USD" as const,
+    };
+    const usLot = {
+      ...projections.lots[0]!,
+      id: `lot-${usBuy.id}`,
+      openQuantity: 2,
+      totalCostAmount: 40,
+      costCurrency: "USD" as const,
+    };
+    const usAllocation = {
+      id: `${usSell.id}:${usLot.id}`,
+      userId: store.userId,
+      accountId: usSell.accountId,
+      ticker: usSell.ticker,
+      tradeEventId: usSell.id,
+      lotId: usLot.id,
+      lotOpenedAt: usLot.openedAt,
+      lotOpenedSequence: usLot.openedSequence ?? 1,
+      allocatedQuantity: 3,
+      allocatedCostAmount: 60,
+      costCurrency: "USD" as const,
+    };
+    facts.tradeEvents.push(usBuy, usSell);
+    projections.lots.push(usLot);
+    projections.lotAllocations.push(usAllocation);
+    await app.persistence.saveStore(store);
+
+    const preview = await previewCapitalReduction(app.persistence, ownerContext(), capitalReductionInput());
+    expect(preview.blockers).toEqual([]);
+    expect(preview.laterSales).toEqual([]);
+    await confirmCapitalReduction(app.persistence, ownerContext(), confirmation(preview));
+    const after = (await app.persistence.loadStore("user-1")).accounting;
+    expect(after.facts.tradeEvents.find(row => row.id === usSell.id)).toEqual(usSell);
+    expect(after.projections.lots.find(row => row.id === usLot.id)).toEqual(usLot);
+    expect(after.projections.lotAllocations.find(row => row.id === usAllocation.id)).toEqual(usAllocation);
+  });
   it.each(["2026-02-31", "2026-13-01"])("[R03]: nonexistent date %s → route rejects before facts", async date => {
     const input = capitalReductionInput(); input.announcement.publishedDate = date;
     const response = await app.inject({ method: "POST", url: "/portfolio/capital-reductions/preview", payload: input });
@@ -82,6 +139,45 @@ describe("cash capital reduction public contracts", () => {
     const preview = await previewCapitalReduction(app.persistence, ownerContext(), capitalReductionInput());
     vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(Date.parse(preview.expiresAt) + 1);
     await expect(confirmCapitalReduction(app.persistence, ownerContext(), confirmation(preview))).rejects.toMatchObject({ statusCode: 409 });
+  });
+  it("[KZO-270 stale preview]: unrelated trade after review → confirm requires a fresh preview", async () => {
+    const context = ownerContext();
+    const other = await app.persistence.createAccount({
+      userId: context.ownerUserId,
+      name: "Synthetic unrelated account",
+      defaultCurrency: "TWD",
+      accountType: "broker",
+      auditInput: { actorUserId: context.actorId },
+    });
+    await app.persistence.upsertInstruments("user-1", [{ ticker: "UNRELATED", type: "STOCK", marketCode: "TW" }]);
+    const targetRevision = await app.persistence.getAccountAccountingRevision(context.ownerUserId, "acc-1");
+    const preview = await previewCapitalReduction(app.persistence, context, capitalReductionInput());
+    expect(preview.blockers).toEqual([]);
+    const store = await app.persistence.loadStore("user-1");
+    const trade = createTransaction(store, "user-1", {
+      id: "unrelated-trade-after-reduction-preview",
+      accountId: other.account.id,
+      ticker: "UNRELATED",
+      marketCode: "TW",
+      quantity: 10,
+      unitPrice: 50,
+      priceCurrency: "TWD",
+      tradeDate: "2026-01-05",
+      type: "BUY",
+      commissionAmount: 0,
+      taxAmount: 0,
+      isDayTrade: false,
+    });
+    await app.persistence.savePostedTrade(context.ownerUserId, store.accounting, trade.id);
+
+    expect(await app.persistence.getAccountAccountingRevision(context.ownerUserId, "acc-1")).toBe(targetRevision);
+    await expect(confirmCapitalReduction(app.persistence, context, confirmation(preview))).rejects.toMatchObject({
+      statusCode: 409,
+      code: "capital_reduction_preview_stale",
+    });
+    const facts = (await app.persistence.loadStore("user-1")).accounting.facts;
+    expect(facts.capitalReductions!.actions).toEqual([]);
+    expect(facts.tradeEvents.some(row => row.id === "unrelated-trade-after-reduction-preview")).toBe(true);
   });
   it("[R17]: access revoked after success → retry still rechecks permission", async () => {
     const preview = await previewCapitalReduction(app.persistence, ownerContext(), capitalReductionInput()); await confirmCapitalReduction(app.persistence, ownerContext(), confirmation(preview));

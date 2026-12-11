@@ -13,6 +13,7 @@ import type { CapitalReductionFacts } from "../types/capitalReduction.js";
 import { routeError } from "../lib/routeError.js";
 import { MemoryPersistence } from "../persistence/memory.js";
 import { buildReplayLotsBeforeBoundary, replayPositionHistory } from "./replayPositionHistory.js";
+import { createCapitalReductionReplayScope } from "./capitalReductionReplayScope.js";
 import { buildHoldingSnapshotBatch, recomputeSnapshotsForTicker } from "./snapshotGeneration.js";
 
 export interface CapitalReductionContext {
@@ -91,7 +92,8 @@ async function prepare(persistence: Pick<Persistence,"getDailyBarsForTickerMarke
   }
   const actionId = current?.id ?? reservation?.actionId ?? `capital-reduction-${randomUUID()}`;
   const conversionActionId = `pa-${actionId}`;
-  const draft = structuredClone(store);
+  const scope = createCapitalReductionReplayScope(store, facts, input.accountId, input.ticker, actionId);
+  const { draft } = scope;
   draft.accounting.facts.positionActions = draft.accounting.facts.positionActions.filter((action) => action.id !== conversionActionId);
   const trades = draft.accounting.facts.tradeEvents.filter((trade) => trade.accountId === input.accountId && trade.ticker === input.ticker && trade.marketCode === "TW");
   const actions = draft.accounting.facts.positionActions.filter((action) => action.accountId === input.accountId && action.ticker === input.ticker && action.marketCode === "TW");
@@ -133,10 +135,13 @@ async function prepare(persistence: Pick<Persistence,"getDailyBarsForTickerMarke
   await simulation.saveStore(draft);
   const replay = await replayPositionHistory(simulation, store.userId, input.accountId, input.ticker, { marketCode: "TW",
     capitalReductionOrigin: { kind:"CAPITAL_REDUCTION", operationId:reservation?.operationId ?? actionId, actionId, revision },
-    capitalReductionBefore: state(store).actions,
+    capitalReductionBefore: facts.actions.filter(row => row.accountId === input.accountId && row.ticker === input.ticker),
   });
   const replayed = await simulation.loadStore(store.userId);
-  const laterSales = replayed.accounting.facts.tradeEvents.filter((trade) => trade.accountId === input.accountId && trade.ticker === input.ticker && trade.type === "SELL" && trade.tradeDate >= terms.conversionDate).map((trade) => {
+  const laterSales = replayed.accounting.facts.tradeEvents.filter((trade) =>
+    trade.accountId === input.accountId && trade.ticker === input.ticker && trade.marketCode === "TW"
+    && trade.type === "SELL" && trade.tradeDate >= terms.conversionDate,
+  ).map((trade) => {
     const priorCost = store.accounting.projections.lotAllocations.filter((row) => row.tradeEventId === trade.id).reduce((sum, row) => sum + row.allocatedCostAmount, 0);
     const nextCost = replayed.accounting.projections.lotAllocations.filter((row) => row.tradeEventId === trade.id).reduce((sum, row) => sum + row.allocatedCostAmount, 0);
     return { tradeEventId: trade.id, priorCostAmount: priorCost, nextCostAmount: nextCost, differenceAmount: roundToDecimal(nextCost - priorCost, 2) };
@@ -147,14 +152,14 @@ async function prepare(persistence: Pick<Persistence,"getDailyBarsForTickerMarke
   originRevision.dependentCapitalReductions = structuredClone(dependentCapitalReductions);
   originRevision.replayAuditId = replayedAction.derivation?.originAuditId;
   replayedAction.valuation = (await loadCapitalReductionValuations(replayed, persistence)).get(actionId) ?? capitalReductionValuation(replayedAction);
-  return { draft: replayed, action:replayedAction, current, lots, calculation:replayedAction.calculation, reconciliation:replayedAction.reconciliation, supersededFactIds, laterSales, dependentCapitalReductions };
+  return { merge: () => scope.merge(replayed), action:replayedAction, current, lots, calculation:replayedAction.calculation, reconciliation:replayedAction.reconciliation, supersededFactIds, laterSales, dependentCapitalReductions };
 }
 
 export async function previewCapitalReduction(persistence: Persistence, context: CapitalReductionContext, input: CapitalReductionInputDto): Promise<CapitalReductionPreviewDto> {
   input = capitalReductionInputSchema.parse(input);
   return persistence.withTransactionWriteLock(context.ownerUserId, async (writer) => {
     const accessDigest = await context.authorize(writer);
-    const store = structuredClone(await writer.loadStore(context.ownerUserId));
+    const store = await writer.loadStore(context.ownerUserId, { marketDataTicker: input.ticker });
     assertScope(store, input);
     const accounting = await accountingDigest(writer, store), previewId = randomUUID(), expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
     const prior = state(store).actions.find(action => action.accountId === input.accountId && action.eventId === input.announcement.eventId);
@@ -193,7 +198,9 @@ export async function previewCapitalReduction(persistence: Persistence, context:
 export async function confirmCapitalReduction(persistence: Persistence, context: CapitalReductionContext, confirmation: CapitalReductionConfirmDto): Promise<AccountCapitalReductionDto> {
   const result = await persistence.withTransactionWriteLock(context.ownerUserId, async (writer) => {
     const access = await context.authorize(writer);
-    const store = structuredClone(await writer.loadStore(context.ownerUserId));
+    const store = await writer.loadStore(context.ownerUserId, {
+      capitalReductionPreview: { previewId: confirmation.previewId, actorId: context.actorId },
+    });
     const record = state(store).previews.find((row) => row.preview.previewId === confirmation.previewId && row.actorId === context.actorId);
     if (!record) throw routeError(404, "capital_reduction_preview_not_found", "Preview not found");
     const preview = record.preview;
@@ -202,8 +209,11 @@ export async function confirmCapitalReduction(persistence: Persistence, context:
     if (Date.parse(preview.expiresAt) <= Date.now() || await accountingDigest(writer, store) !== record.accountingDigest) throw routeError(409, "capital_reduction_preview_stale", "Accounting or preview expiry changed; request a new preview");
     if (preview.blockers.length) throw routeError(409, "capital_reduction_blocked", "Resolve preview blockers before confirmation");
     const prepared = await prepare(writer, store, preview.input, context.actorId, record.reservation);
-    state(prepared.draft).previews.find((row) => row.preview.previewId === confirmation.previewId)!.result = structuredClone(prepared.action);
-    await writer.saveCapitalReductionStore(context.ownerUserId, prepared.draft, true);
+    const committed = prepared.merge();
+    state(committed).previews = state(committed).previews.map(row => row === record
+      ? { ...row, result: structuredClone(prepared.action) }
+      : row);
+    await writer.saveCapitalReductionStore(context.ownerUserId, committed, true);
     return prepared.action;
   });
   await context.publish?.({accountId:result.accountId,ticker:result.ticker,actionId:result.id,generationStatus:result.generation.status,kind:"action"}).catch(() => undefined);

@@ -1936,6 +1936,7 @@ export class PostgresPersistence implements Persistence {
         `SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))`,
         [ownerUserId],
       );
+      let limitedMarketData = false;
       const result = await execute({
         ...this.transactionAuthorizationReader(client),
         appendAuditLog: input => {
@@ -1995,9 +1996,24 @@ export class PostgresPersistence implements Persistence {
           }
           if (!commitAccounting) await this.saveCapitalReductionStateTx(client, userId, store.accounting.facts.capitalReductions);
         },
-        loadStore: async (userId) => {
+        loadStore: async (userId, options) => {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
-          return this.loadStoreWithClient(userId, client);
+          if (!options) return this.loadStoreWithClient(userId, client);
+          limitedMarketData = true;
+          if ("marketDataTicker" in options) {
+            return this.loadStoreWithClient(userId, client, options.marketDataTicker);
+          }
+          const { previewId, actorId } = options.capitalReductionPreview;
+          const preview = await client.query<{ ticker: string }>(
+            `SELECT entry #>> '{preview,input,ticker}' AS ticker
+               FROM capital_reduction_state AS state
+               CROSS JOIN LATERAL jsonb_array_elements(state.facts->'previews') AS records(entry)
+              WHERE state.user_id = $1 AND entry->>'actorId' = $2
+                AND entry #>> '{preview,previewId}' = $3
+              LIMIT 1`,
+            [userId, actorId, previewId],
+          );
+          return this.loadStoreWithClient(userId, client, preview.rows[0]?.ticker ?? null);
         },
         getInstrument: (ticker, marketCode) => this.getInstrumentWithClient(client, ticker, marketCode),
         upsertInstruments: async (userId, instruments) => {
@@ -2033,7 +2049,7 @@ export class PostgresPersistence implements Persistence {
           return this.saveReplayedPositionScopeTx(client, userId, accounting, input);
         },
       });
-      const finalStore=await this.loadStoreWithClient(ownerUserId,client);
+      const finalStore = await this.loadStoreWithClient(ownerUserId, client, limitedMarketData ? null : undefined);
       (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(finalStore.accounting);
       await client.query("COMMIT");
       return result;
@@ -7034,7 +7050,11 @@ export class PostgresPersistence implements Persistence {
   private async loadStoreWithClient(
     userId: string,
     client: Pick<PoolClient, "query">,
+    marketDataTicker?: string | null,
   ): Promise<Store> {
+    // undefined keeps the general Store contract; null omits market references.
+    const scopedMarket = marketDataTicker === undefined ? "" : "WHERE market_code = 'TW' AND ticker = $1";
+    const marketParams = marketDataTicker === undefined ? [] : [marketDataTicker];
     // Batch 1: all queries with no inter-query dependencies
     const [
       userResult,
@@ -7129,7 +7149,9 @@ export class PostgresPersistence implements Persistence {
                 source, source_reference, ingested_at::text AS created_at,
                 fiscal_year_period, announcement_date, total_distribution_shares
          FROM market_data.dividend_events
+         ${scopedMarket}
          ORDER BY ex_dividend_date, id`,
+        marketParams,
       ),
       client.query(
         `SELECT id, user_id, account_id, profile_id, status, fee_mode, use_fallback_bindings,
@@ -7158,7 +7180,9 @@ export class PostgresPersistence implements Persistence {
       client.query(
         `SELECT ticker, name, instrument_type, market_code, is_provisional, last_synced_at
          FROM market_data.instruments
+         ${scopedMarket}
          ORDER BY market_code, ticker`,
+        marketParams,
       ),
     ]);
 
