@@ -318,7 +318,7 @@ export async function createAiConnectorBearerFallback(
   app: FastifyInstance,
   input: {
     userId: string;
-    clientKind: Exclude<AiConnectorClientKind, "chatgpt_app" | "claude_ai_connector">;
+    clientKind: Exclude<AiConnectorClientKind, "chatgpt_app" | "claude_ai_connector" | "meta_muse_connector">;
     displayName: string;
     scopes: AiConnectorScope[];
     lifetimeDays: number;

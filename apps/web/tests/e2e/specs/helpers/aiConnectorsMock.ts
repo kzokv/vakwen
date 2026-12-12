@@ -8,6 +8,7 @@ export async function mockAiConnectorApi(page: Page) {
     allowedClientKinds: {
       chatgpt_app: true,
       claude_ai_connector: true,
+      meta_muse_connector: true,
       claude_code: true,
       codex_cli: true,
       gemini_cli: true,

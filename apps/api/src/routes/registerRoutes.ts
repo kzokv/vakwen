@@ -225,6 +225,7 @@ import { MockTwelveDataAuCatalogProvider } from "../services/market-data/provide
 import { routeError } from "../lib/routeError.js";
 import { toAiConnectorConnectionDto } from "../services/aiConnectorDto.js";
 import { listMcpToolDefinitions } from "../mcp/tools.js";
+import { MUSE_CLIENT_METADATA_PATH } from "../mcp/museClient.js";
 import { scopesForToolAccess } from "../mcp/policy.js";
 import {
   requireAdminRole,
@@ -906,7 +907,7 @@ const PUBLIC_ROUTE_KEYS = new Set([
   "GET /.well-known/oauth-protected-resource/mcp",
   "GET /.well-known/oauth-authorization-server",
   "GET /.well-known/oauth-authorization-server/mcp",
-  "GET /.well-known/mcp/clients/muse.json",
+  `GET ${MUSE_CLIENT_METADATA_PATH}`,
   "GET /.well-known/openid-configuration",
   "GET /.well-known/openid-configuration/mcp",
   "GET /oauth/authorize",
@@ -8798,7 +8799,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const userId = requireSessionUserId(req);
     const query = z.object({
       status: z.enum(["expired", "revoked"]).optional(),
-      clientKind: z.enum(["chatgpt_app", "claude_ai_connector", "claude_code", "codex_cli", "gemini_cli", "copilot_mcp", "generic_mcp"]).optional(),
+      clientKind: z.enum(["chatgpt_app", "claude_ai_connector", "meta_muse_connector", "claude_code", "codex_cli", "gemini_cli", "copilot_mcp", "generic_mcp"]).optional(),
       includeHidden: queryBooleanSchema.default(false),
     }).parse(req.query);
     const connections = await app.persistence.listAiConnectorConnectionsForUser(userId);
@@ -8838,7 +8839,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         result: z.enum(["ok", "denied", "error"]).optional(),
         search: z.string().trim().max(120).optional(),
         connectionId: userScopedIdSchema.optional(),
-        clientKind: z.enum(["chatgpt_app", "claude_ai_connector", "claude_code", "codex_cli", "gemini_cli", "copilot_mcp", "generic_mcp"]).optional(),
+        clientKind: z.enum(["chatgpt_app", "claude_ai_connector", "meta_muse_connector", "claude_code", "codex_cli", "gemini_cli", "copilot_mcp", "generic_mcp"]).optional(),
       }).parse(req.query);
       const connections = await timing.measure("load_connector_log_connections", "db", () =>
         app.persistence.listAiConnectorConnectionsForUser(userId));

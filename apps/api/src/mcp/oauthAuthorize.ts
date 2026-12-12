@@ -14,6 +14,7 @@ import { routeError } from "../lib/routeError.js";
 import { toAiConnectorConnectionDto } from "../services/aiConnectorDto.js";
 import { connectorGroupForScope } from "../services/mcpConnectorLifecycle.js";
 import { getMcpClientByKind } from "./clientRegistry.js";
+import { isMuseClientId, MUSE_CALLBACK, MUSE_CLIENT_ID } from "./museClient.js";
 import { ALL_MCP_SCOPES } from "./tools.js";
 import { inspectOAuthClient, type InspectedOAuthClient } from "./oauthClientAuth.js";
 import {
@@ -29,7 +30,6 @@ import {
   getAuthorizationResponseIssuer,
   getInitialMcpScopes,
   getMcpOAuthIssuer,
-  getMcpResourceUrl,
   withInitialMcpScopes,
 } from "./oauthMetadata.js";
 import {
@@ -166,7 +166,8 @@ function redirectUriRepairDetails(input: {
     vendor: input.vendor,
     requestedRedirectUri: input.redirectUri,
     allowedRedirectUris: [...input.allowedRedirectUris],
-    suggestedRedirectUris: input.clientKind === "claude_ai_connector" ? [CLAUDE_AI_CALLBACK] : [],
+    suggestedRedirectUris: input.clientKind === "claude_ai_connector" ? [CLAUDE_AI_CALLBACK]
+      : input.clientKind === "meta_muse_connector" ? [MUSE_CALLBACK] : [],
   };
 }
 
@@ -206,7 +207,10 @@ export async function handleMcpOAuthAuthorize(
     return sendOAuthError(reply, 400, "invalid_request", "OAuth authorization request is invalid");
   }
 
-  const defaultIdentity = getMcpClientByKind(query.client_id === CLAUDE_AI_METADATA_URL ? "claude_ai_connector" : "chatgpt_app");
+  const issuer = await getMcpOAuthIssuer(app, req);
+  const defaultIdentity = getMcpClientByKind(isMuseClientId(query.client_id, issuer)
+    ? "meta_muse_connector"
+    : query.client_id === CLAUDE_AI_METADATA_URL ? "claude_ai_connector" : "chatgpt_app");
   let oauthClient: InspectedOAuthClient = {
     identity: {
       clientKind: defaultIdentity.clientKind,
@@ -230,18 +234,18 @@ export async function handleMcpOAuthAuthorize(
       }),
     });
   }
-  if (redirectUriAllowance === "custom" && !parseUrlClientId(query.client_id)) {
+  if (redirectUriAllowance === "custom" && query.client_id !== MUSE_CLIENT_ID && !parseUrlClientId(query.client_id)) {
     return sendOAuthError(reply, 400, "invalid_client", "Custom OAuth redirect URIs require URL client metadata");
   }
   try {
-    oauthClient = await inspectOAuthClient(query.client_id, query.redirect_uri);
+    oauthClient = await inspectOAuthClient(query.client_id, query.redirect_uri, issuer);
   } catch (error) {
     const code = error instanceof Error && "code" in error && typeof error.code === "string"
       ? error.code
       : "invalid_client";
     return sendOAuthError(reply, 400, code, error instanceof Error ? error.message : "OAuth client metadata is invalid");
   }
-  const resource = await getMcpResourceUrl(app, req);
+  const resource = `${issuer}/mcp`;
   if (query.resource !== resource) {
     return sendOAuthError(reply, 400, "invalid_target", "OAuth resource must match the MCP resource URL");
   }
@@ -308,7 +312,7 @@ export async function getMcpOAuthConsentRequest(
     throw routeError(410, "mcp_oauth_request_expired", "OAuth consent request is no longer pending");
   }
   const settings = await app.persistence.getAiConnectorPolicySettings();
-  const oauthClient = await inspectOAuthClient(request.clientId, request.redirectUri);
+  const oauthClient = await inspectOAuthClient(request.clientId, request.redirectUri, new URL(request.resource).origin);
   const connections = await app.persistence.listAiConnectorConnectionsForUser(request.userId);
   const active = connections.filter(connection => connection.status === "active" && (!connection.expiresAt || Date.parse(connection.expiresAt) > Date.now()));
   return {
@@ -360,7 +364,7 @@ export async function approveMcpOAuthConsent(
   assertCsrf(app, request.id, request.userId, request.csrfTokenHash, parsed.csrfToken);
 
   const settings = await app.persistence.getAiConnectorPolicySettings();
-  const oauthClient = await inspectOAuthClient(request.clientId, request.redirectUri);
+  const oauthClient = await inspectOAuthClient(request.clientId, request.redirectUri, new URL(request.resource).origin);
   const client = getMcpClientByKind(oauthClient.identity.clientKind);
   if ((parsed.connectionAction === "replace") !== Boolean(parsed.replacementConnectionId)) {
     throw routeError(400, "mcp_oauth_replacement_target_required", "Select a connection to replace, or choose create without a replacement target");

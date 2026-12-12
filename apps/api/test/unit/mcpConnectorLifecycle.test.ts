@@ -29,6 +29,7 @@ describe("MCP connector registry and lifecycle", () => {
     expect(MCP_CLIENT_REGISTRY.map((client) => client.clientKind)).toEqual([
       "chatgpt_app",
       "claude_ai_connector",
+      "meta_muse_connector",
       "claude_code",
       "codex_cli",
       "gemini_cli",
@@ -54,6 +55,7 @@ describe("MCP connector registry and lifecycle", () => {
       allowedClientKinds: {
         chatgpt_app: false,
         claude_ai_connector: false,
+        meta_muse_connector: false,
         claude_code: false,
         codex_cli: false,
         gemini_cli: false,
@@ -71,7 +73,7 @@ describe("MCP connector registry and lifecycle", () => {
       deploymentEnabled: false,
       publicIssuerConfigured: true,
       enabledClientKindCount: 0,
-      totalClientKindCount: 7,
+      totalClientKindCount: 8,
       highRiskToolsEnabled: false,
       bearerFallbackEnabled: true,
     });

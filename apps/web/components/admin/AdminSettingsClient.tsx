@@ -400,6 +400,7 @@ const MCP_CLIENT_ROWS: Array<{
 }> = [
   { key: "chatgpt_app", label: "ChatGPT / OpenAI Apps", vendor: "OpenAI", tier: "Tier 1" },
   { key: "claude_ai_connector", label: "Claude.ai", vendor: "Anthropic", tier: "Tier 1" },
+  { key: "meta_muse_connector", label: "Meta Muse", vendor: "Meta", tier: "Tier 1" },
   { key: "claude_code", label: "Claude Code", vendor: "Anthropic", tier: "Tier 1" },
   { key: "codex_cli", label: "Codex CLI / IDE", vendor: "OpenAI Codex", tier: "Tier 1" },
   { key: "gemini_cli", label: "Gemini CLI", vendor: "Google", tier: "Tier 2" },
@@ -1341,7 +1342,7 @@ function AdminMcpSettingsPanel({ active }: { active: boolean }) {
           </div>
           <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_260px]">
             <div className="grid gap-3 lg:grid-cols-2">
-              {MCP_CLIENT_ROWS.filter((client) => client.key !== "chatgpt_app" && client.key !== "claude_ai_connector").map((client) => {
+              {MCP_CLIENT_ROWS.filter((client) => client.key !== "chatgpt_app" && client.key !== "claude_ai_connector" && client.key !== "meta_muse_connector").map((client) => {
                 const checked = settings.bearerFallback.allowedClientKinds.includes(client.key);
                 return (
                   <label key={`bearer-${client.key}`} className="flex min-w-0 items-center justify-between gap-4 rounded-xl border border-slate-200 px-4 py-3 text-sm">

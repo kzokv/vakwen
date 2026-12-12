@@ -209,7 +209,7 @@ export async function hideAiConnectorHistory(id: string): Promise<AiConnectorCon
 }
 
 export async function createAiConnectorBearer(input: {
-  clientKind: Exclude<AiConnectorClientKind, "chatgpt_app" | "claude_ai_connector">;
+  clientKind: Exclude<AiConnectorClientKind, "chatgpt_app" | "claude_ai_connector" | "meta_muse_connector">;
   displayName: string;
   scopes: AiConnectorScope[];
   lifetimeDays: number;

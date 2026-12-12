@@ -11,6 +11,7 @@ import { isIP } from "node:net";
 import { z } from "zod";
 import type { AiConnectorClientKind, AiConnectorVendor } from "@vakwen/shared-types";
 import { routeError } from "../lib/routeError.js";
+import { isMuseClientId, museClientMetadata } from "./museClient.js";
 
 const CLIENT_METADATA_FETCH_TIMEOUT_MS = 3_000;
 const CLIENT_METADATA_MAX_BYTES = 64 * 1024;
@@ -393,8 +394,9 @@ export async function validateOAuthClient(clientId: string, redirectUri: string)
   }
 }
 
-export async function inspectOAuthClient(clientId: string, redirectUri?: string): Promise<InspectedOAuthClient> {
-  const metadata = await fetchClientMetadataDocument(clientId);
+export async function inspectOAuthClient(clientId: string, redirectUri?: string, issuer?: string): Promise<InspectedOAuthClient> {
+  const muse = issuer !== undefined && isMuseClientId(clientId, issuer);
+  const metadata = muse ? museClientMetadata(clientId) : await fetchClientMetadataDocument(clientId);
   if (metadata) {
     validateClientMetadataBasics(metadata, clientId);
     if (redirectUri && !metadata.redirect_uris.includes(redirectUri)) {
@@ -402,7 +404,7 @@ export async function inspectOAuthClient(clientId: string, redirectUri?: string)
     }
   }
   return {
-    identity: detectOAuthClientIdentity(clientId, metadata),
+    identity: muse ? { clientKind: "meta_muse_connector", vendor: "meta", label: "Meta Muse" } : detectOAuthClientIdentity(clientId, metadata),
     metadata,
   };
 }
@@ -540,7 +542,9 @@ export async function validateOAuthTokenClient(
   body: OAuthTokenClientAuthInput,
   tokenEndpoint: string,
 ): Promise<void> {
-  const metadata = await fetchClientMetadataDocument(body.client_id);
+  const metadata = isMuseClientId(body.client_id, new URL(tokenEndpoint).origin)
+    ? museClientMetadata(body.client_id)
+    : await fetchClientMetadataDocument(body.client_id);
   if (!metadata) {
     if (body.client_assertion || body.client_assertion_type) {
       throw routeError(400, "invalid_client", "Client assertion requires URL client metadata");

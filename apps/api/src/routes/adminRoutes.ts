@@ -419,6 +419,7 @@ const aiConnectorPolicySettingsPatchSchema = z
       .object({
         chatgpt_app: z.boolean().optional(),
         claude_ai_connector: z.boolean().optional(),
+        meta_muse_connector: z.boolean().optional(),
         claude_code: z.boolean().optional(),
         codex_cli: z.boolean().optional(),
         gemini_cli: z.boolean().optional(),
