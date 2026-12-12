@@ -10,6 +10,10 @@ export class CapitalReductionReviewAssert extends BaseAssert {
   private checkpoints = new Map<string, unknown>();
   private get uid(): string { if (!this.userId) throw new Error("Synthetic identity required"); return this.userId; }
   @Step()
+  async regionWasRetained(id: string): Promise<void> {
+    await expect(this._instance.elements.testId(id)).toHaveAttribute("data-e2e-region-mark", "retained");
+  }
+  @Step()
   async comparison(region: string, reference: string, metric: keyof typeof reviewLabels.en, before: number | string, after: number | string, locale: ReviewLocale = "en", inspection = false): Promise<void> {
     const page = inspection ? this._instance.inspection : this._instance;
     if (!page) throw new Error("Actual server preview inspection tab required");

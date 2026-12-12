@@ -12,6 +12,10 @@ _Avoid_: Posted account adjustment, settlement receipt
 The application of a capital reduction to one brokerage account's eligible holding, with its own confirmed quantities, receipts, fees, and reconciliation status.
 _Avoid_: Company-wide posting, automatic adjustment of every holding
 
+**Capital Reduction History**:
+A portfolio's record of registered capital reductions for a security it still held immediately before conversion. It includes the total shares held at that point and the old shares' last unadjusted closing price and trading date.
+_Avoid_: Market-wide capital reduction history
+
 **Capital Reduction Amendment**:
 An explicitly confirmed correction to a posted account capital reduction that preserves the prior version, the reason for correction, and who made it.
 _Avoid_: Silent overwrite, replacement trade

@@ -45,6 +45,7 @@ import {
   getHoldingsQuoteStatusLabel,
 } from "../../../components/holdings/HoldingsDataHealth";
 import { HoldingActionDetail } from "../../../components/holdings/HoldingActionDetail";
+import { CapitalReductionHistoryCard } from "../../../features/capital-reduction/CapitalReductionHistoryCard";
 import { CapitalReductionPanel } from "../../../features/capital-reduction/CapitalReductionPanel";
 import { PriceStateChip } from "../../../components/holdings/PriceStateChip";
 import { holdingsFinanceSurfaceClass, holdingsFinanceToneClass, holdingsWarningBadgeClassName } from "../../../components/holdings/holdingsStyle";
@@ -645,6 +646,7 @@ export function TickerHistoryClient({
     openQuickActions,
     reportingCurrency,
     sharedContextPermissions,
+    contextRefreshSignal,
   } = useAppShellData();
   const tickerDetailsProvisionalCacheScope = analysisContextActive
     ? `analysis-provisional:${analysisIncludeProvisional ? "include" : "exclude"}`
@@ -822,6 +824,7 @@ export function TickerHistoryClient({
     return () => window.clearInterval(timer);
   }, [refreshDetails, shouldPollTickerPrices, tickerOpenMarketPollMs]);
 
+  const [capitalReductionRefreshSignal, setCapitalReductionRefreshSignal] = useState(0);
   const refresh = useCallback(async () => {
     const nextTransactions = await fetchTransactionHistory({
       ticker,
@@ -846,6 +849,7 @@ export function TickerHistoryClient({
     detailsStateRef.current = nextDetails;
     setDetailsState(nextDetails);
     writeRouteDtoCache(tickerDetailsCacheKey, nextDetails, TICKER_DETAILS_CACHE_TTL_MS);
+    setCapitalReductionRefreshSignal((value) => value + 1);
     router.refresh();
   }, [analysisIncludeProvisional, instrument, router, ticker, tickerChartRequest.endDate, tickerChartRequest.range, tickerChartRequest.startDate, tickerDetailsCacheKey, transactionAccountFilter, transactionAccountIdsFilter, transactionMarketFilter]);
 
@@ -1193,6 +1197,7 @@ export function TickerHistoryClient({
       if (event.type === "repair_complete") {
         setRepairInProgress(false);
         setRepairMessage(dict.tickerHistory.repairToastCompleted);
+        setCapitalReductionRefreshSignal((value) => value + 1);
         const now = new Date();
         const nowIso = now.toISOString();
         const optimisticAvailableAt = new Date(now.getTime() + 60 * 60_000).toISOString();
@@ -1235,7 +1240,15 @@ export function TickerHistoryClient({
               </span>
             )}
           </div>
-          <Button type="button" variant="secondary" onClick={() => { void refreshDetails(); }} disabled={isDetailsLoading}>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              setCapitalReductionRefreshSignal((value) => value + 1);
+              void refreshDetails();
+            }}
+            disabled={isDetailsLoading}
+          >
             {dict.tickerHistory.refreshTicker}
           </Button>
         </div>
@@ -1452,201 +1465,213 @@ export function TickerHistoryClient({
           </TabsList>
 
           <TabsContent value="overview" className="mt-0 grid gap-6 lg:grid-cols-[minmax(0,1.7fr)_minmax(300px,0.9fr)]">
-            <Card className="rounded-[28px] border-slate-200 bg-white/94 p-5 shadow-[0_18px_34px_rgba(148,163,184,0.12)]" data-testid="ticker-detail-chart">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <p className="text-[11px] uppercase tracking-[0.18em] text-muted-foreground">{chartTitle}</p>
-                  <h2 className="mt-2 text-xl font-semibold text-slate-950">{chartSubtitle}</h2>
+            <div className="grid min-w-0 content-start gap-6">
+              <Card className="rounded-[28px] border-slate-200 bg-white/94 p-5 shadow-[0_18px_34px_rgba(148,163,184,0.12)]" data-testid="ticker-detail-chart">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <p className="text-[11px] uppercase tracking-[0.18em] text-muted-foreground">{chartTitle}</p>
+                    <h2 className="mt-2 text-xl font-semibold text-slate-950">{chartSubtitle}</h2>
+                  </div>
+                  <div className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-600">
+                    {detailsState.identity.currency}
+                  </div>
                 </div>
-                <div className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-600">
-                  {detailsState.identity.currency}
-                </div>
-              </div>
-              <div className="mt-5 flex flex-col gap-3">
-                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
-                  <span className="text-xs font-medium text-slate-500">{dict.tickerHistory.chartRangeLabel}</span>
-                  <Select
-                    value={tickerChartSelection}
-                    onValueChange={(value) => {
-                      if (isTickerRangeControl(value)) selectTickerChartRange(value);
-                    }}
-                  >
-                    <SelectTrigger
-                      aria-label={dict.tickerHistory.chartRangeLabel}
-                      className="w-full sm:hidden"
-                      data-testid="ticker-chart-range-select"
+                <div className="mt-5 flex flex-col gap-3">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+                    <span className="text-xs font-medium text-slate-500">{dict.tickerHistory.chartRangeLabel}</span>
+                    <Select
+                      value={tickerChartSelection}
+                      onValueChange={(value) => {
+                        if (isTickerRangeControl(value)) selectTickerChartRange(value);
+                      }}
                     >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {TICKER_RANGE_ITEMS.map((rangeItem) => (
-                          <SelectItem key={rangeItem} value={rangeItem}>
-                            {formatTickerChartRangeLabel(dict, rangeItem)}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <ToggleGroup
-                    type="single"
-                    aria-label={dict.tickerHistory.chartRangeLabel}
-                    value={tickerChartSelection}
-                    onValueChange={(value) => {
-                      if (isTickerRangeControl(value)) selectTickerChartRange(value);
-                    }}
-                    className="hidden flex-wrap justify-start sm:flex"
-                    data-testid="ticker-chart-range-controls"
-                  >
-                    {TICKER_RANGE_ITEMS.map((rangeItem) => (
-                      <ToggleGroupItem key={rangeItem} value={rangeItem}>
-                        {formatTickerChartRangeLabel(dict, rangeItem)}
-                      </ToggleGroupItem>
-                    ))}
-                  </ToggleGroup>
-                </div>
-                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
-                  <span className="text-xs font-medium text-slate-500">{dict.tickerHistory.chartMetricLabel}</span>
-                  <ToggleGroup
-                    type="single"
-                    aria-label={dict.tickerHistory.chartMetricLabel}
-                    value={tickerChartMetric}
-                    onValueChange={(value) => {
-                      if (value === "price" || value === "unrealizedPnl") setTickerChartMetric(value);
-                    }}
-                    className="flex flex-wrap justify-start"
-                    data-testid="ticker-chart-metric-controls"
-                  >
-                    <ToggleGroupItem value="price">{dict.tickerHistory.currentPriceLabel}</ToggleGroupItem>
-                    <ToggleGroupItem value="unrealizedPnl">{dict.tickerHistory.unrealizedPnlLabel}</ToggleGroupItem>
-                  </ToggleGroup>
-                  {analysisContextActive ? (
-                    <div className="flex flex-wrap gap-1 text-xs text-slate-600">
-                      <Badge variant="secondary">{dict.tickerHistory.analysisSourceLabel}</Badge>
-                      {activeChartResolvedStartDate && activeChartResolvedEndDate ? (
-                        <Badge variant="secondary">{activeChartResolvedStartDate} - {activeChartResolvedEndDate}</Badge>
-                      ) : null}
-                      {transactionAccountFilter ? <Badge variant="secondary">{dict.tickerHistory.analysisAccountCountLabel}</Badge> : null}
-                      {!transactionAccountFilter && transactionAccountIdsFilter?.length ? (
-                        <Badge variant="secondary">
-                          {formatTickerChartMessage(dict.tickerHistory.analysisAccountsCountLabel, { count: String(transactionAccountIdsFilter.length) })}
-                        </Badge>
-                      ) : null}
-                      <Button type="button" variant="ghost" size="sm" onClick={clearAnalysisContext}>
-                        {dict.tickerHistory.clearAnalysisRangeLabel}
+                      <SelectTrigger
+                        aria-label={dict.tickerHistory.chartRangeLabel}
+                        className="w-full sm:hidden"
+                        data-testid="ticker-chart-range-select"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {TICKER_RANGE_ITEMS.map((rangeItem) => (
+                            <SelectItem key={rangeItem} value={rangeItem}>
+                              {formatTickerChartRangeLabel(dict, rangeItem)}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                    <ToggleGroup
+                      type="single"
+                      aria-label={dict.tickerHistory.chartRangeLabel}
+                      value={tickerChartSelection}
+                      onValueChange={(value) => {
+                        if (isTickerRangeControl(value)) selectTickerChartRange(value);
+                      }}
+                      className="hidden flex-wrap justify-start sm:flex"
+                      data-testid="ticker-chart-range-controls"
+                    >
+                      {TICKER_RANGE_ITEMS.map((rangeItem) => (
+                        <ToggleGroupItem key={rangeItem} value={rangeItem}>
+                          {formatTickerChartRangeLabel(dict, rangeItem)}
+                        </ToggleGroupItem>
+                      ))}
+                    </ToggleGroup>
+                  </div>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+                    <span className="text-xs font-medium text-slate-500">{dict.tickerHistory.chartMetricLabel}</span>
+                    <ToggleGroup
+                      type="single"
+                      aria-label={dict.tickerHistory.chartMetricLabel}
+                      value={tickerChartMetric}
+                      onValueChange={(value) => {
+                        if (value === "price" || value === "unrealizedPnl") setTickerChartMetric(value);
+                      }}
+                      className="flex flex-wrap justify-start"
+                      data-testid="ticker-chart-metric-controls"
+                    >
+                      <ToggleGroupItem value="price">{dict.tickerHistory.currentPriceLabel}</ToggleGroupItem>
+                      <ToggleGroupItem value="unrealizedPnl">{dict.tickerHistory.unrealizedPnlLabel}</ToggleGroupItem>
+                    </ToggleGroup>
+                    {analysisContextActive ? (
+                      <div className="flex flex-wrap gap-1 text-xs text-slate-600">
+                        <Badge variant="secondary">{dict.tickerHistory.analysisSourceLabel}</Badge>
+                        {activeChartResolvedStartDate && activeChartResolvedEndDate ? (
+                          <Badge variant="secondary">{activeChartResolvedStartDate} - {activeChartResolvedEndDate}</Badge>
+                        ) : null}
+                        {transactionAccountFilter ? <Badge variant="secondary">{dict.tickerHistory.analysisAccountCountLabel}</Badge> : null}
+                        {!transactionAccountFilter && transactionAccountIdsFilter?.length ? (
+                          <Badge variant="secondary">
+                            {formatTickerChartMessage(dict.tickerHistory.analysisAccountsCountLabel, { count: String(transactionAccountIdsFilter.length) })}
+                          </Badge>
+                        ) : null}
+                        <Button type="button" variant="ghost" size="sm" onClick={clearAnalysisContext}>
+                          {dict.tickerHistory.clearAnalysisRangeLabel}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                  {tickerChartSelection === "CUSTOM" ? (
+                    <div className="flex flex-wrap items-end gap-2" data-testid="ticker-chart-custom-range">
+                      <label className="grid gap-1 text-xs text-slate-500">
+                        <span>{dict.tickerHistory.chartCustomStartLabel}</span>
+                        <Input type="date" value={customStartDate} onChange={(event) => setCustomStartDate(event.target.value)} className="h-9 w-[150px]" />
+                      </label>
+                      <label className="grid gap-1 text-xs text-slate-500">
+                        <span>{dict.tickerHistory.chartCustomEndLabel}</span>
+                        <Input type="date" value={customEndDate} onChange={(event) => setCustomEndDate(event.target.value)} className="h-9 w-[150px]" />
+                      </label>
+                      <Button type="button" variant="secondary" onClick={applyCustomTickerChartRange}>
+                        {dict.tickerHistory.chartApplyCustomRange}
                       </Button>
                     </div>
                   ) : null}
-                </div>
-                {tickerChartSelection === "CUSTOM" ? (
-                  <div className="flex flex-wrap items-end gap-2" data-testid="ticker-chart-custom-range">
-                    <label className="grid gap-1 text-xs text-slate-500">
-                      <span>{dict.tickerHistory.chartCustomStartLabel}</span>
-                      <Input type="date" value={customStartDate} onChange={(event) => setCustomStartDate(event.target.value)} className="h-9 w-[150px]" />
-                    </label>
-                    <label className="grid gap-1 text-xs text-slate-500">
-                      <span>{dict.tickerHistory.chartCustomEndLabel}</span>
-                      <Input type="date" value={customEndDate} onChange={(event) => setCustomEndDate(event.target.value)} className="h-9 w-[150px]" />
-                    </label>
-                    <Button type="button" variant="secondary" onClick={applyCustomTickerChartRange}>
-                      {dict.tickerHistory.chartApplyCustomRange}
-                    </Button>
-                  </div>
-                ) : null}
-                {tickerChartError ? <p className="text-sm text-destructive">{tickerChartError}</p> : null}
-                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
-                  <span className="text-xs font-medium text-slate-500">{dict.tickerHistory.chartTimelineLabel}</span>
-                  <Select
-                    value={tickerTimelineMode}
-                    onValueChange={(value) => {
-                      if (value === "auto" || value === "day" || value === "week" || value === "month" || value === "year") {
-                        setTickerTimelineMode(value);
-                      }
-                    }}
-                  >
-                    <SelectTrigger
-                      aria-label={dict.tickerHistory.chartTimelineLabel}
-                      className="w-full sm:hidden"
-                      data-testid="ticker-chart-timeline-select"
+                  {tickerChartError ? <p className="text-sm text-destructive">{tickerChartError}</p> : null}
+                  <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
+                    <span className="text-xs font-medium text-slate-500">{dict.tickerHistory.chartTimelineLabel}</span>
+                    <Select
+                      value={tickerTimelineMode}
+                      onValueChange={(value) => {
+                        if (value === "auto" || value === "day" || value === "week" || value === "month" || value === "year") {
+                          setTickerTimelineMode(value);
+                        }
+                      }}
                     >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        <SelectItem value="auto">{dict.reports.timelineAuto}</SelectItem>
-                        <SelectItem value="day">{dict.reports.timelineDay}</SelectItem>
-                        <SelectItem value="week">{dict.reports.timelineWeek}</SelectItem>
-                        <SelectItem value="month">{dict.reports.timelineMonth}</SelectItem>
-                        <SelectItem value="year">{dict.reports.timelineYear}</SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                  <ToggleGroup
-                    type="single"
-                    aria-label={dict.tickerHistory.chartTimelineLabel}
-                    value={tickerTimelineMode}
-                    onValueChange={(value) => {
-                      if (value === "auto" || value === "day" || value === "week" || value === "month" || value === "year") {
-                        setTickerTimelineMode(value);
-                      }
-                    }}
-                    className="hidden flex-wrap justify-start sm:flex"
-                    data-testid="ticker-chart-timeline-controls"
-                  >
-                    <ToggleGroupItem value="auto">{dict.reports.timelineAuto}</ToggleGroupItem>
-                    <ToggleGroupItem value="day">{dict.reports.timelineDay}</ToggleGroupItem>
-                    <ToggleGroupItem value="week">{dict.reports.timelineWeek}</ToggleGroupItem>
-                    <ToggleGroupItem value="month">{dict.reports.timelineMonth}</ToggleGroupItem>
-                    <ToggleGroupItem value="year">{dict.reports.timelineYear}</ToggleGroupItem>
-                  </ToggleGroup>
+                      <SelectTrigger
+                        aria-label={dict.tickerHistory.chartTimelineLabel}
+                        className="w-full sm:hidden"
+                        data-testid="ticker-chart-timeline-select"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          <SelectItem value="auto">{dict.reports.timelineAuto}</SelectItem>
+                          <SelectItem value="day">{dict.reports.timelineDay}</SelectItem>
+                          <SelectItem value="week">{dict.reports.timelineWeek}</SelectItem>
+                          <SelectItem value="month">{dict.reports.timelineMonth}</SelectItem>
+                          <SelectItem value="year">{dict.reports.timelineYear}</SelectItem>
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                    <ToggleGroup
+                      type="single"
+                      aria-label={dict.tickerHistory.chartTimelineLabel}
+                      value={tickerTimelineMode}
+                      onValueChange={(value) => {
+                        if (value === "auto" || value === "day" || value === "week" || value === "month" || value === "year") {
+                          setTickerTimelineMode(value);
+                        }
+                      }}
+                      className="hidden flex-wrap justify-start sm:flex"
+                      data-testid="ticker-chart-timeline-controls"
+                    >
+                      <ToggleGroupItem value="auto">{dict.reports.timelineAuto}</ToggleGroupItem>
+                      <ToggleGroupItem value="day">{dict.reports.timelineDay}</ToggleGroupItem>
+                      <ToggleGroupItem value="week">{dict.reports.timelineWeek}</ToggleGroupItem>
+                      <ToggleGroupItem value="month">{dict.reports.timelineMonth}</ToggleGroupItem>
+                      <ToggleGroupItem value="year">{dict.reports.timelineYear}</ToggleGroupItem>
+                    </ToggleGroup>
+                  </div>
+                  {tickerChartMetric === "price" && (currentChartMetadata.truncated.startDate || currentChartMetadata.truncated.endDate) ? (
+                    <p className="text-sm text-warning">
+                      {formatTickerChartMessage(dict.tickerHistory.chartTruncatedNote, {
+                        start: currentChartMetadata.resolved.startDate ?? "-",
+                        end: currentChartMetadata.resolved.endDate ?? "-",
+                      })}
+                    </p>
+                  ) : null}
+                  {tickerChartMetric === "price" && downsampledPriceChart.downsampled ? (
+                    <p className="text-sm text-slate-500">
+                      {formatTickerChartMessage(dict.tickerHistory.chartDownsampledNote, {
+                        shown: String(downsampledPriceChart.points.length),
+                        total: String(downsampledPriceChart.total),
+                      })}
+                    </p>
+                  ) : null}
                 </div>
-                {tickerChartMetric === "price" && (currentChartMetadata.truncated.startDate || currentChartMetadata.truncated.endDate) ? (
-                  <p className="text-sm text-warning">
-                    {formatTickerChartMessage(dict.tickerHistory.chartTruncatedNote, {
-                      start: currentChartMetadata.resolved.startDate ?? "-",
-                      end: currentChartMetadata.resolved.endDate ?? "-",
-                    })}
-                  </p>
-                ) : null}
-                {tickerChartMetric === "price" && downsampledPriceChart.downsampled ? (
-                  <p className="text-sm text-slate-500">
-                    {formatTickerChartMessage(dict.tickerHistory.chartDownsampledNote, {
-                      shown: String(downsampledPriceChart.points.length),
-                      total: String(downsampledPriceChart.total),
-                    })}
-                  </p>
-                ) : null}
-              </div>
-              <div className="mt-6 h-[320px]">
-                {tickerChartMetric === "unrealizedPnl" ? (
-                  isUnrealizedPnlChartLoading ? (
+                <div className="mt-6 h-[320px]">
+                  {tickerChartMetric === "unrealizedPnl" ? (
+                    isUnrealizedPnlChartLoading ? (
+                      <ChartEmptyState>{dict.tickerHistory.priceChartLoadingState}</ChartEmptyState>
+                    ) : isUnrealizedPnlChartEmpty ? (
+                      <ChartEmptyState>{dict.tickerHistory.unrealizedPnlEmptyState}</ChartEmptyState>
+                    ) : (
+                      <UnrealizedPnlChart
+                        axis={pnlChartAxis}
+                        currency={unrealizedPnlChartCurrency}
+                        data={pnlChartData}
+                        dict={dict}
+                        locale={locale}
+                      />
+                    )
+                  ) : isPriceChartLoading ? (
                     <ChartEmptyState>{dict.tickerHistory.priceChartLoadingState}</ChartEmptyState>
-                  ) : isUnrealizedPnlChartEmpty ? (
-                    <ChartEmptyState>{dict.tickerHistory.unrealizedPnlEmptyState}</ChartEmptyState>
+                  ) : isPriceChartEmpty ? (
+                    <ChartEmptyState>{dict.tickerHistory.priceChartEmptyState}</ChartEmptyState>
                   ) : (
-                    <UnrealizedPnlChart
-                      axis={pnlChartAxis}
-                      currency={unrealizedPnlChartCurrency}
-                      data={pnlChartData}
+                    <PriceVsAverageCostChart
+                      axis={priceChartAxis}
+                      currency={currency}
+                      data={priceChartData}
                       dict={dict}
                       locale={locale}
                     />
-                  )
-                ) : isPriceChartLoading ? (
-                  <ChartEmptyState>{dict.tickerHistory.priceChartLoadingState}</ChartEmptyState>
-                ) : isPriceChartEmpty ? (
-                  <ChartEmptyState>{dict.tickerHistory.priceChartEmptyState}</ChartEmptyState>
-                ) : (
-                  <PriceVsAverageCostChart
-                    axis={priceChartAxis}
-                    currency={currency}
-                    data={priceChartData}
-                    dict={dict}
-                    locale={locale}
-                  />
-                )}
-              </div>
-            </Card>
+                  )}
+                </div>
+              </Card>
+              {detailsState.identity.marketCode === "TW" ? (
+                <CapitalReductionHistoryCard
+                  ticker={ticker}
+                  locale={locale}
+                  sessionUserId={sessionUserId}
+                  portfolioScope={getRouteDtoContextScope(sessionUserId)}
+                  contextRefreshSignal={contextRefreshSignal}
+                  refreshSignal={capitalReductionRefreshSignal}
+                />
+              ) : null}
+            </div>
 
             <div className="grid gap-6">
               <Card className="rounded-[28px] border-slate-200 bg-white/94 p-5 shadow-[0_18px_34px_rgba(148,163,184,0.12)]">

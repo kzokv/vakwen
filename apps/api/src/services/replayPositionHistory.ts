@@ -486,6 +486,11 @@ export function buildReplayLotsBeforeBoundary(
   trades: readonly ReplayLotTradeInput[],
   positionActions: readonly PositionAction[],
   boundary: ReplayBoundary,
+  options: {
+    /** On the boundary day, only observed times strictly before conversion qualify. */
+    strictEffectiveTime?: boolean;
+    applyAction?: typeof applyPositionActionToLots;
+  } = {},
 ): Lot[] {
   let lots: Lot[] = [];
   const reversedTradeIds = new Set(
@@ -512,13 +517,23 @@ export function buildReplayLotsBeforeBoundary(
       ) {
         return false;
       }
+      if (options.strictEffectiveTime) {
+        const date = entry.kind === "trade" ? entry.trade.tradeDate : entry.action.actionDate;
+        const timestamp = entry.kind === "trade" ? entry.trade.tradeTimestamp : entry.action.actionTimestamp;
+        if (date !== boundary.tradeDate) return date < boundary.tradeDate;
+        if (!timestamp || !boundary.tradeTimestamp) return false;
+        // Date-only trades persist midnight UTC for booking order. That
+        // indistinguishable instant cannot establish a same-day execution time.
+        if (entry.kind === "trade" && compareAccountingTimestamps(timestamp, `${date}T00:00:00.000Z`) === 0) return false;
+        return compareAccountingTimestamps(timestamp, boundary.tradeTimestamp) < 0;
+      }
       return compareReplayEntriesWithBoundary(entry, { kind: "boundary", boundary }) < 0;
     })
     .sort(compareReplayEntriesWithBoundary);
 
   for (const entry of stream) {
     if (entry.kind === "action") {
-      lots = applyPositionActionToLots(lots, entry.action);
+      lots = (options.applyAction ?? applyPositionActionToLots)(lots, entry.action);
       continue;
     }
 
