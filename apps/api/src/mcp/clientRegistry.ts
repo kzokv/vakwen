@@ -52,7 +52,7 @@ export const MCP_CLIENT_REGISTRY: readonly McpClientRegistryEntry[] = [
     legacyProvider: "chatgpt",
     supportedAuthModes: ["oauth"],
     defaultAuthMode: "oauth",
-    capabilities: ["oauth"],
+    capabilities: ["oauth", "deep_link_fallback"],
     defaultDisplayName: "Meta Muse",
     docsUrl: "https://www.meta.com/en-gb/help/superintelligence/1687253048996149/",
   },

@@ -390,7 +390,7 @@ export async function registerMcpRoutes(
         sourceIp: pending.sourceIp,
         userAgent: pending.userAgent,
         metadata: {
-          source: auth.connection?.provider === "chatgpt" ? "chatgpt_component" : "mcp_tool",
+          source: auth.connection?.clientKind === "chatgpt_app" ? "chatgpt_component" : "mcp_tool",
           ...(requestedContextUserId ? { requestedPortfolioContextUserId: requestedContextUserId } : {}),
         },
       });

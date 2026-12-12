@@ -4217,6 +4217,9 @@ describePostgres("postgres migrations", () => {
       VALUES ('muse-a','muse-user','chatgpt','openai','chatgpt_app','oauth','ChatGPT','active',$1),
         ('muse-b','muse-user','chatgpt','openai','chatgpt_app','oauth','My Muse','revoked',$1),
         ('chatgpt','chatgpt-user','chatgpt','openai','chatgpt_app','oauth','ChatGPT','active','chatgpt')`, [clientId]);
+    await pool.query(`UPDATE ai_connector_connections
+      SET capabilities = ARRAY['oauth','widgets','interactive_ops','deep_link_fallback']
+      WHERE id = 'muse-a'`);
     await pool.query(`INSERT INTO ai_connector_credentials
       (id,connection_id,credential_type,token_hash,oauth_client_id)
       VALUES ('muse-refresh','muse-a','oauth_refresh_token','muse-refresh-hash',$1)`, [clientId]);
@@ -4231,6 +4234,8 @@ describePostgres("postgres migrations", () => {
       { id: "muse-b", vendor: "meta", client_kind: "meta_muse_connector", display_name: "My Muse", status: "revoked", oauth_client_id: clientId },
     ]);
     expect((await pool.query(`SELECT * FROM ai_connector_credentials WHERE id = 'muse-refresh'`)).rows).toEqual(credentials.rows);
+    expect((await pool.query(`SELECT capabilities FROM ai_connector_connections WHERE id = 'muse-a'`)).rows)
+      .toEqual([{ capabilities: ["oauth", "deep_link_fallback"] }]);
   });
 
   it("migrations 095-098: backfill legacy AI connector identity without requiring reconnect", async () => {

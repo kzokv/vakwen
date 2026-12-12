@@ -49,6 +49,7 @@ END $$;
 UPDATE ai_connector_connections AS connection
 SET vendor = 'meta',
     client_kind = 'meta_muse_connector',
+    capabilities = array_remove(array_remove(capabilities, 'widgets'), 'interactive_ops'),
     display_name = CASE
       WHEN display_name = 'ChatGPT' THEN 'Meta Muse'
       WHEN display_name = 'ChatGPT · ' || connection.id THEN 'Meta Muse · ' || connection.id
