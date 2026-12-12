@@ -906,6 +906,7 @@ const PUBLIC_ROUTE_KEYS = new Set([
   "GET /.well-known/oauth-protected-resource/mcp",
   "GET /.well-known/oauth-authorization-server",
   "GET /.well-known/oauth-authorization-server/mcp",
+  "GET /.well-known/mcp/clients/muse.json",
   "GET /.well-known/openid-configuration",
   "GET /.well-known/openid-configuration/mcp",
   "GET /oauth/authorize",

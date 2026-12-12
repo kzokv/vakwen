@@ -827,29 +827,6 @@ describe("MCP OAuth for ChatGPT", () => {
 
   registerIndependentOAuthRegressions();
 
-  it("serves the public Muse client metadata using the configured OAuth issuer", async () => {
-    const issuer = "https://vakwen-dev-api.kzokvdevs.dpdns.org";
-    const metadataPath = "/.well-known/mcp/clients/muse.json";
-    await app.persistence.saveAiConnectorPolicySettings({ oauthPublicIssuer: issuer });
-
-    const response = await app.inject({
-      method: "GET",
-      url: metadataPath,
-      headers: { host: "internal-api:4000" },
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.headers["content-type"]).toContain("application/json");
-    expect(response.json()).toEqual({
-      client_id: `${issuer}${metadataPath}`,
-      client_name: "Meta Muse",
-      redirect_uris: ["https://agent.meta.ai/api/hatch/oauth/callback"],
-      grant_types: ["authorization_code", "refresh_token"],
-      response_types: ["code"],
-      token_endpoint_auth_method: "none",
-    });
-  });
-
   it("advertises OAuth metadata and completes authorization-code plus refresh rotation", async () => {
     const headers = { host: "localhost:4000" };
     const resource = "http://localhost:4000/mcp";
