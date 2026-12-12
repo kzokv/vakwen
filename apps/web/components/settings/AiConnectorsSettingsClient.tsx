@@ -75,7 +75,7 @@ type ToolOverrideFilter = "all" | "explicit" | "inherited";
 type ActivityResultFilter = "all" | "ok" | "denied" | "error";
 type HistoryAuthFilter = "all" | "oauth" | "bearer";
 type HistoryEndedFilter = "all" | "7d" | "30d" | "90d";
-type BearerClientKind = Exclude<AiConnectorClientKind, "chatgpt_app" | "claude_ai_connector">;
+type BearerClientKind = Exclude<AiConnectorClientKind, "chatgpt_app" | "claude_ai_connector" | "meta_muse_connector">;
 
 type LocalizedCopy = {
   pageEyebrow: string;
@@ -657,6 +657,7 @@ const SECTION_ORDER: SectionId[] = ["overview", "connect", "connections", "histo
 const CLIENT_REGISTRY: CompatibleAiClientKind[] = [
   "chatgpt_app",
   "claude_ai_connector",
+  "meta_muse_connector",
   "claude_code",
   "codex_cli",
   "gemini_cli",
@@ -830,7 +831,12 @@ function endpointFromSummary(summary: AiConnectorSummaryResponse | null): string
   return summary?.policy.readiness.endpoint ?? "/mcp";
 }
 
-function setupSnippetForClient(clientKind: CompatibleAiClientKind, endpoint: string): string {
+function setupSnippetForClient(clientKind: CompatibleAiClientKind, endpoint: string, locale: "en" | "zh-TW"): string {
+  if (clientKind === "meta_muse_connector") {
+    return locale === "zh-TW"
+      ? `請透過 OAuth 將 ${endpoint} 加入 Muse，作為 Vakwen 自訂 MCP 連線工具。如果 Muse 要求提供 Client ID，請輸入 vakwen-muse。`
+      : `Connect Vakwen as a custom MCP connector at ${endpoint} using OAuth. If Muse asks for a Client ID, enter vakwen-muse.`;
+  }
   if (clientKind === "chatgpt_app") {
     return [
       "MCP URL",
@@ -927,8 +933,8 @@ function accessLogDetailLabel(copy: LocalizedCopy, log: AiConnectorAccessLogDto)
   return `${accessKindLabel(copy, log.accessKind)} · ${formatTime(log.createdAt, copy.never)} · ${log.portfolioContextUserId ? `user:${log.portfolioContextUserId}` : "global"}`;
 }
 
-function isBearerClientKind(clientKind: AiConnectorClientKind): clientKind is Exclude<AiConnectorClientKind, "chatgpt_app"> {
-  return clientKind !== "chatgpt_app";
+function isBearerClientKind(clientKind: AiConnectorClientKind): clientKind is BearerClientKind {
+  return clientKind !== "chatgpt_app" && clientKind !== "claude_ai_connector" && clientKind !== "meta_muse_connector";
 }
 
 function toolHasExplicitOverride(connections: AiConnectorConnectionDto[], toolName: string): boolean {
@@ -1241,7 +1247,7 @@ export function AiConnectorsSettingsClient() {
 
   async function copySetupSnippet(clientKind: CompatibleAiClientKind) {
     try {
-      await navigator.clipboard.writeText(setupSnippetForClient(clientKind, endpointFromSummary(summary)));
+      await navigator.clipboard.writeText(setupSnippetForClient(clientKind, endpointFromSummary(summary), locale));
       setMessage(copy.copied);
       setError("");
     } catch {
@@ -1581,7 +1587,7 @@ export function AiConnectorsSettingsClient() {
                   const allowed = client.clientKind === "claude_ai_connector"
                     ? ((summary?.policy.allowedClientKinds as Record<string, boolean> | undefined)?.claude_ai_connector ?? true)
                     : (summary?.policy.allowedClientKinds[client.clientKind] ?? false);
-                  const bearerClientKind = client.clientKind !== "claude_ai_connector" && isBearerClientKind(client.clientKind)
+                  const bearerClientKind = isBearerClientKind(client.clientKind)
                     ? client.clientKind
                     : null;
                   const allowedBearerScopes = getBearerAllowedScopes(summary?.policy ?? null);
@@ -1649,12 +1655,24 @@ export function AiConnectorsSettingsClient() {
                             <p className="mt-1 break-all font-mono text-sm text-foreground">{endpointFromSummary(summary)}</p>
                           </div>
                           <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-background px-3 py-3 text-xs text-foreground">
-                            <code>{setupSnippetForClient(client.clientKind, endpointFromSummary(summary))}</code>
+                            <code>{setupSnippetForClient(client.clientKind, endpointFromSummary(summary), locale)}</code>
                           </pre>
+                          {client.clientKind === "meta_muse_connector" && endpointFromSummary(summary).startsWith("https://") && (
+                            <div>
+                              <p className="text-xs text-muted-foreground">
+                                {locale === "zh-TW" ? "備用 URL Client ID" : "Alternative URL Client ID"}
+                              </p>
+                              <code className="break-all text-xs">
+                                {new URL("/.well-known/mcp/clients/muse.json", endpointFromSummary(summary)).href}
+                              </code>
+                            </div>
+                          )}
                           <div className="flex flex-wrap gap-2">
                             <Button variant="outline" size="sm" onClick={() => void copySetupSnippet(client.clientKind)}>
                               <Copy className="h-4 w-4" aria-hidden="true" />
-                              {copy.copySnippet}
+                              {client.clientKind === "meta_muse_connector"
+                                ? (locale === "zh-TW" ? "複製 Muse 提示詞" : "Copy Muse prompt")
+                                : copy.copySnippet}
                             </Button>
                             <Button variant="outline" size="sm" asChild>
                               <a href={client.docsUrl} target="_blank" rel="noreferrer">

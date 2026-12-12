@@ -291,6 +291,7 @@ describe("mcp routes", () => {
     expect(settings.allowedClientKinds).toMatchObject({
       chatgpt_app: false,
       claude_ai_connector: false,
+      meta_muse_connector: false,
       claude_code: false,
       codex_cli: false,
       gemini_cli: false,
@@ -1007,8 +1008,8 @@ describe("mcp routes", () => {
         readiness: {
           endpoint: "/mcp",
           deploymentEnabled: true,
-          enabledClientKindCount: 7,
-          totalClientKindCount: 7,
+          enabledClientKindCount: 8,
+          totalClientKindCount: 8,
         },
       },
     });

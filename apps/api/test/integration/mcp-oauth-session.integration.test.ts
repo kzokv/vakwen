@@ -65,6 +65,29 @@ describe("MCP OAuth consent under AUTH_MODE=oauth", () => {
     await app.close();
   });
 
+  it("serves Muse client metadata without a session using the configured OAuth issuer", async () => {
+    const issuer = "https://vakwen-dev-api.kzokvdevs.dpdns.org";
+    const metadataPath = "/.well-known/mcp/clients/muse.json";
+    await app.persistence.saveAiConnectorPolicySettings({ oauthPublicIssuer: issuer });
+
+    const response = await app.inject({
+      method: "GET",
+      url: metadataPath,
+      headers: { host: "internal-api:4000" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toContain("application/json");
+    expect(response.json()).toEqual({
+      client_id: `${issuer}${metadataPath}`,
+      client_name: "Meta Muse",
+      redirect_uris: ["https://agent.meta.ai/api/hatch/oauth/callback"],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    });
+  });
+
   it("bridges ChatGPT authorize through the real session cookie consent flow", async () => {
     const { userId } = await app.persistence.resolveOrCreateUser("google", "chatgpt-oauth-sub", {
       email: "chatgpt-oauth@example.com",

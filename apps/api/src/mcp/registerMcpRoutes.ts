@@ -20,6 +20,7 @@ import {
   registerOpenAiAppsResource,
   setOpenAiAppsMcpTransportCorsHeaders,
 } from "./openAiAppsAdapter.js";
+import { museClientMetadata, MUSE_CLIENT_METADATA_PATH } from "./museClient.js";
 import { DefaultMcpAuthService } from "./auth.js";
 import { adaptMcpToolResultForHost } from "./hostAdapter.js";
 import { routeError } from "../lib/routeError.js";
@@ -29,6 +30,7 @@ import {
   denyMcpOAuthConsent,
   getMcpAuthorizationServerMetadata,
   getMcpOAuthConsentRequest,
+  getMcpOAuthIssuer,
   getMcpProtectedResourceMetadataUrl,
   handleMcpOAuthAuthorize,
   handleMcpOAuthRedirect,
@@ -388,7 +390,7 @@ export async function registerMcpRoutes(
         sourceIp: pending.sourceIp,
         userAgent: pending.userAgent,
         metadata: {
-          source: auth.connection?.provider === "chatgpt" ? "chatgpt_component" : "mcp_tool",
+          source: auth.connection?.clientKind === "chatgpt_app" ? "chatgpt_component" : "mcp_tool",
           ...(requestedContextUserId ? { requestedPortfolioContextUserId: requestedContextUserId } : {}),
         },
       });
@@ -1220,6 +1222,8 @@ export async function registerMcpRoutes(
   app.get("/.well-known/oauth-authorization-server/mcp", async (req) => getMcpAuthorizationServerMetadata(app, req));
   app.get("/.well-known/openid-configuration", async (req) => getMcpAuthorizationServerMetadata(app, req));
   app.get("/.well-known/openid-configuration/mcp", async (req) => getMcpAuthorizationServerMetadata(app, req));
+  app.get(MUSE_CLIENT_METADATA_PATH, async (req) =>
+    museClientMetadata(`${await getMcpOAuthIssuer(app, req)}${MUSE_CLIENT_METADATA_PATH}`));
   app.get("/oauth/authorize", async (req, reply) => handleMcpOAuthAuthorize(app, req, reply));
   app.get("/oauth/redirect", async (req, reply) => handleMcpOAuthRedirect(app, req, reply));
   app.post("/oauth/token", async (req, reply) => handleMcpOAuthToken(app, req, reply));

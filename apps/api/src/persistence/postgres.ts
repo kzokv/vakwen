@@ -678,6 +678,7 @@ function mapAiConnectorPolicySettingsRow(row: {
   allow_self_hosted: boolean;
   allow_chatgpt_app?: boolean;
   allow_claude_ai_connector?: boolean;
+  allow_meta_muse_connector: boolean;
   allow_claude_code?: boolean;
   allow_codex_cli?: boolean;
   allow_gemini_cli?: boolean;
@@ -712,6 +713,7 @@ function mapAiConnectorPolicySettingsRow(row: {
     allowedClientKinds: {
       chatgpt_app: row.allow_chatgpt_app ?? row.allow_chatgpt,
       claude_ai_connector: row.allow_claude_ai_connector ?? row.allow_chatgpt_app ?? row.allow_chatgpt,
+      meta_muse_connector: row.allow_meta_muse_connector,
       claude_code: row.allow_claude_code ?? row.allow_self_hosted,
       codex_cli: row.allow_codex_cli ?? row.allow_self_hosted,
       gemini_cli: row.allow_gemini_cli ?? row.allow_self_hosted,
@@ -3360,6 +3362,7 @@ export class PostgresPersistence implements Persistence {
               allow_self_hosted,
               allow_chatgpt_app,
               allow_claude_ai_connector,
+              allow_meta_muse_connector,
               allow_claude_code,
               allow_codex_cli,
               allow_gemini_cli,
@@ -3401,6 +3404,7 @@ export class PostgresPersistence implements Persistence {
                  allow_self_hosted,
                  allow_chatgpt_app,
                  allow_claude_ai_connector,
+                 allow_meta_muse_connector,
                  allow_claude_code,
                  allow_codex_cli,
                  allow_gemini_cli,
@@ -3452,6 +3456,10 @@ export class PostgresPersistence implements Persistence {
           input.allowedClientKinds?.claude_ai_connector
           ?? input.allowedProviders?.chatgpt
           ?? current.allowedClientKinds.claude_ai_connector,
+        meta_muse_connector:
+          input.allowedClientKinds?.meta_muse_connector
+          ?? input.allowedProviders?.chatgpt
+          ?? current.allowedClientKinds.meta_muse_connector,
         claude_code:
           input.allowedClientKinds?.claude_code
           ?? input.allowedProviders?.self_hosted
@@ -3525,10 +3533,11 @@ export class PostgresPersistence implements Persistence {
          posted_transaction_mutation_batch_limit,
          oauth_public_issuer,
          oauth_redirect_uri_allowlist,
+         allow_meta_muse_connector,
          updated_at
        ) VALUES (
          TRUE, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-         $15, $16::text[], $17, $18, $19::text[], $20, $21, $22, $23, $24, $25, $26::text[], NOW()
+         $15, $16::text[], $17, $18, $19::text[], $20, $21, $22, $23, $24, $25, $26::text[], $27, NOW()
        )
        ON CONFLICT (id) DO UPDATE SET
          enabled = EXCLUDED.enabled,
@@ -3537,6 +3546,7 @@ export class PostgresPersistence implements Persistence {
          allow_self_hosted = EXCLUDED.allow_self_hosted,
          allow_chatgpt_app = EXCLUDED.allow_chatgpt_app,
          allow_claude_ai_connector = EXCLUDED.allow_claude_ai_connector,
+         allow_meta_muse_connector = EXCLUDED.allow_meta_muse_connector,
          allow_claude_code = EXCLUDED.allow_claude_code,
          allow_codex_cli = EXCLUDED.allow_codex_cli,
          allow_gemini_cli = EXCLUDED.allow_gemini_cli,
@@ -3564,6 +3574,7 @@ export class PostgresPersistence implements Persistence {
                  allow_self_hosted,
                  allow_chatgpt_app,
                  allow_claude_ai_connector,
+                 allow_meta_muse_connector,
                  allow_claude_code,
                  allow_codex_cli,
                  allow_gemini_cli,
@@ -3617,6 +3628,7 @@ export class PostgresPersistence implements Persistence {
         next.postedTransactionMutationBatchLimit,
         next.oauthPublicIssuer,
         next.oauthRedirectUriAllowlist,
+        next.allowedClientKinds.meta_muse_connector,
       ],
     );
     return mapAiConnectorPolicySettingsRow(result.rows[0]!);

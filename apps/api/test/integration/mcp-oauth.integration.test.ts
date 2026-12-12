@@ -1161,6 +1161,74 @@ describe("MCP OAuth for ChatGPT", () => {
     expect(connection).toMatchObject({ status: "revoked", revocationReason: "refresh_token_reuse" });
   });
 
+  it("keeps both Muse Client IDs active and refreshes each with its original ID", async () => {
+    const host = "vakwen-dev-api.kzokvdevs.dpdns.org";
+    const issuer = `https://${host}`;
+    const metadataPath = "/.well-known/mcp/clients/muse.json";
+    const urlClientId = `${issuer}${metadataPath}`;
+    const shortClientId = "vakwen-muse";
+    const redirectUri = "https://agent.meta.ai/api/hatch/oauth/callback";
+    const resource = `${issuer}/mcp`;
+    const verifier = "verifier-1234567890123456789012345678901234567890123";
+    const headers = { host };
+    const tokenHeaders = { ...headers, "content-type": "application/x-www-form-urlencoded" };
+    await app.persistence.saveAiConnectorPolicySettings({
+      oauthPublicIssuer: issuer,
+      oauthRedirectUriAllowlist: [redirectUri, "https://example.com/oauth/callback"],
+    });
+
+    const metadata = await app.inject({ remoteAddress: testIp, method: "GET", url: metadataPath, headers });
+    expect(metadata.statusCode).toBe(200);
+    expect(metadata.json()).toMatchObject({ client_id: urlClientId, redirect_uris: [redirectUri] });
+
+    const wrongCallback = await app.inject({ remoteAddress: testIp, method: "GET", headers,
+      url: `/oauth/authorize?${new URLSearchParams({
+        response_type: "code", client_id: shortClientId, redirect_uri: "https://example.com/oauth/callback",
+        resource, code_challenge: codeChallenge(verifier), code_challenge_method: "S256",
+      })}`,
+    });
+    expect(wrongCallback.statusCode).toBe(400);
+
+    const grants = new Map<string, string>();
+    for (const clientId of [urlClientId, shortClientId]) {
+      const request = await createAuthorizationRequest({ headers, resource, verifier, redirectUri, clientId });
+      const consent = await app.inject({ remoteAddress: testIp, method: "GET", url: `/oauth/consent/${request.requestId}`, headers });
+      expect(consent.json()).toMatchObject({ clientId, vendor: "meta", clientKind: "meta_muse_connector", clientLabel: "Meta Muse" });
+      const approval = await app.inject({ remoteAddress: testIp,
+        method: "POST", url: `/oauth/consent/${request.requestId}/approve`, headers,
+        payload: { csrfToken: request.csrfToken, connectionAction: "create", scopes: ["portfolio:mcp_read"] },
+      });
+      expect(approval.statusCode).toBe(200);
+      const callback = await resolveOAuthRedirectBridgeWithOrigin(approval.json().redirectUrl, issuer, host);
+      const exchange = await app.inject({ remoteAddress: testIp,
+        method: "POST", url: "/oauth/token", headers: tokenHeaders,
+        payload: form({
+          grant_type: "authorization_code", code: String(callback.searchParams.get("code")),
+          redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier, resource,
+        }),
+      });
+      expect(exchange.statusCode).toBe(200);
+      grants.set(clientId, exchange.json().refresh_token);
+    }
+
+    const connections = await app.inject({ remoteAddress: testIp, method: "GET", url: "/ai/connectors/summary", headers });
+    expect(connections.statusCode).toBe(200);
+    expect(connections.json().connections).toEqual([
+      expect.objectContaining({ vendor: "meta", clientKind: "meta_muse_connector", status: "active" }),
+      expect.objectContaining({ vendor: "meta", clientKind: "meta_muse_connector", status: "active" }),
+    ]);
+    const refresh = (clientId: string, refreshToken: string) => app.inject({ remoteAddress: testIp,
+      method: "POST", url: "/oauth/token", headers: tokenHeaders,
+      payload: form({ grant_type: "refresh_token", client_id: clientId, refresh_token: refreshToken, resource }),
+    });
+    expect((await refresh(shortClientId, grants.get(urlClientId)!)).statusCode).toBe(400);
+    const replacement = await refresh(urlClientId, grants.get(urlClientId)!);
+    expect(replacement.statusCode).toBe(200);
+    expect((await refresh(shortClientId, grants.get(urlClientId)!)).statusCode).toBe(400);
+    expect((await refresh(urlClientId, replacement.json().refresh_token)).statusCode).toBe(200);
+    expect((await refresh(shortClientId, grants.get(shortClientId)!)).statusCode).toBe(200);
+  });
+
   it("advertises and returns the OAuth authorization response issuer for HTTPS ChatGPT callbacks", async () => {
     const issuer = "https://vakwen-dev-api.kzokvdevs.dpdns.org";
     const host = "vakwen-dev-api.kzokvdevs.dpdns.org";

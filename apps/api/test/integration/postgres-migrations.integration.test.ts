@@ -4208,6 +4208,36 @@ describePostgres("postgres migrations", () => {
     await expect(pool.query(`CREATE UNIQUE INDEX forbidden_legacy_rollback ON ai_connector_connections(user_id,vendor,client_kind,auth_mode) WHERE status='active'`)).rejects.toMatchObject({ code: "23505" });
   });
 
+  it("migration 125: recognizes existing Muse grants while preserving labels and OAuth credentials", async () => {
+    await applyMigrationFiles(await getNumberedMigrationsBefore("125_meta_muse_oauth_client.sql"));
+    const clientId = "https://vakwen-dev-api.kzokvdevs.dpdns.org/.well-known/mcp/clients/muse.json";
+    await pool.query(`INSERT INTO users (id, email) VALUES ('muse-user', 'muse@example.com'), ('chatgpt-user', 'chatgpt@example.com')`);
+    await pool.query(`INSERT INTO ai_connector_connections
+      (id,user_id,provider,vendor,client_kind,auth_mode,display_name,status,oauth_client_id)
+      VALUES ('muse-a','muse-user','chatgpt','openai','chatgpt_app','oauth','ChatGPT','active',$1),
+        ('muse-b','muse-user','chatgpt','openai','chatgpt_app','oauth','My Muse','revoked',$1),
+        ('chatgpt','chatgpt-user','chatgpt','openai','chatgpt_app','oauth','ChatGPT','active','chatgpt')`, [clientId]);
+    await pool.query(`UPDATE ai_connector_connections
+      SET capabilities = ARRAY['oauth','widgets','interactive_ops','deep_link_fallback']
+      WHERE id = 'muse-a'`);
+    await pool.query(`INSERT INTO ai_connector_credentials
+      (id,connection_id,credential_type,token_hash,oauth_client_id)
+      VALUES ('muse-refresh','muse-a','oauth_refresh_token','muse-refresh-hash',$1)`, [clientId]);
+    const credentials = await pool.query(`SELECT * FROM ai_connector_credentials WHERE id = 'muse-refresh'`);
+
+    await applyMigrationFiles(["125_meta_muse_oauth_client.sql", "125_meta_muse_oauth_client.sql"]);
+
+    expect((await pool.query(`SELECT id,vendor,client_kind,display_name,status,oauth_client_id
+      FROM ai_connector_connections ORDER BY id`)).rows).toEqual([
+      { id: "chatgpt", vendor: "openai", client_kind: "chatgpt_app", display_name: "ChatGPT", status: "active", oauth_client_id: "chatgpt" },
+      { id: "muse-a", vendor: "meta", client_kind: "meta_muse_connector", display_name: "Meta Muse", status: "active", oauth_client_id: clientId },
+      { id: "muse-b", vendor: "meta", client_kind: "meta_muse_connector", display_name: "My Muse", status: "revoked", oauth_client_id: clientId },
+    ]);
+    expect((await pool.query(`SELECT * FROM ai_connector_credentials WHERE id = 'muse-refresh'`)).rows).toEqual(credentials.rows);
+    expect((await pool.query(`SELECT capabilities FROM ai_connector_connections WHERE id = 'muse-a'`)).rows)
+      .toEqual([{ capabilities: ["oauth", "deep_link_fallback"] }]);
+  });
+
   it("migrations 095-098: backfill legacy AI connector identity without requiring reconnect", async () => {
     await applyMigrationFiles(await getNumberedMigrationsBefore("095_ai_connector_identity_and_bearer_policy.sql"));
 

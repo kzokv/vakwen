@@ -45,6 +45,18 @@ export const MCP_CLIENT_REGISTRY: readonly McpClientRegistryEntry[] = [
     docsUrl: "https://docs.anthropic.com/en/docs/claude-code/mcp",
   },
   {
+    vendor: "meta",
+    clientKind: "meta_muse_connector",
+    label: "Meta Muse",
+    tier: 1,
+    legacyProvider: "chatgpt",
+    supportedAuthModes: ["oauth"],
+    defaultAuthMode: "oauth",
+    capabilities: ["oauth", "deep_link_fallback"],
+    defaultDisplayName: "Meta Muse",
+    docsUrl: "https://www.meta.com/en-gb/help/superintelligence/1687253048996149/",
+  },
+  {
     vendor: "anthropic",
     clientKind: "claude_code",
     label: "Claude Code",

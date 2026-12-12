@@ -3246,10 +3246,11 @@ export interface ProviderFixerLogsResponse {
 // ── AI connector + MCP draft types (KZO-210+) ──────────────────────────────
 
 export type AiConnectorProvider = "chatgpt" | "self_hosted";
-export type AiConnectorVendor = "openai" | "anthropic" | "openai_codex" | "google" | "microsoft" | "generic";
+export type AiConnectorVendor = "openai" | "anthropic" | "openai_codex" | "google" | "microsoft" | "meta" | "generic";
 export type AiConnectorClientKind =
   | "chatgpt_app"
   | "claude_ai_connector"
+  | "meta_muse_connector"
   | "claude_code"
   | "codex_cli"
   | "gemini_cli"
@@ -3444,7 +3445,7 @@ export interface AiConnectorSummaryDto {
 }
 
 export interface CreateAiConnectorBearerRequestDto {
-  clientKind: Exclude<AiConnectorClientKind, "chatgpt_app" | "claude_ai_connector">;
+  clientKind: Exclude<AiConnectorClientKind, "chatgpt_app" | "claude_ai_connector" | "meta_muse_connector">;
   displayName: string;
   scopes: AiConnectorScope[];
   lifetimeDays: number;

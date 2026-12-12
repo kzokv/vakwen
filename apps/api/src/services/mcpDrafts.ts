@@ -125,7 +125,7 @@ function buildChatGptTransactionDraftComponentUrl(appBaseUrl: string): string {
 }
 
 function requestSourceLabel(deps: McpDraftServiceDeps): "chatgpt_component" | "mcp_tool" {
-  return deps.requestContext.auth.connection?.provider === "chatgpt" ? "chatgpt_component" : "mcp_tool";
+  return deps.requestContext.auth.connection?.clientKind === "chatgpt_app" ? "chatgpt_component" : "mcp_tool";
 }
 
 async function enqueueFirstTradeBackfillsForDraftRows(

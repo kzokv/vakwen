@@ -46,6 +46,7 @@ function buildPolicy(overrides: Partial<AiConnectorPolicySettingsDto> = {}): AiC
     allowedClientKinds: {
       chatgpt_app: true,
       claude_ai_connector: true,
+      meta_muse_connector: true,
       claude_code: true,
       codex_cli: true,
       gemini_cli: true,
@@ -254,6 +255,28 @@ describe("AiConnectorsSettingsClient", () => {
     await act(async () => Array.from(card?.querySelectorAll("button") ?? []).find((button) => button.textContent === "Save name")?.click());
     expect(mockUpdateAiConnector).toHaveBeenCalledExactlyOnceWith("conn-2", { displayName: "Research" });
     expect(document.querySelector("[data-testid='ai-connector-conn-1']")).toBe(firstCard);
+  });
+
+  it("Muse setup: copy prompt → uses the current MCP endpoint and pre-registered Client ID", async () => {
+    mockFetchAiConnectorSummary.mockResolvedValue({ connections: [], policy: buildPolicy() });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", new Proxy(window.navigator, {
+      get: (target, key) => key === "clipboard" ? { writeText } : Reflect.get(target, key, target),
+    }));
+    try {
+      await act(async () => root.render(<AiConnectorsSettingsClient />));
+      await flushEffects();
+      await act(async () => (document.querySelector("[data-testid='ai-connectors-tab-connect']") as HTMLButtonElement).click());
+      const copy = Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Copy Muse prompt");
+      expect(copy).toBeDefined();
+      expect(document.body.textContent).toContain("https://api.example.com/.well-known/mcp/clients/muse.json");
+      await act(async () => copy?.click());
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(
+        "Connect Vakwen as a custom MCP connector at https://api.example.com/mcp using OAuth. If Muse asks for a Client ID, enter vakwen-muse.",
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders responsive section controls and policy recovery messaging", async () => {
