@@ -29,6 +29,7 @@ import {
   denyMcpOAuthConsent,
   getMcpAuthorizationServerMetadata,
   getMcpOAuthConsentRequest,
+  getMcpOAuthIssuer,
   getMcpProtectedResourceMetadataUrl,
   handleMcpOAuthAuthorize,
   handleMcpOAuthRedirect,
@@ -1220,6 +1221,15 @@ export async function registerMcpRoutes(
   app.get("/.well-known/oauth-authorization-server/mcp", async (req) => getMcpAuthorizationServerMetadata(app, req));
   app.get("/.well-known/openid-configuration", async (req) => getMcpAuthorizationServerMetadata(app, req));
   app.get("/.well-known/openid-configuration/mcp", async (req) => getMcpAuthorizationServerMetadata(app, req));
+  const museClientMetadataPath = "/.well-known/mcp/clients/muse.json";
+  app.get(museClientMetadataPath, async (req) => ({
+    client_id: `${await getMcpOAuthIssuer(app, req)}${museClientMetadataPath}`,
+    client_name: "Meta Muse",
+    redirect_uris: ["https://agent.meta.ai/api/hatch/oauth/callback"],
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    token_endpoint_auth_method: "none",
+  }));
   app.get("/oauth/authorize", async (req, reply) => handleMcpOAuthAuthorize(app, req, reply));
   app.get("/oauth/redirect", async (req, reply) => handleMcpOAuthRedirect(app, req, reply));
   app.post("/oauth/token", async (req, reply) => handleMcpOAuthToken(app, req, reply));
