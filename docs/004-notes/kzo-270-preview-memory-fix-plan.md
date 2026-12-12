@@ -56,6 +56,8 @@ Code review checked account and market isolation, the full-owner stale-preview d
 
 The full bypass run exited 0 with 475 immediate passes, 20 skips, and one test that passed on retry. The dividend holding/ticker pagination test read zero posted rows after the API returned 200 and the URL changed. The failure snapshot showed the expected row after rendering caught up. Both page-two assertions now wait for the rendered row count. The first ten-run check with retries disabled had eight passes and two failures during fixture reset because the API refused loopback connections while a shared build was running. Both failures occurred before reaching the pagination assertions. After the build finished, the isolated rerun passed all ten repetitions with retries disabled. Evidence: `/private/tmp/kzo270-fix-browser-bypass-full.log`, `/private/tmp/kzo270-fix-pagination-burnin.log`, `/private/tmp/kzo270-fix-pagination-burnin-final.log`.
 
+PR #308 was rebased onto `main` at `7175346a` with the KZO-270 commits. The port preserves the independent OAuth connector profile on `main`. Repository typecheck and all 71 focused MCP profile, capital reduction, and dividend service tests passed on the new base.
+
 ### Reproduce the memory check locally
 
 Run from the feature worktree root with Docker available:
