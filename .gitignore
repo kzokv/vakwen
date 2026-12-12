@@ -29,3 +29,36 @@ libs/*/src/**/*.d.ts
 
 **/playwright-report*
 .playwright-mcp/
+
+# Local credentials, private keys, authenticated browser state, and backups.
+.env.*
+!.env.example
+!.env.*.example
+.envrc
+.aws/
+.ssh/
+.secrets/
+.npmrc
+.pypirc
+.netrc
+credentials.json
+service-account*.json
+service_account*.json
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+.auth/
+storageState*.json
+storage-state*.json
+oauth-session*.json
+**/auth/session*.json
+**/auth/storageState*.json
+*.tfstate
+*.tfstate.*
+*.dump
+*.sql.gz
+.worktree-backups/
+.DS_Store
