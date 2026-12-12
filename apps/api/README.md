@@ -43,3 +43,16 @@ ChatGPT and Claude.ai OAuth grants are independently revocable. Consent requires
 `get_profile` returns the stable authenticated user's profile, independently of delegated portfolio selection. Authentication failures enter user activity only after trusted credential-to-connection binding; request correlation uses server-generated IDs. Unknown or forged credentials must not be assigned to a guessed user's history.
 
 See [implementation evidence](../../docs/notes/chatgpt-reauthorization/implementation-evidence.md) for verified and pending gates, and [cutover/recovery](../../docs/notes/chatgpt-reauthorization/rollout-and-recovery.md) before an approved rollout. Old broad-replacement binaries and the former unique index are unsafe rollback targets once independent grants exist.
+
+## Additive Taiwan research
+
+The additive Taiwan research rollout remains default-off behind `MCP_RESEARCH_ACQUISITION_ENABLED`, `MCP_RESEARCH_MCP_ENABLED`, and `MCP_RESEARCH_SKILL_ENABLED`.
+
+When enabled, the API adds read-only canonical-store MCP tools under `research:read`:
+
+- `get_research_manifest`
+- `get_research_identity`
+- `get_price_series`
+- `get_monthly_revenue`
+
+`get_monthly_revenue` returns authoritative MOPS monthly-revenue source facts, derived trend metrics with explicit lineage, freshness gating, and cursor pagination for one immutable listing and fixed temporal context. Reads are store-only: they do not fetch providers, enqueue work, populate caches, mutate freshness, or change portfolio state.
