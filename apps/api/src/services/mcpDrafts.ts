@@ -1,3 +1,6 @@
+import { normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
+import { MemoryPersistence } from "../persistence/memory.js";
+import { capitalReductionDigest, capitalReductionScopeDigest } from "./capitalReductionReplay.js";
 import { randomUUID } from "node:crypto";
 import {
   currencyFor,
@@ -29,9 +32,9 @@ import type { McpDraftServiceDeps, McpMutationBatchResult } from "../mcp/types.j
 import { bookedChargeMessage, isValidBookedCharge } from "../validation/bookedCharge.js";
 import { connectorGroupForScope } from "./mcpConnectorLifecycle.js";
 import { resolveAccountDisplayName, toMcpAccountDisplayDto } from "./mcpAccountHelpers.js";
-import { syncAccountingPolicy } from "./accountingStore.js";
-import { createTransaction } from "./portfolio.js";
-import { scheduleReplayWithRetry } from "./replayPositionHistory.js";
+import { appendTradeEvent, syncAccountingPolicy } from "./accountingStore.js";
+import { buildTransactionRecord } from "./portfolio.js";
+import { replayPositionHistory, scheduleReplayWithRetry } from "./replayPositionHistory.js";
 import {
   BACKFILL_QUEUE,
   getBackfillSingletonKey,
@@ -323,7 +326,7 @@ async function runPreflight(
     let marketCode = candidate.marketCode ?? null;
     let priceCurrency = candidate.priceCurrency?.trim().toUpperCase() ?? null;
     const ticker = candidate.ticker?.trim().toUpperCase() || null;
-    const normalizedPayload = { ...(candidate.sourceMetadata ?? {}) };
+    const normalizedPayload = draftTimestampPayload({ ...candidate.sourceMetadata }, candidate.tradeDate, candidate.tradeTimestamp);
 
     if (!accountId && accountNameInput) {
       const matches = accountsByName.get(accountNameInput.toLowerCase()) ?? [];
@@ -439,7 +442,7 @@ async function runPreflight(
       trade.unitPrice,
       trade.priceCurrency,
       trade.tradeDate,
-      trade.tradeTimestamp ?? "",
+      trade.tradeTimestamp ? normalizeExecutableAccountingTimestamp(trade.tradeTimestamp) : "",
       trade.bookingSequence ?? "",
     ].join("|"));
     existingSameDayKeys.add([
@@ -476,7 +479,7 @@ async function runPreflight(
       row.normalized.unitPrice ?? "",
       row.normalized.priceCurrency ?? "",
       row.normalized.tradeDate ?? "",
-      row.normalized.tradeTimestamp ?? "",
+      row.normalized.tradeTimestamp ? normalizeExecutableAccountingTimestamp(row.normalized.tradeTimestamp) : "",
       row.normalized.bookingSequence ?? "",
     ].join("|");
     if (exactDuplicateKeys.has(duplicateKey)) {
@@ -1092,6 +1095,89 @@ function buildPostingPreview(
   };
 }
 
+async function draftPostingAccessDigest(deps:McpDraftServiceDeps,write=true,reader:import("../persistence/types.js").TransactionAuthorizationReader=deps.app.persistence):Promise<string> {
+  const {auth,resolvedContext}=deps.requestContext;
+  const user=await reader.getAuthUserById(auth.sessionUserId);
+  if(!user || user.deactivatedAt || user.deletedAt) throw routeError(403,"user_disabled","Account access is disabled");
+  const connection=auth.connection ? await reader.getAiConnectorConnection(auth.connection.id) : null;
+  if(auth.connection && (!connection || connection.status!=="active" || connection.revokedAt || connection.expiresAt && Date.parse(connection.expiresAt)<=Date.now())) throw routeError(403,"mcp_connection_revoked","Connector authorization changed");
+  const scopes=connection?.scopes ?? auth.scopes;
+  if(write && !scopes.includes("transaction:write")) throw routeError(403,"mcp_scope_required","Transaction write scope required");
+  let capabilities=resolvedContext.shareCapabilities;
+  if(resolvedContext.shareId){
+    if(!await reader.validateActiveShare(resolvedContext.portfolioContextUserId,auth.sessionUserId)) throw routeError(403,"share_revoked","Portfolio access changed");
+    capabilities=await reader.getShareCapabilities(resolvedContext.shareId);
+    if(write && !capabilities.includes("transaction:write")) throw routeError(403,"shared_capability_required","Transaction write capability required");
+  } else if(write && user && user.role!=="admin" && user.role!=="member") throw routeError(403,"writer_role_required","Writer role required");
+  const policy=await reader.getAiConnectorPolicySettings();
+  if(write && auth.clientId!=="vakwen-web" && !policy.groupToggles.write) throw routeError(403,"mcp_write_disabled","Connector writes are disabled");
+  return capitalReductionDigest({actor:auth.sessionUserId,owner:resolvedContext.portfolioContextUserId,share:resolvedContext.shareId,capabilities,scopes,connection:connection?.id,tools:connection?.toolToggles ?? auth.toolToggles,write:auth.clientId==="vakwen-web" ? true : policy.groupToggles.write});
+}
+function reservedDraftTradeId(row: AiTransactionDraftRowRecord): string { return `draft-trade-${row.id}-${row.version}`; }
+const DRAFT_TIMESTAMP_EVIDENCE = "__vakwenAccountingTimestamp";
+
+function draftTimestampPayload(payload: Record<string, unknown> | null | undefined, tradeDate?: string | null, rawTimestamp?: string | null): Record<string, unknown> {
+  const result = { ...(payload ?? {}) };
+  // This key is server-produced, never accepted from candidate.sourceMetadata.
+  delete result[DRAFT_TIMESTAMP_EVIDENCE];
+  if (rawTimestamp && tradeDate && rawTimestamp.slice(0, 10) === tradeDate) {
+    const executable = normalizeExecutableAccountingTimestamp(rawTimestamp);
+    if (executable.slice(0, 10) !== tradeDate || normalizeAccountingTimestamp(rawTimestamp) !== executable) {
+      result[DRAFT_TIMESTAMP_EVIDENCE] = { version: 1, rawTimestamp, tradeDate };
+    }
+  }
+  return result;
+}
+
+function draftTimestampForBooking(row: AiTransactionDraftRowRecord): string | undefined {
+  const evidence = row.normalizedPayload[DRAFT_TIMESTAMP_EVIDENCE];
+  if (evidence === undefined) return row.tradeTimestamp ?? undefined;
+  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) throw routeError(409, "mcp_draft_timestamp_evidence_mismatch", "Draft timestamp evidence requires fresh review");
+  const source = evidence as Record<string, unknown>;
+  if (source.version !== 1 || typeof source.rawTimestamp !== "string" || source.tradeDate !== row.tradeDate
+    || source.rawTimestamp.slice(0, 10) !== row.tradeDate || !row.tradeTimestamp
+    || normalizeExecutableAccountingTimestamp(source.rawTimestamp) !== normalizeExecutableAccountingTimestamp(row.tradeTimestamp)) {
+    throw routeError(409, "mcp_draft_timestamp_evidence_mismatch", "Draft timestamp evidence does not match the stored executable source");
+  }
+  return source.rawTimestamp;
+}
+
+async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTransactionDraftBatchAggregate, selectedRows: AiTransactionDraftRowRecord[], issue=true) {
+  const owner=aggregate.batch.ownerUserId;
+  return deps.app.persistence.withTransactionWriteLock(owner,async writer => {
+    const accessDigest=await draftPostingAccessDigest(deps,!issue,writer);
+    const before=structuredClone(await writer.loadStore(owner));
+    const draft=structuredClone(before), scopes=new Map<string,{accountId:string;ticker:string;marketCode:MarketCode}>();
+    const ids=selectedRows.map(reservedDraftTradeId);
+    for (const row of [...selectedRows].sort((a,b)=>a.rowNumber-b.rowNumber || a.id.localeCompare(b.id))) {
+      const trade=buildTransactionRecord(draft,owner,{id:reservedDraftTradeId(row),accountId:row.accountId!,ticker:row.ticker!,marketCode:row.marketCode as MarketCode,quantity:row.quantity!,unitPrice:row.unitPrice!,priceCurrency:row.priceCurrency!,tradeDate:row.tradeDate!,tradeTimestamp:draftTimestampForBooking(row),bookingSequence:row.bookingSequence ?? undefined,commissionAmount:row.commissionAmount ?? undefined,taxAmount:row.taxAmount ?? undefined,feesSource:effectiveDraftFeesSource(row) as "CALCULATED"|"MANUAL"|"SOURCE_PROVIDED",type:row.tradeType!,isDayTrade:row.isDayTrade ?? false});
+      trade.bookedAt=normalizeExecutableAccountingTimestamp(row.createdAt);
+      appendTradeEvent(draft,trade);
+      scopes.set(`${trade.accountId}:${trade.ticker}:${trade.marketCode}`,{accountId:trade.accountId,ticker:trade.ticker,marketCode:row.marketCode as MarketCode});
+    }
+    const expectedAccountRevisions=Object.fromEntries(await Promise.all([...new Set([...scopes.values()].map(s=>s.accountId))].map(async id=>[id,await writer.getAccountAccountingRevision(owner,id)])));
+    const simulation=MemoryPersistence.forAccountingReplay();
+    await simulation.saveStore(draft);
+    const changes:import("@vakwen/shared-types").CapitalReductionDependentChangeDto[]=[];
+    const operationId=`draft-post-${aggregate.batch.id}-${aggregate.batch.version}-${capitalReductionDigest([...ids].sort())}`;
+    for (const scope of scopes.values()) {
+      const replay=await replayPositionHistory(simulation,owner,scope.accountId,scope.ticker,{marketCode:scope.marketCode,capitalReductionOrigin:{kind:"TRADE_POST",operationId,tradeEventIds:ids}});
+      changes.push(...(replay.capitalReductionChanges ?? []));
+    }
+    const capitalReductionDependencyDigest=capitalReductionDigest({batchId:aggregate.batch.id,batchVersion:aggregate.batch.version,rows:selectedRows.map(row=>({id:row.id,version:row.version})),ids,before:[...scopes.values()].map(scope=>capitalReductionScopeDigest(before.accounting,scope.accountId,scope.ticker)),expectedAccountRevisions,changes});
+    const preview={...buildPostingPreview(before,aggregate,selectedRows),dependentCapitalReductions:changes,capitalReductionDependencyDigest};
+    if(issue){
+      const facts=before.accounting.facts.capitalReductions ??= {announcements:[],actions:[],previews:[]};
+      const records=facts.draftPostingPreviews ??= [];
+      const existing=records.find(record=>record.digest===capitalReductionDependencyDigest && record.actorId===deps.requestContext.auth.sessionUserId && record.accessDigest===accessDigest);
+      if(existing && !existing.result && Date.parse(existing.expiresAt)<=Date.now()) existing.expiresAt=new Date(Date.now()+15*60_000).toISOString();
+      if(!existing) records.push({batchId:aggregate.batch.id,batchVersion:aggregate.batch.version,rowIds:selectedRows.map(row=>row.id),rowVersions:selectedRows.map(row=>({rowId:row.id,expectedVersion:row.version})),affectedAccountIds:Object.keys(expectedAccountRevisions),actorId:deps.requestContext.auth.sessionUserId,accessDigest,digest:capitalReductionDependencyDigest,expiresAt:new Date(Date.now()+15*60_000).toISOString()});
+      await writer.saveCapitalReductionStore(owner,before);
+    }
+    return {store:await simulation.loadStore(owner),ids,preview,expectedAccountRevisions,accessDigest,requiresBinding:changes.length>0};
+  });
+}
+
 function formatGrossValue(rows: AiTransactionDraftRowRecord[], locale = "en"): string {
   const totals = new Map<string, number>();
   for (const row of rows) {
@@ -1177,7 +1263,7 @@ export async function getTransactionDraftBatchComponent(
   const lineageByRowId = buildDeletedDraftLineageByRowId(deletedDraftLineages);
   const settings = await deps.app.persistence.getAiConnectorPolicySettings();
   const selectedRows = aggregate.rows.filter((row) => row.state === "ready");
-  const postingPreview = selectedRows.length > 0 ? buildPostingPreview(store, aggregate, selectedRows) : null;
+  const postingPreview = selectedRows.length > 0 ? (await buildBoundDraftPosting(deps,aggregate,selectedRows)).preview : null;
   const widget: ChatGptTransactionDraftWidgetDto = {
     mode: "review",
     title: "Review transaction draft rows",
@@ -1249,14 +1335,13 @@ export async function getTransactionDraftPostingPreview(
       throw routeError(404, "mcp_draft_row_not_found", `Draft row ${rowId} not found`);
     }
   }
-  const { store } = await loadDraftStore(deps);
   const selectedRows = aggregate.rows
     .filter((row) => row.state === "ready")
     .filter((row) => !input.rowIds || input.rowIds.includes(row.id));
   if (selectedRows.length === 0) {
     throw routeError(409, "mcp_draft_preview_empty_selection", "No ready draft rows were selected for preview");
   }
-  return buildPostingPreview(store, aggregate, selectedRows);
+  return (await buildBoundDraftPosting(deps,aggregate,selectedRows)).preview;
 }
 
 function confirmationSummary(rows: AiTransactionDraftRowRecord[]) {
@@ -1283,6 +1368,12 @@ export async function postTransactionDraftRows(
   input: McpPostTransactionDraftRowsInputDto,
 ): Promise<McpPostTransactionDraftRowsResultDto> {
   const aggregate = requireOwnedBatch(deps, await deps.app.persistence.getAiTransactionDraftBatch(input.batchId), input.batchId);
+  const accessDigest=await draftPostingAccessDigest(deps);
+  const proofStore=await deps.app.persistence.loadStore(aggregate.batch.ownerUserId);
+  const issued=input.capitalReductionDependencyDigest ? proofStore.accounting.facts.capitalReductions?.draftPostingPreviews?.find(record=>record.batchId===input.batchId && record.digest===input.capitalReductionDependencyDigest && record.actorId===deps.requestContext.auth.sessionUserId && record.accessDigest===accessDigest) : undefined;
+  if(input.capitalReductionDependencyDigest && (!issued || issued.batchVersion!==input.expectedBatchVersion || capitalReductionDigest(issued.rowIds)!==capitalReductionDigest(input.rowIds) || capitalReductionDigest(issued.rowVersions)!==capitalReductionDigest(input.expectedRowVersions))) throw routeError(409,"capital_reduction_confirmation_mismatch","Confirm the exact issued draft preview");
+  if(issued?.result) return structuredClone(issued.result);
+  if(issued && Date.parse(issued.expiresAt)<=Date.now()) throw routeError(409,"capital_reduction_preview_stale","Draft preview expired");
   assertBatchEditable(aggregate.batch);
   if (aggregate.batch.version !== input.expectedBatchVersion) {
     throw routeError(409, "mcp_draft_batch_version_conflict", "Draft batch version conflict");
@@ -1377,6 +1468,8 @@ export async function postTransactionDraftRows(
     };
   }
 
+  const planned=await buildBoundDraftPosting(deps,aggregate,selectedRows,false);
+  if ((planned.requiresBinding || input.capitalReductionDependencyDigest !== undefined) && (!issued || input.capitalReductionDependencyDigest !== planned.preview.capitalReductionDependencyDigest)) throw routeError(409,"capital_reduction_confirmation_mismatch","Review the exact dependent capital reduction effects before posting draft rows");
   const claimed = await deps.app.persistence.claimIdempotencyKey(
     deps.requestContext.resolvedContext.portfolioContextUserId,
     input.idempotencyKey,
@@ -1385,8 +1478,8 @@ export async function postTransactionDraftRows(
     throw routeError(409, "duplicate_idempotency_key", "duplicate idempotency key");
   }
 
-  const { store, contextUserId } = await loadDraftStore(deps);
-  const draftStore = structuredClone(store);
+  const contextUserId=aggregate.batch.ownerUserId;
+  const draftStore=planned.store;
   const createdAt = new Date().toISOString();
   const createdTransactionIds: string[] = [];
   const postedRowIds: string[] = [];
@@ -1394,30 +1487,17 @@ export async function postTransactionDraftRows(
   let updatedBatchVersion = aggregate.batch.version + 1;
 
   try {
-    for (const row of selectedRows) {
-      const tx = createTransaction(draftStore, contextUserId, {
-        id: randomUUID(),
-        accountId: row.accountId!,
-        ticker: row.ticker!,
-        marketCode: row.marketCode as MarketCode,
-        quantity: row.quantity!,
-        unitPrice: row.unitPrice!,
-        priceCurrency: row.priceCurrency!,
-        tradeDate: row.tradeDate!,
-        tradeTimestamp: row.tradeTimestamp ?? undefined,
-        bookingSequence: row.bookingSequence ?? undefined,
-        commissionAmount: row.commissionAmount ?? undefined,
-        taxAmount: row.taxAmount ?? undefined,
-        feesSource: effectiveDraftFeesSource(row) as "CALCULATED" | "MANUAL" | "SOURCE_PROVIDED",
-        type: row.tradeType!,
-        isDayTrade: row.isDayTrade ?? false,
-      });
-      createdTransactionIds.push(tx.id);
-      postedRowIds.push(row.id);
-    }
+    createdTransactionIds.push(...planned.ids);
+    postedRowIds.push(...selectedRows.map(row=>row.id));
 
     const eventId = randomUUID();
+    if(issued){
+      const record=draftStore.accounting.facts.capitalReductions!.draftPostingPreviews!.find(record=>record.digest===issued.digest && record.actorId===issued.actorId && record.accessDigest===issued.accessDigest)!;
+      record.result={outcome:"posted",batchId:aggregate.batch.id,batchVersion:aggregate.batch.version+1,postedRowIds,createdTransactionIds,remainingUnresolvedRowIds:aggregate.rows.filter(row=>!postedRowIds.includes(row.id)&&["needs_clarification","pending_validation","invalid","duplicate_blocked"].includes(row.state)).map(row=>row.id),confirmation:{selectedRowCount:selectedRows.length,totalRowsRequested:input.rowIds.length,typedPhraseRequired:confirmation.typedPhraseRequired,typedPhraseSatisfied:true,grossValueTwd:confirmation.grossValueTwd},deepLinkUrl:buildDeepLink(deps.app.appBaseUrl,aggregate.batch.id,aggregate.batch.ownerUserId),eventIds:[eventId],rowErrors:[]};
+    }
     const confirmed = await deps.app.persistence.confirmAiTransactionDraftPosting({
+      authorize:async reader=>{if(await draftPostingAccessDigest(deps,true,reader)!==planned.accessDigest) throw routeError(403,"draft_access_changed","Draft posting authorization changed");},
+      expectedAccountRevisions:planned.expectedAccountRevisions,
       ownerUserId: contextUserId,
       accounting: draftStore.accounting,
       rows: selectedRows.map((row, index) => ({
@@ -1445,7 +1525,7 @@ export async function postTransactionDraftRows(
         connectorConnectionId: deps.requestContext.auth.connection?.id ?? null,
         eventType: "rows_confirmed",
         summary: `${createdTransactionIds.length} draft rows posted`,
-        metadata: {
+        metadata: { dependentCapitalReductions:planned.preview.dependentCapitalReductions, capitalReductionDependencyDigest:planned.preview.capitalReductionDependencyDigest,
           source: requestSourceLabel(deps),
           idempotencyKey: input.idempotencyKey,
           postedRowIds,
@@ -1543,7 +1623,7 @@ function mapDraftRowsToCandidates(rows: AiTransactionDraftRowRecord[]): DraftCan
     unitPrice: row.unitPrice ?? undefined,
     priceCurrency: row.priceCurrency ?? undefined,
     tradeDate: row.tradeDate ?? undefined,
-    tradeTimestamp: row.tradeTimestamp ?? undefined,
+    tradeTimestamp: draftTimestampForBooking(row),
     bookingSequence: row.bookingSequence ?? undefined,
     isDayTrade: row.isDayTrade ?? undefined,
     commissionAmount: row.commissionAmount ?? undefined,

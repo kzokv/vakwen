@@ -215,6 +215,8 @@ export function AppShell({
   }, [bumpContextRefreshSignal, portfolioConfig]);
 
   const transactionSubmission = useTransactionSubmission({
+    locale,
+    contextKey: currentContextOwnerId ?? sessionUserId,
     initialValue: DEFAULT_TRANSACTION,
     noAccountsMessage: dict.feedback.noAccounts,
     tickerRequiredMessage: dict.transactions.tickerRequired,
@@ -338,8 +340,14 @@ export function AppShell({
       "account_soft_deleted",
       "account_restored",
       "account_hard_purged",
+      "capital_reduction_changed",
     ],
-    onEvent: () => {
+    onEvent: (event) => {
+      if (event && typeof event === "object" && "type" in event && event.type === "capital_reduction_changed") {
+        clearPortfolioContextRouteCaches();
+        bumpContextRefreshSignal();
+        return;
+      }
       const refreshId = ++accountEventRefreshIdRef.current;
       clearPortfolioContextRouteCaches();
       bumpContextRefreshSignal();
@@ -569,6 +577,7 @@ export function AppShell({
               priceHint={transactionSubmission.priceHint}
               showPriceUnavailableHint={transactionSubmission.showPriceUnavailableHint}
               feeEstimate={transactionSubmission.feeEstimate}
+              capitalReductionPreview={transactionSubmission.capitalReductionPreview}
               sellAvailability={transactionSubmission.sellAvailability}
               sellAvailabilityRequestKey={transactionSubmission.sellAvailabilityRequestKey}
               isSellAvailabilityLoading={transactionSubmission.isSellAvailabilityLoading}

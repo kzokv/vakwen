@@ -104,7 +104,7 @@ jobs:
 
   e2e-bypass:
     needs: [build-and-typecheck]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       NODE_ENV: test
@@ -129,7 +129,7 @@ jobs:
 
   e2e-oauth:
     needs: [build-and-typecheck]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       NODE_ENV: test

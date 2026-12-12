@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MemoryPersistence } from "../../src/persistence/memory.js";
+import type { TransactionWriteContext } from "../../src/persistence/types.js";
 import {
   confirmPostedTransactionMutation,
   dispatchPostedTransactionMutationRebuild,
@@ -458,7 +459,6 @@ describe("posted transaction mutation service", () => {
     const persistence = new MemoryPersistence();
     const tradeId = await seedTrade(persistence);
     const publishEvent = vi.fn().mockResolvedValue(undefined);
-    const deleteWalletSnapshots = vi.spyOn(persistence, "deleteAllCurrencyWalletSnapshots");
     const preview = await previewPostedTransactionUpdateBatch(persistence, {
       ownerUserId: "user-1",
       actorUserId: "user-1",
@@ -479,7 +479,10 @@ describe("posted transaction mutation service", () => {
         confirmationDigest: preview.confirmationDigest,
       },
     });
-    const replayLock = vi.spyOn(persistence, "withTransactionWriteLock");
+    await persistence.bulkUpsertCurrencyWalletSnapshots("user-1", [{ userId: "user-1", accountId: "acc-1", currency: "TWD", date: "2026-01-02", balanceNative: 999, wacFxToUsd: null, realizedFxPnlLifetime: 0, providerSource: "synthetic-obsolete", generatedAt: "2026-01-02T00:00:00.000Z", generationRunId: "synthetic-obsolete-wallet" }]);
+    const originalLock = persistence.withTransactionWriteLock.bind(persistence);
+    const published: Array<{ batch: Parameters<TransactionWriteContext["commitCapitalReductionGeneration"]>[1]; committed: boolean }> = [];
+    const replayLock = vi.spyOn(persistence, "withTransactionWriteLock").mockImplementation((owner, execute) => originalLock(owner, writer => execute({ ...writer, commitCapitalReductionGeneration: async (userId, batch) => { const committed = await writer.commitCapitalReductionGeneration(userId, batch); published.push({ batch: structuredClone(batch), committed }); return committed; } })));
 
     await dispatchPostedTransactionMutationRebuild(persistence, {
       ownerUserId: "user-1",
@@ -502,8 +505,24 @@ describe("posted transaction mutation service", () => {
       runId: confirmed.runId,
       status: "completed",
     }));
-    expect(deleteWalletSnapshots).toHaveBeenCalledWith("user-1");
     expect(replayLock).toHaveBeenCalledWith("user-1", expect.any(Function));
+    expect(published.some(result => result.committed)).toBe(true);
+    const holdings = await persistence.listHoldingSnapshots("user-1", { accountIds: ["acc-1"], startDate: "2026-01-02", endDate: "2026-01-02", includeProvisional: true, limit: 100, offset: 0 });
+    expect(holdings.rows).toEqual([expect.objectContaining({ ticker: "2330", quantity: 12, costBasis: 1200 })]);
+    const wallets = await persistence.getCurrencyWalletSnapshotsForAccount("user-1", "acc-1", "2026-01-02", "2026-01-02");
+    expect(wallets).toEqual([expect.objectContaining({ currency: "TWD", balanceNative: -1200 })]);
+    expect(wallets[0]!.generationRunId).not.toBe("synthetic-obsolete-wallet");
+    const holdingBatch = published.find(result => result.committed && result.batch.holdingSnapshots.some(row => row.generationRunId === holdings.rows[0]!.generationRunId))?.batch;
+    const walletBatch = published.find(result => result.committed && result.batch.walletSnapshots.some(row => row.generationRunId === wallets[0]!.generationRunId))?.batch;
+    if (!holdingBatch || !walletBatch) throw new Error("Expected stored holding and wallet rows to originate from committed generation batches");
+    for (const stored of holdings.rows) {
+      const raw = holdingBatch.holdingSnapshots.find(row => row.snapshotDate === stored.snapshotDate && row.accountId === stored.accountId && row.ticker === stored.ticker);
+      if (!raw) throw new Error("Expected the stored dated holding to exist in its committed batch");
+      expect(stored).toEqual(expect.objectContaining(raw));
+    }
+    expect(walletBatch.walletSnapshots).toEqual(expect.arrayContaining(wallets));
+    expect(holdingBatch.sourceDigest).toBe(walletBatch.sourceDigest);
+    expect(holdingBatch.projectionDigest).toBe(walletBatch.projectionDigest);
   });
 
   it("returns the original run for identical confirmation retries and rejects conflicting reuse", async () => {

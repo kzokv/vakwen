@@ -99,6 +99,14 @@
       "types": "./dist/fixtures/appPages.d.ts",
       "default": "./dist/fixtures/appPages.js"
     },
+    "./fixtures/capitalReductions": {
+      "types": "./dist/fixtures/capitalReductions.d.ts",
+      "default": "./dist/fixtures/capitalReductions.js"
+    },
+    "./fixtures/capitalReductionsOAuth": {
+      "types": "./dist/fixtures/capitalReductionsOAuth.d.ts",
+      "default": "./dist/fixtures/capitalReductionsOAuth.js"
+    },
     "./fixtures/authPages": {
       "types": "./dist/fixtures/authPages.d.ts",
       "default": "./dist/fixtures/authPages.js"
@@ -122,6 +130,10 @@
     "./constants": {
       "types": "./dist/constants/index.d.ts",
       "default": "./dist/constants/index.js"
+    },
+    "./fixtures/capitalReductionReviews": {
+      "types": "./dist/fixtures/capitalReductionReviews.d.ts",
+      "default": "./dist/fixtures/capitalReductionReviews.js"
     }
   },
   "main": "dist/index.js",

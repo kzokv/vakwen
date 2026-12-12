@@ -18,11 +18,13 @@ async function seedDividendReadModelFixture() {
     ...store.instruments.filter((instrument) => !(instrument.ticker === "2330" && instrument.marketCode === "TW")),
     { ticker: "2330", name: "TSMC", type: "STOCK", marketCode: "TW", isProvisional: false },
   ];
+  const baseProfile = store.feeProfiles[0]!, secondProfileId = "read-model-acc-2-fee";
+  store.feeProfiles.push({ ...baseProfile, id: secondProfileId, accountId: "acc-2", taxRules: baseProfile.taxRules?.map((rule, index) => ({ ...rule, id: `${secondProfileId}-rule-${index}` })) });
   store.accounts.push({
     id: "acc-2",
     userId: "user-1",
     name: "Second",
-    feeProfileId: store.feeProfiles[0]!.id,
+    feeProfileId: secondProfileId,
     defaultCurrency: "TWD",
     accountType: "broker",
   });
@@ -108,6 +110,7 @@ async function seedDividendReadModelFixture() {
       source: "dividend_posting",
     },
   );
+  await app.persistence.saveStore(store);
 }
 
 describe("dividend read model routes", () => {

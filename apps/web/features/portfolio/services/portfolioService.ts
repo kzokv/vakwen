@@ -1,6 +1,9 @@
 import { getJson, postJson, postNoBody } from "../../../lib/api";
 import type {
   AccountDto,
+  CapitalReductionTradePreviewDto,
+  CapitalReductionSourceMutationPreviewDto,
+  TradeConfirmationProofDto,
   DashboardOverviewDto,
   FeeProfileBindingDto,
   FeeProfileDto,
@@ -112,13 +115,18 @@ export interface CorporateActionInput {
   cashInLieuCurrency?: string;
 }
 
-export async function submitTransaction(input: TransactionInput): Promise<void> {
+export async function previewTransaction(input: TransactionInput): Promise<CapitalReductionTradePreviewDto> {
+  return postJson<CapitalReductionTradePreviewDto>("/portfolio/transactions/preview", { ...input, ticker: input.ticker.trim().toUpperCase() });
+}
+
+export async function submitTransaction(input: TransactionInput, proof?: TradeConfirmationProofDto): Promise<void> {
   // KZO-169: marketCode is required by the server (D3). The form guards this
   // with a chip+ticker commit before enabling submit; if it ever reaches the
   // wire as null the API rejects with `currency_mismatch`/Zod validation.
   await postJson("/portfolio/transactions", {
     ...input,
     ticker: input.ticker.trim().toUpperCase(),
+    ...proof,
   }, {
     "idempotency-key": `web-${Date.now()}`,
   });
@@ -270,11 +278,16 @@ export async function confirmRecompute(request: RecomputeConfirmRequestDto): Pro
   return postJson<RecomputeConfirmResponseDto>("/portfolio/recompute/confirm", request);
 }
 
-export async function submitCorporateAction(input: CorporateActionInput): Promise<CorporateActionInput & { id?: string }> {
+export async function previewCorporateAction(input: CorporateActionInput): Promise<CapitalReductionSourceMutationPreviewDto> {
+  return postJson<CapitalReductionSourceMutationPreviewDto>("/corporate-actions/preview", { ...input, ticker: input.ticker.trim().toUpperCase() });
+}
+
+export async function submitCorporateAction(input: CorporateActionInput, proof?: TradeConfirmationProofDto): Promise<CorporateActionInput & { id?: string }> {
   return postJson<CorporateActionInput & { id?: string }>(
     "/corporate-actions",
     {
       ...input,
+      ...proof,
       ticker: input.ticker.trim().toUpperCase(),
     },
     { "idempotency-key": `corp-action-${input.accountId}-${input.ticker}-${input.actionDate}-${input.numerator}-${input.denominator}` },

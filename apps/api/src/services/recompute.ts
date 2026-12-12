@@ -1,3 +1,4 @@
+import { capitalReductionDigest } from "./capitalReductionReplay.js";
 import { createHash, randomUUID } from "node:crypto";
 import { calculateBuyFees, calculateSellFees, roundToDecimal, type FeeProfile } from "@vakwen/domain";
 import type { RecomputeFeeMode } from "@vakwen/shared-types";
@@ -7,7 +8,7 @@ import type { BookedTradeEvent, RecomputeJob, RecomputePreviewItem, Store } from
 import { canonicalJsonStringify } from "./canonicalJson.js";
 import { listTradeEvents } from "./accountingStore.js";
 import { bookTradeSettlementRecompute } from "./cashLedgerService.js";
-import { replayPositionHistory } from "./replayPositionHistory.js";
+import { previewCapitalReductionReplay, replayPositionHistory } from "./replayPositionHistory.js";
 import { recomputeFeeConfigFingerprint } from "./recomputeFeeConfigFingerprint.js";
 import { isRecomputeRunningLeaseExpired } from "./recomputeLifecycle.js";
 
@@ -64,6 +65,10 @@ export function previewRecompute(store: Store, input: PreviewInput): RecomputeJo
     items: built.items,
   };
 
+  const dependencies=capitalRecomputePreview(store,built.items,job.id);
+  job.dependentCapitalReductions=dependencies;
+  job.capitalReductionDependencyDigest=capitalReductionDigest(dependencies);
+  job.fingerprint=capitalReductionDigest({base:built.fingerprint,dependencies:job.capitalReductionDependencyDigest});
   store.recomputeJobs.push(job);
   return job;
 }
@@ -98,7 +103,10 @@ export async function confirmRecompute(
     mode: job.mode,
     accountRevisions: job.accountRevisions,
   });
-  if (rebuilt.fingerprint !== job.fingerprint) {
+  const rebuiltDependencies=capitalRecomputePreview(store,rebuilt.items,job.id);
+  const rebuiltDependencyDigest=capitalReductionDigest(rebuiltDependencies);
+  if(rebuiltDependencies.length && (!job.dependentCapitalReductions || job.capitalReductionDependencyDigest!==rebuiltDependencyDigest || capitalReductionDigest(job.dependentCapitalReductions)!==rebuiltDependencyDigest)) throw routeError(409,"recompute_preview_drift","Dependent capital reduction review is missing or changed; request a fresh preview");
+  if (capitalReductionDigest({base:rebuilt.fingerprint,dependencies:rebuiltDependencyDigest}) !== job.fingerprint) {
     throw routeError(409, "recompute_preview_drift", "Underlying trades or fee profiles changed after preview");
   }
 
@@ -135,17 +143,18 @@ export async function confirmRecompute(
       bookTradeSettlementRecompute(simulatedStore, trade);
     }
 
-    const simulation = new MemoryPersistence();
+    const simulation = MemoryPersistence.forAccountingReplay();
     await simulation.init();
     await simulation.saveStore(simulatedStore);
-    await simulation.saveRecomputeJob(simulatedJob);
     for (const scope of [...scopes.values()].sort(compareScopes)) {
       await replayPositionHistory(simulation, userId, scope.accountId, scope.ticker, {
         marketCode: scope.marketCode,
         preserveTradeCashEntries: true,
+        capitalReductionOrigin:{kind:"RECOMPUTE",operationId:job.id,jobId:job.id},
       });
     }
 
+    await simulation.saveRecomputeJob(simulatedJob);
     const completedStore = await simulation.loadStore(userId);
     const completedJob = completedStore.recomputeJobs.find((item) => item.id === job.id)!;
     completedJob.status = "CONFIRMED";
@@ -160,6 +169,18 @@ export async function confirmRecompute(
     if (ownsRunningJob) await lifecycle.onFailed?.(job).catch(() => undefined);
     throw error;
   }
+}
+
+function capitalRecomputePreview(store: Store, items: RecomputeJob["items"], jobId: string) {
+  const draft=structuredClone(store);
+  const scopes=new Map<string,{accountId:string;ticker:string}>();
+  for (const item of items) {
+    const trade=draft.accounting.facts.tradeEvents.find(t => t.id===item.tradeEventId);
+    if (!trade) continue;
+    trade.commissionAmount=item.nextCommissionAmount;trade.taxAmount=item.nextTaxAmount;
+    scopes.set(`${trade.accountId}:${trade.ticker}`,trade);
+  }
+  return [...scopes.values()].flatMap(scope => previewCapitalReductionReplay(draft,scope.accountId,scope.ticker,{kind:"RECOMPUTE",operationId:jobId,jobId}));
 }
 
 function buildPreview(

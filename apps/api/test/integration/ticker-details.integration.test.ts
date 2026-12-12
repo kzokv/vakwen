@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MarketCode } from "@vakwen/domain";
 import { signSessionCookie } from "../../src/auth/googleOAuth.js";
 import { buildApp } from "../../src/app.js";
@@ -62,10 +62,13 @@ describe("GET /tickers/:ticker/details", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     if (app) await app.close();
   });
 
   it("[ticker details]: returns persisted fundamentals with ticker aggregates", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-01T12:00:00.000Z"));
     const createTrade = await app.inject({
       method: "POST",
       url: "/portfolio/transactions",

@@ -1,5 +1,7 @@
 "use client";
 
+import type { CapitalReductionTradePreviewDto } from "@vakwen/shared-types";
+
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   AccountDefaultCurrency,
@@ -18,6 +20,8 @@ import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { fieldClassName } from "../ui/fieldStyles";
 import type { TransactionInput } from "./types";
+import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
+import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
 import { InstrumentCombobox } from "./InstrumentCombobox";
 import type { TransactionPriceHint } from "../../features/portfolio/hooks/useTransactionSubmission";
 import type { TransactionEstimateResponse } from "../../features/portfolio/services/portfolioService";
@@ -46,6 +50,7 @@ export interface TransactionAccountOption {
 }
 
 interface AddTransactionCardProps {
+  capitalReductionPreview?: CapitalReductionTradePreviewDto | null;
   value: TransactionInput;
   accountOptions: TransactionAccountOption[];
   availableMarkets?: readonly MarketCode[];
@@ -181,6 +186,7 @@ export function AddTransactionCard({
   priceHint,
   showPriceUnavailableHint,
   feeEstimate,
+  capitalReductionPreview = null,
   sellAvailability = null,
   sellAvailabilityRequestKey = null,
   isSellAvailabilityLoading = false,
@@ -796,9 +802,11 @@ export function AddTransactionCard({
         </section>
       </div>
 
+      <CapitalReductionDependentChanges changes={capitalReductionPreview?.dependentCapitalReductions} locale={locale} />
+      {capitalReductionPreview?.dependentCapitalReductions.length ? <p className="mt-2 text-xs text-muted-foreground">{getCapitalReductionCopy(locale).expires}: {new Date(capitalReductionPreview.expiresAt).toLocaleString(locale)}</p> : null}
       <div className="mt-6 flex min-w-0 justify-end">
         <Button onClick={() => onSubmit()} disabled={submitDisabled} data-testid="tx-submit-button" className="w-full whitespace-normal text-center sm:w-auto">
-          {pending ? dict.actions.submitting : dict.actions.submitTransaction}
+          {pending ? dict.actions.submitting : capitalReductionPreview?.dependentCapitalReductions.length ? getCapitalReductionCopy(locale).confirmDraftPosting : dict.actions.submitTransaction}
         </Button>
       </div>
     </>

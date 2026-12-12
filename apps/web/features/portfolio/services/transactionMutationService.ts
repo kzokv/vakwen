@@ -1,5 +1,6 @@
 import { getJson, patchJson, postJson } from "../../../lib/api";
 import type {
+  CapitalReductionDependentChangeDto,
   PreviewImpactResponse,
   DeleteTransactionResponse,
   PatchTransactionResponse,
@@ -44,6 +45,8 @@ export interface DividendDeleteConfirmation {
 }
 
 export interface DividendDeletePreviewResponse {
+  dependentCapitalReductions?: CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?: string;
   preview: DividendDeleteConfirmation & {
     accountId: string;
     targetTradeEventId: string | null;

@@ -24,6 +24,7 @@ function makeCashEntry(overrides: Partial<CashLedgerEntry> = {}): CashLedgerEntr
 async function seedCashEntries(...entries: CashLedgerEntry[]) {
   const store = await app.persistence.loadStore(USER_ID);
   store.accounting.facts.cashLedgerEntries.push(...entries);
+  await app.persistence.saveStore(store);
 }
 
 const defaultOpts: CashLedgerListOptions = {

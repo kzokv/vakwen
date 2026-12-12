@@ -576,17 +576,33 @@ describe("getAggregatedSnapshots", () => {
 // provisional" path). No contamination risk with other test files.
 
 describe("tickersNeedingBackfill — same ticker across markets (KZO-185)", () => {
+  beforeEach(async () => {
+    const store = await persistence.loadStore("user-1");
+    const auAccount = store.accounts[0]!;
+    const auProfile = store.feeProfiles.find(profile => profile.id === auAccount.feeProfileId)!;
+    auAccount.defaultCurrency = "AUD";
+    auProfile.commissionCurrency = "AUD";
+    const usProfile = { ...auProfile, id: "fp-cross-us", accountId: "acc-2", commissionCurrency: "USD" };
+    store.feeProfiles.push(usProfile);
+    store.accounts.push({ id: "acc-2", userId: "user-1", name: "Synthetic US Broker", defaultCurrency: "USD", accountType: "broker", feeProfileId: usProfile.id });
+    store.instruments.push(
+      { ticker: "CROSS", marketCode: "AU", type: "STOCK" },
+      { ticker: "CROSS", marketCode: "US", type: "STOCK" },
+    );
+    await persistence.saveStore(store);
+  });
+
   it("cross-listed ticker: walker emits two distinct {ticker, marketCode} entries when no bars exist", async () => {
     const store = await persistence.loadStore("user-1");
 
     // Account acc-1 holds CROSS/AU; account acc-2 holds CROSS/US.
-    // `acc-2` doesn't need to formally exist in store.accounts — the walker groups
-    // by accountId from the trade event itself (not from the accounts array).
+    // Both scopes belong to real accounts owned by the generation owner.
     store.accounting.facts.tradeEvents.push(
       makeTrade({
         accountId: "acc-1",
         ticker: "CROSS",
         marketCode: "AU",
+        feeSnapshot: store.feeProfiles.find(profile => profile.accountId === "acc-1")!,
         priceCurrency: "AUD",
         tradeDate: "2025-02-03",
         quantity: 100,
@@ -598,6 +614,7 @@ describe("tickersNeedingBackfill — same ticker across markets (KZO-185)", () =
         accountId: "acc-2",
         ticker: "CROSS",
         marketCode: "US",
+        feeSnapshot: store.feeProfiles.find(profile => profile.accountId === "acc-2")!,
         priceCurrency: "USD",
         tradeDate: "2025-02-03",
         quantity: 50,
@@ -637,6 +654,7 @@ describe("tickersNeedingBackfill — same ticker across markets (KZO-185)", () =
         accountId: "acc-1",
         ticker: "CROSS",
         marketCode: "AU",
+        feeSnapshot: store.feeProfiles.find(profile => profile.accountId === "acc-1")!,
         priceCurrency: "AUD",
         tradeDate: "2025-02-03",
         quantity: 100,
@@ -648,6 +666,7 @@ describe("tickersNeedingBackfill — same ticker across markets (KZO-185)", () =
         accountId: "acc-2",
         ticker: "CROSS",
         marketCode: "US",
+        feeSnapshot: store.feeProfiles.find(profile => profile.accountId === "acc-2")!,
         priceCurrency: "USD",
         tradeDate: "2025-02-03",
         quantity: 50,

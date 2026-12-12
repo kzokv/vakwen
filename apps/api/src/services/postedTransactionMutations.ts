@@ -1,3 +1,4 @@
+import { capitalReductionDigest } from "./capitalReductionReplay.js";
 import { createHash, randomUUID } from "node:crypto";
 import { calculateBuyFees, calculateSellFees, roundToDecimal } from "@vakwen/domain";
 import type {
@@ -672,6 +673,9 @@ async function simulateMutation(
       "Underlying records changed while the mutation preview was being created",
     );
   }
+  const reservedPreviewId = randomUUID();
+  const reservedRunId = randomUUID();
+  const capitalReductionChanges: import("@vakwen/shared-types").CapitalReductionDependentChangeDto[] = [];
   const draftStore = structuredClone(baseStore);
   const accountNames = new Map(baseStore.accounts.map((account) => [account.id, account.name]));
   const scopeMap = new Map<string, ReplayScope>();
@@ -743,7 +747,7 @@ async function simulateMutation(
     previewItemScopeKeys.set(item.transactionId, key);
   }
 
-  const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
+  const simulation = MemoryPersistence.forAccountingReplay();
   await simulation.init();
   await simulation.saveStore(draftStore);
   for (const scope of [...scopeMap.values()].sort((left, right) =>
@@ -751,10 +755,12 @@ async function simulateMutation(
     || left.ticker.localeCompare(right.ticker)
     || left.marketCode.localeCompare(right.marketCode))) {
     try {
-      await replayPositionHistory(simulation, ownerUserId, scope.accountId, scope.ticker, {
+      const replay=await replayPositionHistory(simulation, ownerUserId, scope.accountId, scope.ticker, {
         marketCode: scope.marketCode,
         deletedTradeEventIds: deletedTradeIdsByScope.get(scopeKey(scope)) ?? [],
+        capitalReductionOrigin:{kind:"POSTED_TRANSACTION_MUTATION",operationId:reservedPreviewId,previewId:reservedPreviewId,runId:reservedRunId},
       });
+      capitalReductionChanges.push(...(replay.capitalReductionChanges ?? []));
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       replayBlockersByScope.set(
@@ -777,7 +783,7 @@ async function simulateMutation(
     if (destructiveImpact.affectedLedgerEntryIds.size > 0) {
       const destructiveStore = structuredClone(draftStore);
       purgeDividendArtifacts(destructiveStore, destructiveImpact.affectedLedgerEntryIds);
-      const destructiveSimulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
+      const destructiveSimulation = MemoryPersistence.forAccountingReplay();
       await destructiveSimulation.init();
       await destructiveSimulation.saveStore(destructiveStore);
       for (const scope of [...scopeMap.values()].sort((left, right) =>
@@ -896,9 +902,11 @@ async function simulateMutation(
   }
   const createdAt = new Date().toISOString();
   const expiresAt = new Date(Date.now() + PREVIEW_TTL_MS).toISOString();
-  const confirmationSummary = `${operation} ${items.length} posted transaction${items.length === 1 ? "" : "s"}: ${reason}`;
+  const capitalReductionDependencyDigest=capitalReductionDigest(capitalReductionChanges);
+  const confirmationSummary = `${operation} ${items.length} posted transaction${items.length === 1 ? "" : "s"}: ${reason}; dependent events ${capitalReductionChanges.length}; digest ${capitalReductionDependencyDigest}`;
   const replayBlockers = [...new Set(replayBlockersByScope.values())];
   const fingerprint = hashPayload({
+    capitalReductionDependencyDigest,
     operation,
     reason,
     accountRevisions: Object.fromEntries(accountRevisionEntries),
@@ -916,7 +924,10 @@ async function simulateMutation(
     })),
   });
   const record: import("../persistence/types.js").PostedTransactionMutationPreviewRecord = {
-    id: randomUUID(),
+    id: reservedPreviewId,
+    reservedRunId,
+    dependentCapitalReductions:capitalReductionChanges,
+    capitalReductionDependencyDigest,
     ownerUserId,
     actorUserId: ownerUserId,
     operation,
@@ -924,7 +935,7 @@ async function simulateMutation(
     version: 1,
     reason,
     confirmationSummary,
-    confirmationDigest: hashPayload({ operation, reason, summary, items: previewItems }),
+    confirmationDigest: hashPayload({ operation, reason, summary, items: previewItems, capitalReductionDependencyDigest }),
     fingerprint,
     batchLimit: policy.postedTransactionMutationBatchLimit,
     summary,
@@ -1014,6 +1025,8 @@ function buildPreviewDto(
     : null;
   const transactionPath = withPortfolioContext("/transactions", preview.ownerUserId, preview.actorUserId);
   return {
+    dependentCapitalReductions:preview.dependentCapitalReductions ?? [],
+    capitalReductionDependencyDigest:preview.capitalReductionDependencyDigest,
     previewId: preview.id,
     previewVersion: preview.version,
     status: preview.status,
@@ -1499,7 +1512,7 @@ export async function confirmPostedTransactionMutation(
   ) {
     throw routeError(409, "posted_transaction_mutation_confirmation_conflict", "Mutation confirmation does not match preview");
   }
-  const runId = randomUUID();
+  const runId = preview.reservedRunId ?? randomUUID();
   const createdAt = new Date().toISOString();
   const deletedTradeEventIds = preview.items.reduce<string[]>((acc, item) => {
     const transactionId = item.before ? asString(item.before.transactionId) : null;
@@ -1606,6 +1619,8 @@ export async function confirmPostedTransactionMutation(
         action: "delegated_portfolio_write",
         targetUserId: input.ownerUserId,
         metadata: {
+          dependentCapitalReductions:preview.dependentCapitalReductions ?? [],
+          capitalReductionDependencyDigest:preview.capitalReductionDependencyDigest,
           mutation: "posted_transaction_mutation_confirmed",
           previewId: preview.id,
           runId,

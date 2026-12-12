@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { ChatGptTransactionDraftWidgetDto } from "@vakwen/shared-types";
+import type { ChatGptTransactionDraftWidgetDto, McpTransactionDraftPostingPreviewDto, CapitalReductionDependentChangeDto } from "@vakwen/shared-types";
 import { ChatGptTransactionDraftWidget } from "../../../components/chatgpt/ChatGptTransactionDraftWidget";
 import { buildMockTransactionDraftWidgetData } from "../../../components/chatgpt/mockTransactionDraftWidgetData";
 
@@ -38,6 +38,23 @@ async function setControlValue(text: string, value: string) {
     control.dispatchEvent(new Event("input", { bubbles: true }));
     await Promise.resolve();
   });
+}
+
+function selectedPreview(initial: ChatGptTransactionDraftWidgetDto): McpTransactionDraftPostingPreviewDto {
+  if (!initial.postingPreview) throw new Error("synthetic preview fixture missing");
+  const rows = initial.rows.filter(row => initial.selectedRowIds.includes(row.id) && row.state === "ready").map(row => {
+    const existing = initial.postingPreview!.rows.find(candidate => candidate.rowId === row.id);
+    if (existing) return existing;
+    const template = initial.postingPreview!.rows[0]!;
+    const gross = row.quantity! * row.unitPrice!;
+    return { ...template, rowId: row.id, rowNumber: row.rowNumber, accountId: row.accountId!, accountName: row.accountName!, ticker: row.ticker!, marketCode: row.marketCode!, type: row.type!, quantity: row.quantity!, unitPrice: row.unitPrice!, priceCurrency: row.priceCurrency!, tradeDate: row.tradeDate!, grossValueAmount: gross, commissionAmount: row.commissionAmount ?? 0, taxAmount: row.taxAmount ?? 0, netCashImpactAmount: row.type === "BUY" ? -gross - (row.commissionAmount ?? 0) - (row.taxAmount ?? 0) : gross - (row.commissionAmount ?? 0) - (row.taxAmount ?? 0), warnings: row.warnings.flatMap(warning => typeof warning === "object" && warning !== null && "message" in warning && typeof warning.message === "string" ? [warning.message] : []), suggestions: [] };
+  });
+  return { ...initial.postingPreview, selectedRowIds: rows.map(row => row.rowId), rows, dependentCapitalReductions: [] };
+}
+function dependentChange(): CapitalReductionDependentChangeDto {
+  const reconciliation = { outstandingRepaymentAmount: 30, cashAmount: 0, feeAmount: 0, fractionalRealizedAmount: 0, outstandingFractionFeeAmount: 0, outstandingFractionProceedsAmount: 0, fractionalStatus: "PENDING" as const, reconciled: false };
+  const calculation = { theoreticalQuantity: "1.5", wholeQuantity: 1, fractionalQuantity: "0.5", grossRepaymentAmount: 30, remainingCostAmount: 510, wholeCostAmount: 340, fractionalCostAmount: 170, estimatedFractionAmount: 28, allocations: [] };
+  return { actionId: "synthetic-dependent-B", accountId: "tw-brokerage", ticker: "SYNTH", eventId: "synthetic-event-B", sourceRevision: 1, announcementVersion: 1, evidenceReferences: ["synthetic-delivery-B"], receiptIds: [], beforeDerivationRevision: 1, afterDerivationRevision: 2, beforeSourceDigest: "a".repeat(64), afterSourceDigest: "b".repeat(64), before: { calculation, reconciliation }, after: { calculation: { ...calculation, remainingCostAmount: 450, wholeCostAmount: 300, fractionalCostAmount: 150 }, reconciliation }, cashDeltaAmount: 0, feeDeltaAmount: 0, snapshotFromDate: "2026-03-06" };
 }
 
 describe("ChatGptTransactionDraftWidget", () => {
@@ -85,7 +102,9 @@ describe("ChatGptTransactionDraftWidget", () => {
       },
     };
 
+    const canonical = selectedPreview(initial);
     const callTool = vi.fn()
+      .mockResolvedValueOnce({ structuredContent: canonical })
       .mockResolvedValueOnce({ structuredContent: posted, _meta: { widget: posted, postResult: posted.postingResult } })
       .mockResolvedValueOnce({ structuredContent: posted, _meta: { widget: posted } });
     const setWidgetState = vi.fn();
@@ -114,6 +133,7 @@ describe("ChatGptTransactionDraftWidget", () => {
     });
     await flushEffects();
 
+    expect(callTool).toHaveBeenNthCalledWith(1, initial.tools.previewPosting, { batchId: initial.batch.id, rowIds: initial.selectedRowIds, expectedBatchVersion: initial.batch.version });
     expect(callTool).toHaveBeenCalledWith(
       "post_transaction_draft_rows",
       expect.objectContaining({
@@ -149,6 +169,7 @@ describe("ChatGptTransactionDraftWidget", () => {
       rowErrors: [],
     };
     const callTool = vi.fn()
+      .mockResolvedValueOnce({ structuredContent: selectedPreview(initial) })
       .mockResolvedValueOnce({ structuredContent: mcpConfirmationRequired })
       .mockResolvedValueOnce({ structuredContent: initial, _meta: { widget: initial } });
 
@@ -367,4 +388,79 @@ describe("ChatGptTransactionDraftWidget", () => {
     expect(document.body.textContent).toContain("Reconnect in ChatGPT and opt in during consent");
     expect(buttonByText("Post selected").disabled).toBe(true);
   });
+  it("[dependent draft]: canonical material preview → second explicit review click posts the exact selected-row digest", async () => {
+    const initial = buildMockTransactionDraftWidgetData(); initial.selectedRowIds = ["row-1"];
+    const canonical = selectedPreview(initial); canonical.dependentCapitalReductions = [dependentChange()]; canonical.capitalReductionDependencyDigest = "d".repeat(64);
+    const callTool = vi.fn().mockResolvedValueOnce({ structuredContent: canonical }).mockResolvedValue({ structuredContent: initial, _meta: { widget: initial } });
+    window.openai = { toolOutput: initial, toolResponseMetadata: { widget: initial }, widgetState: { mode: "post", selectedRowIds: initial.selectedRowIds, editRowId: null, confirmText: "POST 1 TRADES" }, callTool, setWidgetState: vi.fn(), notifyIntrinsicHeight: vi.fn() };
+    await act(async () => root.render(<ChatGptTransactionDraftWidget />)); await flushEffects();
+    await act(async () => { buttonByText("Post selected").click(); await Promise.resolve(); }); await flushEffects();
+    expect(callTool).toHaveBeenCalledTimes(1); expect(callTool).toHaveBeenNthCalledWith(1, initial.tools.previewPosting, { batchId: initial.batch.id, rowIds: ["row-1"], expectedBatchVersion: initial.batch.version });
+    expect(document.body.textContent).toContain("synthetic-event-B"); expect(document.body.textContent).toContain("340"); expect(document.body.textContent).toContain("300");
+    const postButton = Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("Confirm") && button.textContent?.toLowerCase().includes("post"));
+    expect(postButton).toBeDefined();
+    await act(async () => { postButton!.click(); await Promise.resolve(); }); await flushEffects();
+    expect(callTool).toHaveBeenCalledWith(initial.tools.postRows, expect.objectContaining({ rowIds: ["row-1"], expectedRowVersions: [{ rowId: "row-1", expectedVersion: initial.rows[0]!.version }], capitalReductionDependencyDigest: canonical.capitalReductionDependencyDigest }));
+  });
+  it("dependent draft posting: MCP rejects a stale proof → refresh and require another explicit confirmation", async () => {
+    const initial = buildMockTransactionDraftWidgetData();
+    initial.selectedRowIds = ["row-1"];
+    const reviewed = {
+      ...selectedPreview(initial),
+      dependentCapitalReductions: [dependentChange()],
+      capitalReductionDependencyDigest: "d".repeat(64),
+    };
+    const refreshed = { ...reviewed, capitalReductionDependencyDigest: "e".repeat(64) };
+    const rejected = {
+      isError: true,
+      structuredContent: {
+        code: "capital_reduction_confirmation_mismatch",
+        statusCode: 409,
+        message: "Review the exact dependent capital reduction effects before posting draft rows",
+      },
+    };
+    const callTool = vi.fn()
+      .mockResolvedValueOnce({ structuredContent: reviewed })
+      .mockResolvedValueOnce(rejected)
+      .mockResolvedValueOnce({ structuredContent: refreshed })
+      .mockResolvedValue({ structuredContent: initial, _meta: { widget: initial } });
+    window.openai = {
+      toolOutput: initial,
+      toolResponseMetadata: { widget: initial },
+      widgetState: { mode: "post", selectedRowIds: ["row-1"], editRowId: null, confirmText: "POST 1 TRADES" },
+      callTool,
+      setWidgetState: vi.fn(),
+      notifyIntrinsicHeight: vi.fn(),
+    };
+    await act(async () => root.render(<ChatGptTransactionDraftWidget />));
+    await flushEffects();
+    await act(async () => buttonByText("Post selected").click());
+    await flushEffects();
+    await act(async () => buttonByText("Confirm posting with reviewed changes").click());
+    await flushEffects();
+
+    expect(callTool.mock.calls.map(([name]) => name)).toEqual([
+      initial.tools.previewPosting, initial.tools.postRows, initial.tools.previewPosting,
+    ]);
+    expect(document.body.textContent).toContain("The posting preview was refreshed. Review it and confirm again.");
+    expect(document.body.textContent).not.toContain("Selected rows posted.");
+    await act(async () => buttonByText("Confirm posting with reviewed changes").click());
+    await flushEffects();
+    expect(callTool).toHaveBeenNthCalledWith(4, initial.tools.postRows, expect.objectContaining({
+      rowIds: ["row-1"],
+      capitalReductionDependencyDigest: refreshed.capitalReductionDependencyDigest,
+    }));
+  });
+
+  it("[dependent draft selection]: canonical response for another selected row → rejects without posting", async () => {
+    const initial = buildMockTransactionDraftWidgetData(); initial.selectedRowIds = ["row-2"];
+    const canonical = selectedPreview(initial); canonical.selectedRowIds = ["row-1"];
+    const callTool = vi.fn().mockResolvedValue({ structuredContent: canonical });
+    window.openai = { toolOutput: initial, toolResponseMetadata: { widget: initial }, widgetState: { mode: "post", selectedRowIds: initial.selectedRowIds, editRowId: null, confirmText: "" }, callTool, setWidgetState: vi.fn(), notifyIntrinsicHeight: vi.fn() };
+    await act(async () => root.render(<ChatGptTransactionDraftWidget />)); await flushEffects();
+    await act(async () => { buttonByText("Post selected").click(); await Promise.resolve(); }); await flushEffects();
+    expect(callTool).toHaveBeenCalledTimes(1); expect(document.body.textContent).toContain("preview");
+    expect(callTool.mock.calls.some(([name]) => name === initial.tools.postRows)).toBe(false);
+  });
+
 });

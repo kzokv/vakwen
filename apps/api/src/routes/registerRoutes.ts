@@ -1,3 +1,9 @@
+import { compareAccountingTimestamps } from "../services/accountingTimestamp.js";
+import { capitalReductionAsOfDate, loadCapitalReductionValuations } from "../services/capitalReductionValuation.js";
+import { capitalReductionRequestContext, registerCapitalReductionRoutes } from "./capitalReduction.js";
+import { commitCapitalReductionTrades, previewCapitalReductionTrades } from "../services/capitalReductionTradePreview.js";
+import { commitSourceMutation, previewSourceMutation, type SourceMutationDescriptor } from "../services/capitalReductionSourceMutationPreview.js";
+import { stageCapitalReductionSourceMutation, type CapitalReductionReplayScope } from "../services/capitalReductionReplayStage.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -106,7 +112,6 @@ import { enqueueDemandIntradayRefreshes } from "../services/market-data/intraday
 import { getRegularSessionState, isRegularSessionMarketCode } from "../services/market-data/marketRegularSession.js";
 import { getMarketLocalDate } from "../services/market-data/tradingCalendar.js";
 import {
-  appendTradeEvent,
   listPositionActions,
   listTradeEvents,
   syncAccountingPolicy,
@@ -124,7 +129,6 @@ import {
   resolveDividendEventMarketCode,
   resolveDividendPostingDate,
 } from "../services/dividends.js";
-import { getDividendUpdateReplayScope } from "../services/dividendReplayPreflight.js";
 import {
   confirmAccountCutoffPurge,
   confirmTradeDividendDeletion,
@@ -133,7 +137,6 @@ import {
 } from "../services/dividendDestructivePreview.js";
 import {
   applyCorporateAction,
-  buildTransactionRecord,
   createPositionAction,
   createTransaction,
   listHoldings,
@@ -147,6 +150,7 @@ import {
   excludeTransactionDraftRows,
   listTransactionDraftBatches,
   postTransactionDraftRows,
+  getTransactionDraftPostingPreview,
   rejectTransactionDraftRows,
   reincludeTransactionDraftRows,
   updateTransactionDraftRows,
@@ -159,12 +163,8 @@ import {
 } from "../services/mcpConnectorLifecycle.js";
 import { confirmRecompute, previewRecompute } from "../services/recompute.js";
 import {
-  ReplayError,
-  replayPositionHistory,
   scheduleCommittedReplayFollowUp,
-  scheduleReplayWithRetry,
 } from "../services/replayPositionHistory.js";
-import { MemoryPersistence } from "../persistence/memory.js";
 import {
   confirmPostedTransactionMutation,
   dispatchPostedTransactionMutationRebuild,
@@ -204,7 +204,7 @@ import {
   publishLifecycleEventToOwnerAndActiveGrantees,
 } from "../services/accountMutationEvents.js";
 import { createStore, setStoreInstruments } from "../services/store.js";
-import { ensureInstrumentDefinition, isInstrumentQuoteable, listTransactionInstruments, upsertInstrumentDefinitions } from "../services/instrumentRegistry.js";
+import { ensureInstrumentDefinition, isInstrumentQuoteable, listTransactionInstruments } from "../services/instrumentRegistry.js";
 import {
   BACKFILL_QUEUE,
   getBackfillSingletonKey,
@@ -443,6 +443,21 @@ const transactionSchema = z.object({
   taxAmount: bookedChargeFieldSchema("Tax").optional(),
   type: z.enum(["BUY", "SELL"]),
   isDayTrade: z.boolean().default(false),
+});
+
+const capitalReductionTradeProofSchema = z.object({
+  capitalReductionPreviewId: z.string().min(1).optional(),
+  capitalReductionDependencyDigest: z.string().min(1).optional(),
+  capitalReductionConfirmationDigest: z.string().min(1).optional(),
+});
+const legacyAiTransactionSchema = z.object({
+  accountId: userScopedIdSchema,
+  proposals: z.array(z.object({
+    type: z.enum(["BUY", "SELL"]), ticker: tickerSchema,
+    quantity: z.number().int().positive(), unitPrice: z.number().positive().multipleOf(0.01),
+    priceCurrency: currencyCodeSchema.default("TWD"), tradeDate: isoDateSchema,
+    isDayTrade: z.boolean().default(false),
+  })).min(1).max(200),
 });
 
 const feeProfilePayloadSchema = z.object({
@@ -771,6 +786,9 @@ const dividendCalculationAmendSchema = z.object({
 }).superRefine(requireDividendCalculationExpectation);
 
 const cashLedgerEntryTypes = [
+  "CAPITAL_REPAYMENT_RECEIPT",
+  "CAPITAL_FRACTION_RECEIPT",
+  "CAPITAL_REDUCTION_FEE_PAYMENT",
   "TRADE_SETTLEMENT_IN",
   "TRADE_SETTLEMENT_OUT",
   "DIVIDEND_RECEIPT",
@@ -929,7 +947,14 @@ const WRITER_ROLE_ROUTE_KEYS = new Set([
   "PATCH /fee-profiles/:id",
   "DELETE /fee-profiles/:id",
   "PUT /fee-profile-bindings",
+  "POST /portfolio/capital-reductions/announcements/preview",
+  "POST /portfolio/capital-reductions/announcements/confirm",
+  "POST /portfolio/capital-reductions/announcements/retry-generation",
+  "POST /portfolio/capital-reductions/preview",
+  "POST /portfolio/capital-reductions/confirm",
+  "POST /portfolio/capital-reductions/:actionId/retry-generation",
   "POST /portfolio/transactions",
+  "POST /portfolio/transactions/preview",
   "GET /portfolio/transactions/sell-availability",
   "DELETE /portfolio/transactions/:tradeEventId",
   "PATCH /portfolio/transactions/:tradeEventId",
@@ -939,6 +964,7 @@ const WRITER_ROLE_ROUTE_KEYS = new Set([
   "POST /portfolio/transactions/mutations/delete-preview",
   "POST /portfolio/transactions/mutations/previews/:previewId/confirm",
   "POST /portfolio/dividends/postings",
+  "POST /portfolio/dividends/postings/preview",
   "POST /portfolio/dividends/calculations/confirm",
   "POST /portfolio/dividends/calculations/reset",
   "POST /portfolio/dividends/calculations/amend",
@@ -947,11 +973,13 @@ const WRITER_ROLE_ROUTE_KEYS = new Set([
   "PATCH /portfolio/dividends/postings/:dividendLedgerEntryId/reconciliation",
   "PATCH /portfolio/dividends/postings/:dividendLedgerEntryId/stock-reconciliation",
   "POST /corporate-actions",
+  "POST /corporate-actions/preview",
   "POST /portfolio/snapshots/generate",
   "POST /portfolio/refresh-closes",
   "POST /portfolio/recompute/preview",
   "POST /portfolio/recompute/confirm",
   "POST /ai/transactions/confirm",
+  "POST /ai/transactions/preview",
   "POST /ai/connectors/bearer",
   "PATCH /ai/transaction-drafts/:batchId/rows/:rowId",
   "POST /ai/transaction-drafts/:batchId/exclude",
@@ -960,6 +988,7 @@ const WRITER_ROLE_ROUTE_KEYS = new Set([
   "POST /ai/transaction-drafts/:batchId/archive",
   "DELETE /ai/transaction-drafts/:batchId",
   "POST /ai/transaction-drafts/:batchId/confirm",
+  "POST /ai/transaction-drafts/:batchId/posting-preview",
   "PATCH /ai/connectors/:id",
   "DELETE /ai/connectors/:id",
   "POST /ai/connectors/:id/hide",
@@ -1009,7 +1038,14 @@ const SHARED_CONTEXT_WRITE_ROUTE_KEYS = new Set([
   "PATCH /fee-profiles/:id",
   "DELETE /fee-profiles/:id",
   "PUT /fee-profile-bindings",
+  "POST /portfolio/capital-reductions/announcements/preview",
+  "POST /portfolio/capital-reductions/announcements/confirm",
+  "POST /portfolio/capital-reductions/announcements/retry-generation",
+  "POST /portfolio/capital-reductions/preview",
+  "POST /portfolio/capital-reductions/confirm",
+  "POST /portfolio/capital-reductions/:actionId/retry-generation",
   "POST /portfolio/transactions",
+  "POST /portfolio/transactions/preview",
   "GET /portfolio/transactions/sell-availability",
   "DELETE /portfolio/transactions/:tradeEventId",
   "PATCH /portfolio/transactions/:tradeEventId",
@@ -1019,6 +1055,7 @@ const SHARED_CONTEXT_WRITE_ROUTE_KEYS = new Set([
   "POST /portfolio/transactions/mutations/delete-preview",
   "POST /portfolio/transactions/mutations/previews/:previewId/confirm",
   "POST /portfolio/dividends/postings",
+  "POST /portfolio/dividends/postings/preview",
   "POST /portfolio/dividends/calculations/confirm",
   "POST /portfolio/dividends/calculations/reset",
   "POST /portfolio/dividends/calculations/amend",
@@ -1027,6 +1064,7 @@ const SHARED_CONTEXT_WRITE_ROUTE_KEYS = new Set([
   "PATCH /portfolio/dividends/postings/:dividendLedgerEntryId/reconciliation",
   "PATCH /portfolio/dividends/postings/:dividendLedgerEntryId/stock-reconciliation",
   "POST /corporate-actions",
+  "POST /corporate-actions/preview",
   "POST /share-tokens",
   "DELETE /share-tokens/:id",
   "POST /portfolio/snapshots/generate",
@@ -1034,6 +1072,7 @@ const SHARED_CONTEXT_WRITE_ROUTE_KEYS = new Set([
   "POST /portfolio/recompute/preview",
   "POST /portfolio/recompute/confirm",
   "POST /ai/transactions/confirm",
+  "POST /ai/transactions/preview",
   "PATCH /ai/transaction-drafts/:batchId/rows/:rowId",
   "POST /ai/transaction-drafts/:batchId/exclude",
   "POST /ai/transaction-drafts/:batchId/reinclude",
@@ -1061,7 +1100,14 @@ const SHARED_CONTEXT_WRITE_CAPABILITY_MATRIX: Readonly<Record<string, ShareCapab
   "PATCH /fee-profiles/:id": "account:manage",
   "DELETE /fee-profiles/:id": "account:manage",
   "PUT /fee-profile-bindings": "account:manage",
+  "POST /portfolio/capital-reductions/announcements/preview": "transaction:write",
+  "POST /portfolio/capital-reductions/announcements/confirm": "transaction:write",
+  "POST /portfolio/capital-reductions/announcements/retry-generation": "transaction:write",
+  "POST /portfolio/capital-reductions/preview": "transaction:write",
+  "POST /portfolio/capital-reductions/confirm": "transaction:write",
+  "POST /portfolio/capital-reductions/:actionId/retry-generation": "transaction:write",
   "POST /portfolio/transactions": "transaction:write",
+  "POST /portfolio/transactions/preview": "transaction:write",
   "GET /portfolio/transactions/sell-availability": "transaction:write",
   "DELETE /portfolio/transactions/:tradeEventId": "transaction:write",
   "PATCH /portfolio/transactions/:tradeEventId": "transaction:write",
@@ -1071,6 +1117,9 @@ const SHARED_CONTEXT_WRITE_CAPABILITY_MATRIX: Readonly<Record<string, ShareCapab
   "POST /portfolio/transactions/mutations/delete-preview": "transaction:write",
   "POST /portfolio/transactions/mutations/previews/:previewId/confirm": "transaction:write",
   "POST /portfolio/dividends/postings": "dividend:write",
+  "POST /portfolio/dividends/postings/preview": "dividend:write",
+  "POST /corporate-actions": "transaction:write",
+  "POST /corporate-actions/preview": "transaction:write",
   "POST /portfolio/dividends/calculations/confirm": "dividend:write",
   "POST /portfolio/dividends/calculations/reset": "dividend:write",
   "POST /portfolio/dividends/calculations/amend": "dividend:write",
@@ -1079,7 +1128,9 @@ const SHARED_CONTEXT_WRITE_CAPABILITY_MATRIX: Readonly<Record<string, ShareCapab
   "PATCH /portfolio/dividends/postings/:dividendLedgerEntryId/reconciliation": "dividend:write",
   "PATCH /portfolio/dividends/postings/:dividendLedgerEntryId/stock-reconciliation": "dividend:write",
   "POST /ai/transactions/confirm": "transaction:write",
+  "POST /ai/transactions/preview": "transaction:write",
   "POST /ai/transaction-drafts/:batchId/confirm": "transaction:write",
+  "POST /ai/transaction-drafts/:batchId/posting-preview": "transaction:write",
   "PATCH /ai/transaction-drafts/:batchId/rows/:rowId": "transaction_draft:edit",
   "POST /ai/transaction-drafts/:batchId/exclude": "transaction_draft:edit",
   "POST /ai/transaction-drafts/:batchId/reinclude": "transaction_draft:edit",
@@ -2671,8 +2722,8 @@ function compareTransactionsForHistory(left: Transaction, right: Transaction): n
   return (
     right.tradeDate.localeCompare(left.tradeDate)
     || (right.bookingSequence ?? 0) - (left.bookingSequence ?? 0)
-    || (right.tradeTimestamp ?? "").localeCompare(left.tradeTimestamp ?? "")
-    || (right.bookedAt ?? "").localeCompare(left.bookedAt ?? "")
+    || compareAccountingTimestamps(right.tradeTimestamp, left.tradeTimestamp)
+    || compareAccountingTimestamps(right.bookedAt, left.bookedAt)
     || right.id.localeCompare(left.id)
   );
 }
@@ -3217,6 +3268,12 @@ async function attachInstrumentNamesToPrimaryHoldings<T extends ReturnType<typeo
   }));
 }
 
+function portfolioAsOfDate(store: Store): string {
+  const capital = store.accounting.facts.capitalReductions;
+  const relevant = capital && (capital.actions.some((action) => store.accounts.some((account) => account.id===action.accountId)) || capital.announcements.some((announcement) => store.accounting.projections.holdings.some((holding) => holding.ticker===announcement.ticker && holding.currency==="TWD")));
+  return relevant ? capitalReductionAsOfDate(new Date().toISOString()) : new Date().toISOString().slice(0,10);
+}
+
 async function buildDashboardPrimaryOverview(
   store: Store,
   userId: string,
@@ -3434,12 +3491,13 @@ function sortSnapshotTradesForPerformance<T extends SnapshotTradeInput>(trades: 
     (a, b) =>
       a.tradeDate.localeCompare(b.tradeDate) ||
       (a.bookingSequence ?? 0) - (b.bookingSequence ?? 0) ||
-      (a.tradeTimestamp ?? "").localeCompare(b.tradeTimestamp ?? "") ||
+      compareAccountingTimestamps(a.tradeTimestamp, b.tradeTimestamp) ||
       a.id.localeCompare(b.id),
   );
 }
 
 export async function registerRoutes(app: FastifyInstance): Promise<void> {
+  registerCapitalReductionRoutes(app);
   registerInviteStatusEviction(app);
   registerAnonymousShareEviction(app);
   registerMarketDataPriceEviction(app);
@@ -3451,6 +3509,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     assertE2EResetEnabled();
     const identity = resolveUserId(req, app.oauthConfig?.sessionSecret);
     const store = createSeededStoreForUser(identity.userId);
+    store.accounting.facts.capitalReductions = { announcements: [], actions: [], previews: [] };
     await app.persistence.saveStore(store);
 
     // Ensure user identity exists for server-side getProfile()
@@ -5502,194 +5561,42 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
+  app.post("/portfolio/transactions/preview", async (req) => {
+    const input = transactionSchema.parse(req.body);
+    return previewCapitalReductionTrades(app.persistence, capitalReductionRequestContext(app, req, true), "TRANSACTION", [input]);
+  });
+
   app.post("/portfolio/transactions", async (req) => {
     const body = transactionSchema.parse(req.body);
-
+    const proof = capitalReductionTradeProofSchema.parse(req.body);
     const idempotencyKey = req.headers["idempotency-key"];
-    if (!idempotencyKey || Array.isArray(idempotencyKey)) {
-      throw routeError(400, "idempotency_key_required", "idempotency-key header required");
-    }
-
+    if (!idempotencyKey || Array.isArray(idempotencyKey)) throw routeError(400, "idempotency_key_required", "idempotency-key header required");
     const { userId, isDemo } = resolveUserId(req, app.oauthConfig?.sessionSecret);
     const claimed = await app.persistence.claimIdempotencyKey(userId, idempotencyKey);
-    if (!claimed) {
-      throw routeError(409, "duplicate_idempotency_key", "duplicate idempotency key");
-    }
-
-    let tx;
-    let transactionReplaySummary: Awaited<ReturnType<typeof replayPositionHistory>>;
+    if (!claimed && !proof.capitalReductionPreviewId) throw routeError(409, "duplicate_idempotency_key", "duplicate idempotency key");
+    let committed;
     try {
-      const committed = await app.persistence.withTransactionWriteLock(
-        userId,
-        async (writer) => {
-          const latestStore = await writer.loadStore(userId);
-          const draftStore = structuredClone(latestStore);
-          assertStoreIntegrity(draftStore);
-
-          const account = draftStore.accounts.find((item) => item.id === body.accountId);
-          if (!account) {
-            throw routeError(404, "account_not_found", "Account not found");
-          }
-          const tradeCurrency = currencyFor(body.marketCode);
-          if (account.defaultCurrency !== tradeCurrency) {
-            throw routeError(
-              400,
-              "currency_mismatch",
-              `Trade currency ${tradeCurrency} does not match account currency ${account.defaultCurrency}`,
-            );
-          }
-
-          const persistedInstrument = await writer.getInstrument(body.ticker, body.marketCode);
-          if (persistedInstrument) {
-            setStoreInstruments(
-              draftStore,
-              upsertInstrumentDefinitions(draftStore.instruments, [{
-                ticker: persistedInstrument.ticker,
-                type: persistedInstrument.instrumentType ?? null,
-                marketCode: persistedInstrument.marketCode,
-                isProvisional: persistedInstrument.isProvisional,
-                lastSyncedAt: null,
-              }]),
-            );
-          }
-
-          const ensured = ensureInstrumentDefinition(draftStore, body.ticker, body.marketCode);
-          if (ensured.instrument.type === null) {
-            throw routeError(400, "unclassified_instrument", "Cannot create trades for unclassified instruments");
-          }
-          if (ensured.created) {
-            await writer.upsertInstruments(userId, [ensured.instrument]);
-          }
-
-          const transactionInput = {
-            ...body,
-            id: randomUUID(),
-            feesSource: body.commissionAmount !== undefined || body.taxAmount !== undefined
-              ? "MANUAL" as const
-              : "CALCULATED" as const,
-          };
-
-          if (body.type === "SELL") {
-            const candidateTx = buildTransactionRecord(draftStore, userId, transactionInput);
-            const availability = resolveSellAvailability(draftStore, userId, {
-              accountId: body.accountId,
-              ticker: body.ticker,
-              marketCode: body.marketCode,
-              tradeDate: body.tradeDate,
-              tradeTimestamp: candidateTx.tradeTimestamp,
-              bookingSequence: candidateTx.bookingSequence,
-            });
-            if (availability.status === "unavailable") {
-              throw routeError(
-                409,
-                "sell_availability_unavailable",
-                "Sell availability is unavailable for the requested history scope",
-                { reason: availability.reason },
-              );
-            }
-            if (availability.availableQuantity < body.quantity) {
-              throw routeError(409, "insufficient_quantity", "Insufficient quantity to sell", {
-                requestedQuantity: body.quantity,
-                availableQuantity: availability.availableQuantity,
-              });
-            }
-
-            appendTradeEvent(draftStore, candidateTx);
-            const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
-            await simulation.saveStore(structuredClone(draftStore));
-            try {
-              const replaySummary = await replayPositionHistory(simulation, userId, candidateTx.accountId, candidateTx.ticker, {
-                marketCode: candidateTx.marketCode,
-              });
-              const replayedStore = await simulation.loadStore(userId);
-              assertStoreIntegrity(replayedStore);
-              const appliedDividendChanges = await writer.saveReplayedPositionScope(userId, replayedStore.accounting, {
-                accountId: candidateTx.accountId,
-                ticker: candidateTx.ticker,
-                marketCode: candidateTx.marketCode,
-                newTradeEventId: candidateTx.id,
-                dividendLedgerChanges: replaySummary.dividendLedgerChanges,
-              });
-              const persistedTx = replayedStore.accounting.facts.tradeEvents.find((trade) => trade.id === candidateTx.id);
-              if (!persistedTx) {
-                throw new Error(`trade event ${candidateTx.id} missing after replay persistence`);
-              }
-              return {
-                tx: persistedTx,
-                replaySummary: { ...replaySummary, dividendLedgerChanges: appliedDividendChanges },
-              };
-            } catch (error) {
-              if (error instanceof ReplayError) {
-                throw routeError(
-                  409,
-                  "sell_availability_unavailable",
-                  "Sell availability is unavailable for the requested history scope",
-                  { reason: "unreplayable_history" },
-                );
-              }
-              throw error;
-            }
-          }
-
-          try {
-            const candidateTx = createTransaction(draftStore, userId, transactionInput);
-            const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
-            await simulation.saveStore(structuredClone(draftStore));
-            const replaySummary = await replayPositionHistory(
-              simulation,
-              userId,
-              candidateTx.accountId,
-              candidateTx.ticker,
-              { marketCode: candidateTx.marketCode },
-            );
-            const replayedStore = await simulation.loadStore(userId);
-            assertStoreIntegrity(replayedStore);
-            const appliedDividendChanges = await writer.saveReplayedPositionScope(userId, replayedStore.accounting, {
-              accountId: candidateTx.accountId,
-              ticker: candidateTx.ticker,
-              marketCode: candidateTx.marketCode,
-              newTradeEventId: candidateTx.id,
-              dividendLedgerChanges: replaySummary.dividendLedgerChanges,
-            });
-            return {
-              tx: candidateTx,
-              replaySummary: { ...replaySummary, dividendLedgerChanges: appliedDividendChanges },
-            };
-          } catch (error) {
-            if (error instanceof ReplayError) {
-              throw routeError(
-                409,
-                "position_history_unreplayable",
-                "Position history is unavailable for replay",
-                { reason: "unreplayable_history" },
-              );
-            }
-            throw error;
-          }
-        },
-      );
-      tx = committed.tx;
-      transactionReplaySummary = committed.replaySummary;
+      committed = await app.persistence.withTransactionWriteLock(userId, async writer => {
+        assertStoreIntegrity(await writer.loadStore(userId));
+        return commitCapitalReductionTrades(writer, capitalReductionRequestContext(app, req, true), "TRANSACTION", [body], proof, !claimed);
+      });
     } catch (error) {
-      await app.persistence.releaseIdempotencyKey(userId, idempotencyKey);
+      if (claimed) await app.persistence.releaseIdempotencyKey(userId, idempotencyKey);
       throw error;
     }
-    await appendDelegatedWriteAudit(app, req, {
-      mutation: "transaction_created",
-      routeKey: "POST /portfolio/transactions",
-      tradeEventId: tx.id,
-      accountId: tx.accountId,
-      ticker: tx.ticker,
-      marketCode: tx.marketCode,
-    });
-
-    scheduleCommittedReplayFollowUp(app.persistence, app.eventBus, userId, transactionReplaySummary, {
-      snapshotFromDate: tx.tradeDate,
-      marketCode: tx.marketCode,
-    });
+    const tx = committed.trades[0]!;
+    if (!committed.reusedResult) {
+      await appendDelegatedWriteAudit(app, req, {
+        mutation: "transaction_created", routeKey: "POST /portfolio/transactions",
+        tradeEventId: tx.id, accountId: tx.accountId, ticker: tx.ticker, marketCode: tx.marketCode,
+      });
+      for (const summary of committed.replaySummaries) scheduleCommittedReplayFollowUp(app.persistence, app.eventBus, userId, summary, {
+        snapshotFromDate: tx.tradeDate, marketCode: tx.marketCode,
+      });
+    }
 
     // KZO-126: First-trade backfill trigger
-    if (app.boss && !isDemo) {
+    if (!committed.reusedResult && app.boss && !isDemo) {
       // KZO-169/KZO-197: lookup by composite (ticker, marketCode); singletonKey
       // uses the canonical helper so market and KR repair scopes stay distinct.
       const instrument = await app.persistence.getInstrument(body.ticker, body.marketCode);
@@ -6553,7 +6460,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       const quotes = Object.values(snapshotMap).filter((s): s is ResolvedQuoteSnapshot => s !== null);
       const marketStates = await timing.measure("build_market_states", "app", () =>
         buildHeldMarketStatesForStoreHoldings(app, store, holdings, true));
-      const summaryAsOf = new Date().toISOString().slice(0, 10);
+      const summaryAsOf = portfolioAsOfDate(store);
+      const capitalReductionValuations = await loadCapitalReductionValuations(store, app.persistence, summaryAsOf);
       const overview = await timing.measure("build_portfolio_page_data", "app", () =>
         Promise.resolve(buildDashboardOverview(store, {
           integrityIssue: null,
@@ -6561,6 +6469,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
           quotes,
           regularSessionOnly: true,
           summaryAsOf,
+          capitalReductionValuations,
         })));
       const holdingGroups = await timing.measure("build_holding_groups", "app", () =>
         Promise.resolve(buildOverviewHoldingGroups(store, overview.holdings)));
@@ -6568,6 +6477,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       return {
         capabilities: derivePortfolioCapabilities(store.accounts),
         settings: overview.settings,
+        capitalReductions: overview.capitalReductions,
         holdings: overview.holdings,
         holdingGroups,
         dividends: overview.dividends,
@@ -6654,7 +6564,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       const quotes = Object.values(snapshotMap).filter((s): s is ResolvedQuoteSnapshot => s !== null);
       const marketStates = await timing.measure("build_market_states", "app", () =>
         buildHeldMarketStatesForStoreHoldings(app, store, holdings, true));
-      const summaryAsOf = new Date().toISOString().slice(0, 10);
+      const summaryAsOf = portfolioAsOfDate(store);
+      const capitalReductionValuations = await loadCapitalReductionValuations(store, app.persistence, summaryAsOf);
       const overview = await timing.measure("build_portfolio_enrichment", "app", () =>
         Promise.resolve(buildDashboardOverview(store, {
           integrityIssue: null,
@@ -6662,6 +6573,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
           quotes,
           regularSessionOnly: true,
           summaryAsOf,
+          capitalReductionValuations,
         })));
       const reportingCurrency = resolveReportingCurrency(prefs);
       const holdingAllocationBasis = resolveHoldingAllocationBasis(prefs);
@@ -6694,6 +6606,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       return {
         capabilities: derivePortfolioCapabilities(store.accounts),
         settings: overview.settings,
+        capitalReductions: overview.capitalReductions,
         refreshPending,
         holdings: overview.holdings,
         holdingGroups: translatedHoldingGroups,
@@ -7112,13 +7025,15 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
       const marketStates = await timing.measure("build_market_states", "app", () =>
         buildHeldMarketStatesForStoreHoldings(app, store, holdings, true));
-      const summaryAsOf = new Date().toISOString().slice(0, 10);
+      const summaryAsOf = portfolioAsOfDate(store);
+      const capitalReductionValuations = await loadCapitalReductionValuations(store, app.persistence, summaryAsOf);
       const overview = await timing.measure("build_overview", "app", () => Promise.resolve(buildDashboardOverview(store, {
         integrityIssue: getStoreIntegrityIssue(store),
         marketStates,
         quotes,
         regularSessionOnly: true,
         summaryAsOf,
+        capitalReductionValuations,
       })));
       const reportingCurrency = resolveReportingCurrency(prefs);
       const holdingAllocationBasis = resolveHoldingAllocationBasis(prefs);
@@ -7219,13 +7134,15 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
       const marketStates = await timing.measure("build_market_states", "app", () =>
         buildHeldMarketStatesForStoreHoldings(app, store, holdings, true));
-      const summaryAsOf = new Date().toISOString().slice(0, 10);
+      const summaryAsOf = portfolioAsOfDate(store);
+      const capitalReductionValuations = await loadCapitalReductionValuations(store, app.persistence, summaryAsOf);
       const overview = await timing.measure("build_overview", "app", () => Promise.resolve(buildDashboardOverview(store, {
         integrityIssue: getStoreIntegrityIssue(store),
         marketStates,
         quotes,
         regularSessionOnly: true,
         summaryAsOf,
+        capitalReductionValuations,
       })));
       const reportingCurrency = resolveReportingCurrency(prefs);
       const holdingAllocationBasis = resolveHoldingAllocationBasis(prefs);
@@ -7694,231 +7611,93 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     });
   });
 
-  app.post("/portfolio/dividends/postings", async (req) => {
+  function dividendSourceDescriptor(req: FastifyRequest, body: z.infer<typeof dividendPostingSchema>) {
+    const context = capitalReductionRequestContext(app, req, true, "dividend:write");
+    const descriptor: SourceMutationDescriptor<ReturnType<typeof postDividend>> = {
+      kind: body.dividendLedgerEntryId ? "DIVIDEND_UPDATE" : "DIVIDEND_POST",
+      input: body, affectedAccountIds: [body.accountId],
+      childCount: body.deductions.length + body.sourceLines.length + 1,
+      stagedResult: staged => staged.store.accounting.facts.dividendCalculationVersions.filter(version =>
+        version.accountId === body.accountId && version.dividendEventId === body.dividendEventId),
+      stage: async (store, reservation, writer) => {
+        const calculationPreview = body.calculation && !body.dividendLedgerEntryId
+          ? await buildDividendCalculationPreview(context.ownerUserId, {
+              accountId: body.accountId, dividendEventId: body.dividendEventId, method: body.calculation.method,
+              selectedParValue: body.calculation.selectedParValue ?? null, customRatio: body.calculation.customRatio ?? null,
+            }, writer, store)
+          : null;
+        return stageCapitalReductionSourceMutation(store, {
+        kind: body.dividendLedgerEntryId ? "DIVIDEND_UPDATE" : "DIVIDEND_POST", reservation,
+        applySource: draft => {
+          assertStoreIntegrity(draft);
+          requireAccount(draft, body.accountId);
+          if (body.calculation && calculationPreview) {
+            if (calculationPreview.requiresHighRatioConfirmation && !body.calculation.acknowledgeHighRatio) throw routeError(409, "dividend_calculation_high_ratio_confirmation_required", "High stock ratios require explicit confirmation.");
+            if (calculationPreview.drift?.hasDrift && !body.calculation.acknowledgeDrift) throw routeError(409, "dividend_calculation_drift_confirmation_required", "Provider drift requires explicit reconfirmation.");
+            appendConfirmedDividendCalculationToStore(draft, context.ownerUserId, {
+              accountId: body.accountId, dividendEventId: body.dividendEventId, method: body.calculation.method,
+              selectedParValue: body.calculation.selectedParValue ?? null, customRatio: body.calculation.customRatio ?? null,
+            }, calculationPreview, { sourceId: reservation.childIds![body.deductions.length + body.sourceLines.length]!, bookedAt: reservation.bookedAt });
+          }
+          const deductions = body.deductions.map((entry, index) => ({ ...entry, id: reservation.childIds![index]! }));
+          const sourceLines = body.sourceLines.map((entry, index) => ({ ...entry, id: entry.id ?? reservation.childIds![body.deductions.length + index]! }));
+          const result = body.dividendLedgerEntryId
+            ? preparePostedCashDividendUpdate(draft, context.ownerUserId, {
+                ...body, dividendLedgerEntryId: body.dividendLedgerEntryId, expectedVersion: body.expectedVersion!,
+                deductions, sourceLines, bookedAt: reservation.bookedAt, replacementLedgerEntryId: reservation.sourceId, operationId: reservation.operationId,
+              }).response
+            : postDividend(draft, context.ownerUserId, { ...body, id: reservation.sourceId, operationId: reservation.operationId, bookedAt: reservation.bookedAt, deductions, sourceLines });
+          const activeCalculation = getStoreActiveDividendCalculation(draft, context.ownerUserId, body.accountId, body.dividendEventId);
+          if (activeCalculation) {
+            applyDividendCalculationSnapshotToLedgerEntry(result.dividendLedgerEntry, activeCalculation);
+            const stored = draft.accounting.facts.dividendLedgerEntries.find(entry => entry.id === result.dividendLedgerEntry.id);
+            if (stored) applyDividendCalculationSnapshotToLedgerEntry(stored, activeCalculation);
+          }
+          return result;
+        },
+        sourceIdentity: result => result.dividendLedgerEntry.id,
+        scopes: (result, draft) => {
+          const scopes: CapitalReductionReplayScope[] = draft.accounting.facts.capitalReductions?.actions.filter(action => action.accountId === body.accountId)
+            .map(action => ({ accountId: action.accountId, ticker: action.ticker, marketCode: "TW" as const })) ?? [];
+          if (result.positionAction || result.dividendEvent.eventType !== "CASH") scopes.push({ accountId: body.accountId,
+            ticker: result.dividendEvent.ticker, marketCode: result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent) });
+          return scopes;
+        },
+        });
+      },
+      audit: { ipAddress: req.ip, metadata: result => ({ mutation: body.dividendLedgerEntryId ? "dividend_posting_updated" : "dividend_posted",
+        routeKey: "POST /portfolio/dividends/postings", dividendLedgerEntryId: result.dividendLedgerEntry.id, dividendEventId: result.dividendEvent.id }) },
+    };
+    return { context, descriptor };
+  }
+
+  app.post("/portfolio/dividends/postings/preview", async req => {
+    const { context, descriptor } = dividendSourceDescriptor(req, dividendPostingSchema.parse(req.body));
+    return previewSourceMutation(app.persistence, context, descriptor);
+  });
+  app.post("/portfolio/dividends/postings", async req => {
     const body = dividendPostingSchema.parse(req.body);
-    const idempotencyKey = req.headers["idempotency-key"];
-    if (!idempotencyKey || Array.isArray(idempotencyKey)) {
-      throw routeError(400, "idempotency_key_required", "idempotency-key header required");
-    }
-
-    const { userId } = resolveUserId(req, app.oauthConfig?.sessionSecret);
-    const claimed = await app.persistence.claimIdempotencyKey(userId, idempotencyKey);
-    if (!claimed) {
-      throw routeError(409, "duplicate_idempotency_key", "duplicate idempotency key");
-    }
-
+    const proof = capitalReductionTradeProofSchema.parse(req.body);
+    const idempotencyKey = requireIdempotencyKey(req);
+    const { context, descriptor } = dividendSourceDescriptor(req, body);
+    const claimed = await app.persistence.claimIdempotencyKey(context.ownerUserId, idempotencyKey);
+    if (!claimed && !proof.capitalReductionPreviewId) throw routeError(409, "duplicate_idempotency_key", "duplicate idempotency key");
     try {
-      if (body.dividendLedgerEntryId) {
-        const { prepared, replayScope, replaySummary } = await app.persistence.withTransactionWriteLock(userId, async (writer) => {
-          const draftStore = structuredClone(await writer.loadStore(userId));
-          assertStoreIntegrity(draftStore);
-          requireAccount(draftStore, body.accountId);
-          const prepared = preparePostedCashDividendUpdate(draftStore, userId, {
-            accountId: body.accountId,
-            dividendEventId: body.dividendEventId,
-            dividendLedgerEntryId: body.dividendLedgerEntryId!,
-            expectedVersion: body.expectedVersion!,
-            receivedCashAmount: body.receivedCashAmount,
-            receivedStockQuantity: body.receivedStockQuantity,
-            deductions: body.deductions.map((entry) => ({
-              id: randomUUID(),
-              deductionType: entry.deductionType,
-              amount: entry.amount,
-              currencyCode: entry.currencyCode,
-              withheldAtSource: entry.withheldAtSource,
-              source: entry.source,
-              sourceReference: entry.sourceReference,
-              note: entry.note,
-            })),
-            sourceLines: body.sourceLines.map((entry) => ({
-              id: entry.id ?? randomUUID(),
-              sourceBucket: entry.sourceBucket,
-              amount: entry.amount,
-              currencyCode: entry.currencyCode,
-              source: entry.source,
-              sourceReference: entry.sourceReference,
-              note: entry.note,
-            })),
-            sourceCompositionStatus: body.sourceCompositionStatus,
-          });
-
-          const replayScope = getDividendUpdateReplayScope(prepared);
-          let replayedStore: Store | null = null;
-          let replaySummary: Awaited<ReturnType<typeof replayPositionHistory>> | null = null;
-          if (replayScope) {
-            const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
-            await simulation.saveStore(structuredClone(draftStore));
-            replaySummary = await replayPositionHistory(simulation, userId, replayScope.accountId, replayScope.ticker, {
-              marketCode: replayScope.marketCode,
-            });
-            replayedStore = await simulation.loadStore(userId);
-            assertStoreIntegrity(replayedStore);
-          }
-          await writer.updatePostedCashDividend(userId, prepared.persistenceInput);
-          if (replayScope && replayedStore && replaySummary) {
-            const appliedDividendChanges = await writer.saveReplayedPositionScope(userId, replayedStore.accounting, {
-              accountId: replayScope.accountId,
-              ticker: replayScope.ticker,
-              marketCode: replayScope.marketCode as MarketCode,
-              dividendLedgerChanges: replaySummary.dividendLedgerChanges,
-            });
-            replaySummary = { ...replaySummary, dividendLedgerChanges: appliedDividendChanges };
-          }
-          return { prepared, replayScope, replaySummary };
+      const committed = await app.persistence.withTransactionWriteLock(context.ownerUserId, writer => commitSourceMutation(writer, context, descriptor, proof, !claimed));
+      const result = committed.result;
+      if (!committed.reusedResult) {
+        await app.eventBus.publishEvent(context.ownerUserId, body.dividendLedgerEntryId ? "dividend_updated" : "dividend_posted", {
+          dividendLedgerEntryId: result.dividendLedgerEntry.id, dividendEventId: result.dividendEvent.id,
+          accountId: result.dividendLedgerEntry.accountId, version: result.dividendLedgerEntry.version,
         });
-        await app.eventBus.publishEvent(userId, "dividend_updated", {
-          dividendLedgerEntryId: prepared.response.dividendLedgerEntry.id,
-          dividendEventId: prepared.response.dividendEvent.id,
-          accountId: prepared.response.dividendLedgerEntry.accountId,
-          version: prepared.response.dividendLedgerEntry.version,
-        });
-        if (replayScope && replaySummary) {
-          scheduleCommittedReplayFollowUp(app.persistence, app.eventBus, userId, replaySummary, {
-            snapshotFromDate: replayScope.actionDate,
-            marketCode: replayScope.marketCode,
-          });
-        }
-        await appendDelegatedWriteAudit(app, req, {
-          mutation: "dividend_posting_updated",
-          routeKey: "POST /portfolio/dividends/postings",
-          dividendLedgerEntryId: prepared.response.dividendLedgerEntry.id,
-          dividendEventId: prepared.response.dividendEvent.id,
-        });
-        return prepared.response;
-      }
-
-      let calculationPreview: Awaited<ReturnType<typeof buildDividendCalculationPreview>> | null = null;
-      if (body.calculation) {
-        calculationPreview = await buildDividendCalculationPreview(userId, {
-          accountId: body.accountId,
-          dividendEventId: body.dividendEventId,
-          method: body.calculation.method,
-          selectedParValue: body.calculation.selectedParValue ?? null,
-          customRatio: body.calculation.customRatio ?? null,
-        });
-        if (calculationPreview.requiresHighRatioConfirmation && !body.calculation.acknowledgeHighRatio) {
-          throw routeError(409, "dividend_calculation_high_ratio_confirmation_required", "High stock ratios require explicit confirmation.");
-        }
-        if (calculationPreview.drift?.hasDrift && !body.calculation.acknowledgeDrift) {
-          throw routeError(409, "dividend_calculation_drift_confirmation_required", "Provider drift requires explicit reconfirmation.");
-        }
-      }
-
-      const committed = await app.persistence.withTransactionWriteLock(userId, async (writer) => {
-        const draftStore = structuredClone(await writer.loadStore(userId));
-        assertStoreIntegrity(draftStore);
-        requireAccount(draftStore, body.accountId);
-        if (body.calculation && calculationPreview) {
-          appendConfirmedDividendCalculationToStore(draftStore, userId, {
-            accountId: body.accountId,
-            dividendEventId: body.dividendEventId,
-            method: body.calculation.method,
-            selectedParValue: body.calculation.selectedParValue ?? null,
-            customRatio: body.calculation.customRatio ?? null,
-          }, calculationPreview);
-        }
-
-        const result = postDividend(draftStore, userId, {
-          id: randomUUID(),
-          accountId: body.accountId,
-          dividendEventId: body.dividendEventId,
-          receivedCashAmount: body.receivedCashAmount,
-          receivedStockQuantity: body.receivedStockQuantity,
-          deductions: body.deductions.map((entry) => ({
-            id: randomUUID(),
-            deductionType: entry.deductionType,
-            amount: entry.amount,
-            currencyCode: entry.currencyCode,
-            withheldAtSource: entry.withheldAtSource,
-            source: entry.source,
-            sourceReference: entry.sourceReference,
-            note: entry.note,
-          })),
-          sourceLines: body.sourceLines.map((entry) => ({
-            id: entry.id ?? randomUUID(),
-            sourceBucket: entry.sourceBucket,
-            amount: entry.amount,
-            currencyCode: entry.currencyCode,
-            source: entry.source,
-            sourceReference: entry.sourceReference,
-            note: entry.note,
-          })),
-          sourceCompositionStatus: body.sourceCompositionStatus,
-        });
-        const activeCalculation = getStoreActiveDividendCalculation(
-          draftStore,
-          userId,
-          body.accountId,
-          body.dividendEventId,
-        );
-        if (activeCalculation) {
-          applyDividendCalculationSnapshotToLedgerEntry(result.dividendLedgerEntry, activeCalculation);
-          const persistedLedgerEntry = draftStore.accounting.facts.dividendLedgerEntries.find(
-            (entry) => entry.id === result.dividendLedgerEntry.id,
-          );
-          if (persistedLedgerEntry) {
-            applyDividendCalculationSnapshotToLedgerEntry(persistedLedgerEntry, activeCalculation);
-          }
-        }
-
-        let replayedStore: Store | null = null;
-        let replaySummary: Awaited<ReturnType<typeof replayPositionHistory>> | null = null;
-        if (result.positionAction || result.dividendEvent.eventType !== "CASH") {
-          const marketCode = result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent);
-          const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
-          await simulation.saveStore(structuredClone(draftStore));
-          replaySummary = await replayPositionHistory(
-            simulation,
-            userId,
-            result.dividendLedgerEntry.accountId,
-            result.dividendEvent.ticker,
-            { marketCode },
-          );
-          replayedStore = await simulation.loadStore(userId);
-          assertStoreIntegrity(replayedStore);
-        }
-        await writer.savePostedDividend(
-          userId,
-          draftStore.accounting,
-          draftStore.marketData,
-          result.dividendLedgerEntry.id,
-        );
-        if (replayedStore && replaySummary) {
-          const appliedDividendChanges = await writer.saveReplayedPositionScope(userId, replayedStore.accounting, {
-            accountId: result.dividendLedgerEntry.accountId,
-            ticker: result.dividendEvent.ticker,
-            marketCode: result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent),
-            dividendLedgerChanges: replaySummary.dividendLedgerChanges,
-          });
-          replaySummary = { ...replaySummary, dividendLedgerChanges: appliedDividendChanges };
-        }
-        return { result, replaySummary };
-      });
-      const { result, replaySummary } = committed;
-      await app.eventBus.publishEvent(userId, "dividend_posted", {
-        dividendLedgerEntryId: result.dividendLedgerEntry.id,
-        dividendEventId: result.dividendEvent.id,
-        accountId: result.dividendLedgerEntry.accountId,
-        version: result.dividendLedgerEntry.version,
-      });
-      if ((result.positionAction || result.dividendEvent.eventType !== "CASH") && replaySummary) {
-        const marketCode = result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent);
-        const actionDate = result.positionAction?.actionDate
-          ?? resolveDividendPostingDate(result.dividendEvent.paymentDate, result.dividendLedgerEntry.bookedAt);
-        scheduleCommittedReplayFollowUp(app.persistence, app.eventBus, userId, replaySummary, {
-          snapshotFromDate: actionDate,
-          marketCode,
+        for (const summary of committed.replaySummaries) scheduleCommittedReplayFollowUp(app.persistence, app.eventBus, context.ownerUserId, summary, {
+          snapshotFromDate: result.positionAction?.actionDate ?? resolveDividendPostingDate(result.dividendEvent.paymentDate, result.dividendLedgerEntry.bookedAt),
+          marketCode: result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent),
         });
       }
-      await appendDelegatedWriteAudit(app, req, {
-        mutation: "dividend_posted",
-        routeKey: "POST /portfolio/dividends/postings",
-        dividendLedgerEntryId: result.dividendLedgerEntry.id,
-        dividendEventId: result.dividendEvent.id,
-      });
       return result;
     } catch (error) {
-      await app.persistence.releaseIdempotencyKey(userId, idempotencyKey);
+      if (claimed) await app.persistence.releaseIdempotencyKey(context.ownerUserId, idempotencyKey);
       throw error;
     }
   });
@@ -8051,8 +7830,10 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   const buildDividendCalculationPreview = async (
     contextUserId: string,
     body: z.infer<typeof dividendCalculationPreviewSchema>,
+    reader: Pick<typeof app.persistence, "loadStore" | "getAccountMarketDividendSettings" | "getLatestDividendCalculation"> = app.persistence,
+    capturedStore?: Store,
   ) => {
-    const store = await app.persistence.loadStore(contextUserId);
+    const store = capturedStore ?? await reader.loadStore(contextUserId);
     const account = store.accounts.find((item) => item.id === body.accountId);
     if (!account) {
       throw routeError(404, "account_not_found", "Account not found");
@@ -8072,7 +7853,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const selectedParValue = body.selectedParValue
       ?? (
         body.method === "derived_from_par_value"
-          ? (await app.persistence.getAccountMarketDividendSettings(contextUserId, body.accountId, marketCode)).fallbackParValue
+          ? (await reader.getAccountMarketDividendSettings(contextUserId, body.accountId, marketCode)).fallbackParValue
           : null
       );
     if (body.method === "derived_from_par_value" && marketCode !== "TW") {
@@ -8099,7 +7880,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
           : null,
       "authoritative ratio",
     );
-    const activeCalculation = await app.persistence.getLatestDividendCalculation(
+    const activeCalculation = await reader.getLatestDividendCalculation(
       contextUserId,
       body.accountId,
       body.dividendEventId,
@@ -8179,8 +7960,9 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       customRatio: string | null;
     },
     preview: Awaited<ReturnType<typeof buildDividendCalculationPreview>>,
+    reservation?: { sourceId: string; bookedAt: string },
   ) {
-    const now = new Date().toISOString();
+    const now = reservation?.bookedAt ?? new Date().toISOString();
     for (const calculation of store.accounting.facts.dividendCalculationVersions) {
       if (
         calculation.userId === userId
@@ -8200,7 +7982,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       )
       .reduce((max, item) => Math.max(max, item.calculationVersion), 0) + 1;
     store.accounting.facts.dividendCalculationVersions.push({
-      id: randomUUID(),
+      id: reservation?.sourceId ?? randomUUID(),
       userId,
       accountId: input.accountId,
       dividendEventId: input.dividendEventId,
@@ -8397,85 +8179,51 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     return listPositionActions(store);
   });
 
-  app.post("/corporate-actions", async (req) => {
-    const body = corporateActionSchema.parse(req.body);
-    const { userId } = resolveUserId(req, app.oauthConfig?.sessionSecret);
-    const result = await app.persistence.withTransactionWriteLock(userId, async (writer) => {
-      const latestStore = await writer.loadStore(userId);
-      const draftStore = structuredClone(latestStore);
-      assertStoreIntegrity(draftStore);
-      requireAccount(draftStore, body.accountId);
-      const id = randomUUID();
-      let preview = null;
-      const responseAction = body.actionType === "DIVIDEND"
-        ? applyCorporateAction(draftStore, { id, ...body })
-        : (() => {
-            const input = {
-              id,
-              accountId: body.accountId,
-              ticker: body.ticker,
-              actionType: body.actionType,
-              numerator: body.numerator,
-              denominator: body.denominator,
-              actionDate: body.actionDate,
-              actionTimestamp: body.actionTimestamp,
-              cashInLieuAmount: body.cashInLieuAmount,
-              cashInLieuCurrency: body.cashInLieuCurrency,
-            };
-            preview = previewPositionAction(draftStore, input);
-            return createPositionAction(draftStore, input);
-          })();
-      const positionAction = draftStore.accounting.facts.positionActions.find((action) => action.id === id);
-      if (!positionAction) throw new Error(`position action ${id} missing before replay`);
-
-      const simulation = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
-      await simulation.saveStore(structuredClone(draftStore));
-      const replaySummary = await replayPositionHistory(
-        simulation,
-        userId,
-        positionAction.accountId,
-        positionAction.ticker,
-        { marketCode: positionAction.marketCode },
-      );
-      const replayedStore = await simulation.loadStore(userId);
-      assertStoreIntegrity(replayedStore);
-      const appliedDividendChanges = await writer.saveReplayedPositionScope(userId, replayedStore.accounting, {
-        accountId: positionAction.accountId,
-        ticker: positionAction.ticker,
-        marketCode: positionAction.marketCode,
-        newPositionActionId: positionAction.id,
-        dividendLedgerChanges: replaySummary.dividendLedgerChanges,
-      });
-      return {
-        responseAction,
-        positionAction,
-        preview,
-        replaySummary: { ...replaySummary, dividendLedgerChanges: appliedDividendChanges },
-      };
-    });
-    if (body.actionType === "DIVIDEND") {
-      return result.responseAction;
-    }
-
-    const action = result.positionAction;
-    scheduleCommittedReplayFollowUp(app.persistence, app.eventBus, userId, result.replaySummary, {
-      snapshotFromDate: action.actionDate,
-      marketCode: action.marketCode,
-    });
-    await app.eventBus.publishEvent(userId, "position_action_posted", {
-      positionActionId: action.id,
-      accountId: action.accountId,
-      ticker: action.ticker,
-      marketCode: action.marketCode,
-      actionDate: action.actionDate,
-    });
+  function corporateSourceDescriptor(req: FastifyRequest, body: z.infer<typeof corporateActionSchema>) {
     return {
-      ...action,
-      numerator: action.ratioNumerator,
-      denominator: action.ratioDenominator,
-      preview: result.preview,
-      replaySummary: result.replaySummary,
+      kind: "POSITION_ACTION" as const, input: body, affectedAccountIds: [body.accountId],
+      stage: (store: Store, reservation: import("../services/capitalReductionReplayStage.js").CapitalReductionSourceReservation) => stageCapitalReductionSourceMutation(store, {
+        kind: "POSITION_ACTION", reservation,
+        applySource: draft => {
+          assertStoreIntegrity(draft);
+          requireAccount(draft, body.accountId);
+          const input = { id: reservation.sourceId, ...body, bookedAt: reservation.bookedAt };
+          const preview = body.actionType === "DIVIDEND" ? null : previewPositionAction(draft, { ...input, actionType: body.actionType });
+          const responseAction = body.actionType === "DIVIDEND"
+            ? applyCorporateAction(draft, input, { bookedAt: reservation.bookedAt })
+            : createPositionAction(draft, { ...input, actionType: body.actionType });
+          const positionAction = draft.accounting.facts.positionActions.find(action => action.id === reservation.sourceId);
+          if (!positionAction) throw new Error("Reserved position action missing before replay");
+          return { responseAction, positionAction, preview };
+        },
+        scopes: result => [{ accountId: result.positionAction.accountId, ticker: result.positionAction.ticker, marketCode: result.positionAction.marketCode }],
+      }),
+      positionActionPreview: (staged: { result: { preview: ReturnType<typeof previewPositionAction> | null } }) => staged.result.preview ?? undefined,
+      audit: { ipAddress: req.ip, metadata: (result: { positionAction: { id: string } }) => ({ mutation: "position_action_posted", routeKey: "POST /corporate-actions", positionActionId: result.positionAction.id }) },
     };
+  }
+  app.post("/corporate-actions/preview", async req => {
+    const body = corporateActionSchema.parse(req.body);
+    return previewSourceMutation(app.persistence, capitalReductionRequestContext(app, req, true), corporateSourceDescriptor(req, body));
+  });
+  app.post("/corporate-actions", async req => {
+    const body = corporateActionSchema.parse(req.body);
+    const proof = capitalReductionTradeProofSchema.parse(req.body);
+    const context = capitalReductionRequestContext(app, req, true);
+    const committed = await app.persistence.withTransactionWriteLock(context.ownerUserId, writer => commitSourceMutation(writer, context, corporateSourceDescriptor(req, body), proof));
+    const result = committed.result;
+    if (!committed.reusedResult) {
+      for (const summary of committed.replaySummaries) scheduleCommittedReplayFollowUp(app.persistence, app.eventBus, context.ownerUserId, summary, {
+        snapshotFromDate: result.positionAction.actionDate, marketCode: result.positionAction.marketCode,
+      });
+      await app.eventBus.publishEvent(context.ownerUserId, "position_action_posted", {
+        positionActionId: result.positionAction.id, accountId: result.positionAction.accountId, ticker: result.positionAction.ticker,
+        marketCode: result.positionAction.marketCode, actionDate: result.positionAction.actionDate,
+      });
+    }
+    if (body.actionType === "DIVIDEND") return result.responseAction;
+    return { ...result.positionAction, numerator: result.positionAction.ratioNumerator, denominator: result.positionAction.ratioDenominator,
+      preview: result.preview, replaySummary: committed.replaySummaries[0] };
   });
 
   app.post("/portfolio/snapshots/generate", async (req, reply) => {
@@ -8606,6 +8354,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       expiresAt: job.expiresAt,
       counts: job.counts,
       impactsByCurrency: job.impactsByCurrency,
+      dependentCapitalReductions:job.dependentCapitalReductions ?? [],
+      capitalReductionDependencyDigest:job.capitalReductionDependencyDigest,
     };
   });
 
@@ -8973,6 +8723,15 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     return { ok: true };
   });
 
+  app.post("/ai/transaction-drafts/:batchId/posting-preview",async req => {
+    const requestContext=await loadWebMcpContext(app,req);
+    requireWebDraftCapability(requestContext.resolvedContext,"transaction:write");
+    const {batchId}=z.object({batchId:userScopedIdSchema}).parse(req.params);
+    const body=z.object({rowIds:z.array(userScopedIdSchema).min(1).max(200).optional(),expectedBatchVersion:z.number().int().min(1).optional()}).strict().parse(req.body);
+    assertDraftAggregateInWebContext(requestContext.resolvedContext,await app.persistence.getAiTransactionDraftBatch(batchId));
+    return getTransactionDraftPostingPreview({app,requestContext},{batchId,...body});
+  });
+
   app.post("/ai/transaction-drafts/:batchId/confirm", async (req) => {
     const requestContext = await loadWebMcpContext(app, req);
     requireWebDraftCapability(requestContext.resolvedContext, "transaction:write");
@@ -8985,6 +8744,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       }).strict()).min(1).max(200),
       expectedBatchVersion: z.number().int().min(1),
       idempotencyKey: z.string().trim().min(8).max(200),
+      capitalReductionDependencyDigest:z.string().regex(/^[a-f0-9]{64}$/).optional(),
       typedConfirmation: z.string().trim().max(100).optional(),
     }).strict().parse(req.body);
     assertDraftAggregateInWebContext(
@@ -8998,6 +8758,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       expectedRowVersions: body.expectedRowVersions,
       idempotencyKey: body.idempotencyKey,
       typedConfirmation: body.typedConfirmation,
+      capitalReductionDependencyDigest:body.capitalReductionDependencyDigest,
     });
     await appendDelegatedWriteAudit(app, req, {
       mutation: "transaction_draft_rows_posted",
@@ -9280,77 +9041,40 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     return { proposals };
   });
 
+  app.post("/ai/transactions/preview", async (req) => {
+    const body = legacyAiTransactionSchema.parse(req.body);
+    const context = capitalReductionRequestContext(app, req, true);
+    await context.authorize();
+    const store = await app.persistence.loadStore(context.ownerUserId);
+    assertStoreIntegrity(store);
+    const marketCode = marketCodeFor(requireAccount(store, body.accountId).defaultCurrency);
+    return previewCapitalReductionTrades(app.persistence, context, "AI_BATCH", body.proposals.map(proposal => ({ ...proposal, accountId: body.accountId, marketCode })));
+  });
+
   app.post("/ai/transactions/confirm", async (req) => {
-    const body = z
-      .object({
-        accountId: userScopedIdSchema,
-        proposals: z
-          .array(
-            z.object({
-              type: z.enum(["BUY", "SELL"]),
-              ticker: tickerSchema,
-              quantity: z.number().int().positive(),
-              unitPrice: z.number().positive().multipleOf(0.01),
-              priceCurrency: currencyCodeSchema.default("TWD"),
-              tradeDate: isoDateSchema,
-              isDayTrade: z.boolean().optional(),
-            }),
-          )
-          .min(1)
-          .max(200),
-      })
-      .parse(req.body);
-
-    const { store, userId } = await loadUserStore(app, req);
-    const draftStore = structuredClone(store);
-    assertStoreIntegrity(draftStore);
-    const account = requireAccount(draftStore, body.accountId);
-    const marketCode = marketCodeFor(account.defaultCurrency);
-
-    const created = body.proposals.map((proposal, idx) =>
-      createTransaction(draftStore, userId, {
-        id: `${randomUUID()}-${idx}`,
-        accountId: body.accountId,
-        ticker: proposal.ticker,
-        marketCode,
-        quantity: proposal.quantity,
-        unitPrice: proposal.unitPrice,
-        priceCurrency: proposal.priceCurrency,
-        tradeDate: proposal.tradeDate,
-        type: proposal.type,
-        isDayTrade: proposal.isDayTrade ?? false,
-      }),
-    );
-
-    await app.persistence.saveAccountingStore(userId, draftStore.accounting);
-    await appendDelegatedWriteAudit(app, req, {
-      mutation: "ai_transaction_confirmed",
-      routeKey: "POST /ai/transactions/confirm",
-      accountId: body.accountId,
-      tradeEventIds: created.map((transaction) => transaction.id),
+    const body = legacyAiTransactionSchema.parse(req.body);
+    const proof = capitalReductionTradeProofSchema.parse(req.body);
+    const context = capitalReductionRequestContext(app, req, true);
+    const committed = await app.persistence.withTransactionWriteLock(context.ownerUserId, async writer => {
+      const store = await writer.loadStore(context.ownerUserId);
+      assertStoreIntegrity(store);
+      const marketCode = marketCodeFor(requireAccount(store, body.accountId).defaultCurrency);
+      return commitCapitalReductionTrades(writer, context, "AI_BATCH", body.proposals.map(proposal => ({ ...proposal, accountId: body.accountId, marketCode })), proof);
     });
-
-    // KZO-37 Invariant 5: each new trade may retroactively change the
-    // eligibility of existing dividend ledger entries. Schedule a replay
-    // per unique (accountId, ticker, market) affected by this batch, scoped to
-    // the earliest trade date for that market-qualified ticker so snapshot
-    // recompute stays narrow and never mixes cross-listed symbols.
-    const earliestByTicker = new Map<string, { ticker: string; marketCode: typeof marketCode; fromDate: string }>();
-    for (const proposal of body.proposals) {
-      const key = `${proposal.ticker}:${marketCode}`;
-      const prev = earliestByTicker.get(key);
-      if (!prev || proposal.tradeDate < prev.fromDate) {
-        earliestByTicker.set(key, { ticker: proposal.ticker, marketCode, fromDate: proposal.tradeDate });
+    if (!committed.reusedResult) {
+      await appendDelegatedWriteAudit(app, req, {
+        mutation: "ai_transaction_confirmed", routeKey: "POST /ai/transactions/confirm",
+        accountId: body.accountId, tradeEventIds: committed.trades.map(t => t.id),
+      });
+      for (const summary of committed.replaySummaries) {
+        const scoped = committed.trades.filter(t => t.accountId === summary.accountId && t.ticker === summary.ticker);
+        const first = scoped[0]!;
+        scheduleCommittedReplayFollowUp(app.persistence, app.eventBus, context.ownerUserId, summary, {
+          snapshotFromDate: scoped.map(t => t.tradeDate).sort()[0]!, marketCode: first.marketCode,
+        });
       }
     }
-    for (const item of earliestByTicker.values()) {
-      scheduleReplayWithRetry(app.persistence, app.eventBus, userId, body.accountId, item.ticker, {
-        snapshotFromDate: item.fromDate,
-        marketCode: item.marketCode,
-      });
-    }
-
-    return { created };
+    return { created: committed.trades };
   });
 
   // --- Monitored Symbols ---

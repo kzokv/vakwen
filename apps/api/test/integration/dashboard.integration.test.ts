@@ -104,6 +104,7 @@ describe("dashboard overview", () => {
       costBasisAmount: 1000,
       currency: "TWD",
     });
+    await app.persistence.saveStore(store);
     const snapshotSpy = vi.spyOn(app.persistence, "getAggregatedSnapshotsInReportingCurrency");
 
     const response = await app.inject({ method: "GET", url });

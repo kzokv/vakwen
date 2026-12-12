@@ -257,22 +257,14 @@ test.describe("locked dividend browser coverage", () => {
     await activity.getByTestId("holding-position-actions-next").click();
     await dividendReview.assert.responseStatusIs(await positionPageResponse, 200);
     await appShell.assert.isOnRoute(/holdingActivityPositionActionsPage=2/);
-    await appShell.assert.mxAssertEqual(
-      await activity.getByTestId("holding-position-action-item").count(),
-      1,
-      "holding position action page 2 item count",
-    );
+    await portfolio.assert.holdingActivityItemCount("position-action", 1);
     const postedPageResponse = page.waitForResponse((response) =>
       response.url().includes("/activity-dividends")
       && response.url().includes("postedPage=2"));
     await activity.getByTestId("holding-posted-dividends-next").click();
     await dividendReview.assert.responseStatusIs(await postedPageResponse, 200);
     await appShell.assert.isOnRoute(/holdingActivityPostedPage=2/);
-    await appShell.assert.mxAssertEqual(
-      await activity.getByTestId("holding-posted-dividend-item").count(),
-      1,
-      "holding posted dividend page 2 item count",
-    );
+    await portfolio.assert.holdingActivityItemCount("posted-dividend", 1);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await activity.waitFor({ state: "visible" });

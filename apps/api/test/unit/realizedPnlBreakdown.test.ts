@@ -54,9 +54,11 @@ describe("buildRealizedPnlBreakdown", () => {
       status: "available",
       exactAverageCostPerShare: 100 / 3,
       roundedAverageCostPerShare: 33.33,
-      allocatedCostAmount: 66.66,
-      realizedPnlAmount: 13.34,
+      allocatedCostAmount: 66.67,
+      realizedPnlAmount: 13.33,
     }));
+    if (!breakdown || breakdown.status !== "available") throw new Error("Expected available realized P&L for the synthetic sale");
+    expect(Math.round(breakdown.allocatedCostAmount * 100) + 3333).toBe(10000);
   });
 
   it("isolates replay state by account, ticker, and market", () => {

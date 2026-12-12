@@ -81,21 +81,25 @@ function makeDividendLedgerEntry(overrides: Partial<DividendLedgerEntry> = {}): 
 async function seedCashEntries(...entries: CashLedgerEntry[]) {
   const store = await app.persistence.loadStore("user-1");
   store.accounting.facts.cashLedgerEntries.push(...entries);
+  await app.persistence.saveStore(store);
 }
 
 async function seedTradeEvents(...events: BookedTradeEvent[]) {
   const store = await app.persistence.loadStore("user-1");
   store.accounting.facts.tradeEvents.push(...events);
+  await app.persistence.saveStore(store);
 }
 
 async function seedDividendLedgerEntries(...entries: DividendLedgerEntry[]) {
   const store = await app.persistence.loadStore("user-1");
   store.accounting.facts.dividendLedgerEntries.push(...entries);
+  await app.persistence.saveStore(store);
 }
 
 async function seedDividendDeductionEntries(...entries: DividendDeductionEntry[]) {
   const store = await app.persistence.loadStore("user-1");
   store.accounting.facts.dividendDeductionEntries.push(...entries);
+  await app.persistence.saveStore(store);
 }
 
 async function seedDividendEvents(...events: Array<{
@@ -111,6 +115,7 @@ async function seedDividendEvents(...events: Array<{
 }>) {
   const store = await app.persistence.loadStore("user-1");
   store.marketData.dividendEvents.push(...events as typeof store.marketData.dividendEvents[number][]);
+  await app.persistence.saveStore(store);
 }
 
 describe("GET /portfolio/cash-ledger", () => {
@@ -410,14 +415,22 @@ describe("GET /portfolio/cash-ledger", () => {
 
   it("returns paired FX transfer account names and timing headers", async () => {
     const store = await app.persistence.loadStore("user-1");
+    const walletFeeProfile = {
+      ...store.feeProfiles[0]!,
+      id: "fp-cash-ledger-acc-2",
+      accountId: "acc-2",
+      commissionCurrency: "USD",
+    };
+    store.feeProfiles.push(walletFeeProfile);
     store.accounts.push({
       id: "acc-2",
       userId: "user-1",
       name: "USD Wallet",
-      feeProfileId: store.feeProfiles[0]!.id,
+      feeProfileId: walletFeeProfile.id,
       defaultCurrency: "USD",
       accountType: "wallet",
     });
+    await app.persistence.saveStore(store);
 
     await seedCashEntries(
       makeCashEntry({

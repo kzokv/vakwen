@@ -339,8 +339,54 @@ export interface ReplayedPositionScopeInput {
   dividendLedgerChanges?: DividendLedgerRecomputeChange[];
 }
 
-export interface TransactionWriteContext {
-  loadStore(userId: string): Promise<Store>;
+export interface CapitalReductionGenerationCommit {
+  announcement?: { eventId: string; version: number };
+  accountId: string;
+  ticker: string;
+  sourceDigest: string;
+  projectionDigest: string;
+  token: string;
+  fromDate: string;
+  holdingSnapshots: HoldingSnapshot[];
+  walletSnapshots: CurrencyWalletSnapshot[];
+  completedAt: string;
+}
+export interface SnapshotReplacementCommit {
+  replacement: true;
+  token: string;
+  sourceDigest: string;
+  projectionDigest: string;
+  replaceAllHoldings: boolean;
+  holdingScopes: Array<{accountId:string;ticker:string;marketCode:MarketCode;fromDate?:string|null}>;
+  fromDate: string | null;
+  walletAccountIds: string[];
+  holdingSnapshots: HoldingSnapshot[];
+  walletSnapshots: CurrencyWalletSnapshot[];
+  actionTargets: Array<{id:string;sourceDigest:string}>;
+  announcementTargets: Array<{accountId:string;eventId:string;version:number;sourceDigest:string}>;
+  completedAt: string;
+}
+/** Authorization reads available on the already-held transaction client. */
+export type TransactionAuthorizationReader = Pick<Persistence,
+  "getAuthUserById" | "validateActiveShare" | "listSharesForOwner" | "listInboundSharesForGrantee" | "getShareCapabilities" |
+  "getAiConnectorConnection" | "getAiConnectorPolicySettings">;
+
+/** Limit market reference reads while retaining the complete owner accounting state. */
+export type TransactionStoreLoadOptions =
+  | { marketDataTicker: string }
+  | { capitalReductionPreview: { previewId: string; actorId: string } };
+
+export interface TransactionWriteContext extends TransactionAuthorizationReader {
+  getAccountMarketDividendSettings:Persistence["getAccountMarketDividendSettings"];
+  getLatestDividendCalculation:Persistence["getLatestDividendCalculation"];
+  appendAuditLog(input:AuditLogInput):Promise<void>;
+  getDailyBarsForTickerMarket: Persistence["getDailyBarsForTickerMarket"];
+  listHoldingSnapshots: Persistence["listHoldingSnapshots"];
+  getAccountAccountingRevision(userId: string, accountId: string): Promise<number>;
+  commitCapitalReductionGeneration(userId: string, batch: CapitalReductionGenerationCommit | SnapshotReplacementCommit): Promise<boolean>;
+
+  saveCapitalReductionStore(userId: string, store: Store, commitAccounting?: boolean): Promise<void>;
+  loadStore(userId: string, options?: TransactionStoreLoadOptions): Promise<Store>;
   getInstrument(ticker: string, marketCode?: string): Promise<InstrumentRow | null>;
   upsertInstruments(userId: string, instruments: Store["instruments"]): Promise<void>;
   savePostedTrade(userId: string, accounting: AccountingStore, tradeEventId: string): Promise<void>;
@@ -956,6 +1002,8 @@ export interface AiTransactionDraftBatchAggregate {
 }
 
 export interface ConfirmAiTransactionDraftPostingInput {
+  authorize?: (reader: TransactionAuthorizationReader) => Promise<void>;
+  expectedAccountRevisions?: Record<string, number>;
   ownerUserId: string;
   accounting: AccountingStore;
   rows: SaveAiTransactionDraftRowInput[];
@@ -1100,6 +1148,8 @@ export interface DividendDestructiveDividendImpactRecord {
 }
 
 export interface DividendDestructivePreviewRecord {
+  dependentCapitalReductions?:import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?:string;
   previewId: string;
   previewVersion: number;
   fingerprint: string;
@@ -2444,6 +2494,9 @@ export interface PostedTransactionMutationPreviewItemRecord {
 }
 
 export interface PostedTransactionMutationPreviewRecord {
+  reservedRunId?: string;
+  dependentCapitalReductions?: import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest?: string;
   id: string;
   ownerUserId: string;
   actorUserId: string | null;
@@ -2678,6 +2731,9 @@ export interface SnapshotLotAllocationInput {
 }
 
 export interface SnapshotGenerationInputs {
+  capitalReductionAnnouncements?: import("@vakwen/shared-types").CapitalReductionAnnouncementDto[];
+  positionActions?: PositionAction[];
+  capitalReductions?: import("@vakwen/shared-types").AccountCapitalReductionDto[];
   trades: SnapshotTradeInput[];
   postedDividends: SnapshotDividendInput[];
   lotAllocations: SnapshotLotAllocationInput[];

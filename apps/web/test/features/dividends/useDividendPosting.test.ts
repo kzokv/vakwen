@@ -2,16 +2,27 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { act } from "react";
+import type { CapitalReductionSourceMutationPreviewDto, CapitalReductionDependentChangeDto, TradeConfirmationProofDto } from "@vakwen/shared-types";
 import { ApiError } from "../../../lib/api";
 import {
   useDividendPosting,
 } from "../../../features/dividends/hooks/useDividendPosting";
 import type { DividendPostingPayload, DividendPostingResult } from "../../../features/dividends/types";
 
-const submitDividendPostingMock = vi.fn<(payload: DividendPostingPayload) => Promise<DividendPostingResult>>();
+const submitDividendPostingMock = vi.fn<(payload: DividendPostingPayload, proof?: TradeConfirmationProofDto) => Promise<DividendPostingResult>>();
+const previewDividendPostingMock = vi.fn<(payload: DividendPostingPayload) => Promise<CapitalReductionSourceMutationPreviewDto>>();
+const emptyPreview: CapitalReductionSourceMutationPreviewDto = { previewId: "synthetic-dividend-preview", dependentCapitalReductions: [], capitalReductionDependencyDigest: "a".repeat(64), confirmationDigest: "b".repeat(64), expiresAt: "2099-01-01T00:00:00Z" };
+function materialPreview(id = "synthetic-material-preview"): CapitalReductionSourceMutationPreviewDto {
+  const reconciliation = { outstandingRepaymentAmount: 30, cashAmount: 0, feeAmount: 0, fractionalRealizedAmount: 0, outstandingFractionFeeAmount: 0, outstandingFractionProceedsAmount: 0, fractionalStatus: "PENDING" as const, reconciled: false };
+  const calculation = { theoreticalQuantity: "1.5", wholeQuantity: 1, fractionalQuantity: "0.5", grossRepaymentAmount: 30, remainingCostAmount: 510, wholeCostAmount: 340, fractionalCostAmount: 170, estimatedFractionAmount: 28, allocations: [] };
+  const change: CapitalReductionDependentChangeDto = { actionId: "synthetic-dependent-B", accountId: "acc-1", ticker: "SYNTH", eventId: "synthetic-event-B", sourceRevision: 1, announcementVersion: 1, evidenceReferences: ["synthetic-delivery"], receiptIds: [], beforeDerivationRevision: 1, afterDerivationRevision: 2, beforeSourceDigest: "a".repeat(64), afterSourceDigest: "b".repeat(64), before: { calculation, reconciliation }, after: { calculation: { ...calculation, wholeCostAmount: 300, fractionalCostAmount: 150, remainingCostAmount: 450 }, reconciliation }, cashDeltaAmount: 0, feeDeltaAmount: 0, snapshotFromDate: "2026-03-06" };
+  return { ...emptyPreview, previewId: id, dependentCapitalReductions: [change] };
+}
+function successfulPosting(): DividendPostingResult { return { dividendLedgerEntry: { id: "ledger-1", accountId: "acc-1", dividendEventId: "event-1", version: 1, reconciliationStatus: "open", sourceCompositionStatus: "provided" } }; }
 
 vi.mock("../../../features/dividends/services/dividendService", () => ({
-  submitDividendPosting: (payload: DividendPostingPayload) => submitDividendPostingMock(payload),
+  submitDividendPosting: (payload: DividendPostingPayload, proof?: TradeConfirmationProofDto) => submitDividendPostingMock(payload, proof),
+  previewDividendPosting: (payload: DividendPostingPayload) => previewDividendPostingMock(payload),
 }));
 
 beforeAll(() => {
@@ -53,6 +64,7 @@ describe("useDividendPosting", () => {
 
   beforeEach(() => {
     submitDividendPostingMock.mockReset();
+    previewDividendPostingMock.mockReset(); previewDividendPostingMock.mockResolvedValue(emptyPreview);
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -84,6 +96,8 @@ describe("useDividendPosting", () => {
       expect(response?.dividendLedgerEntry.id).toBe("ledger-1");
     });
 
+    expect(previewDividendPostingMock).toHaveBeenCalledWith(payload);
+    expect(submitDividendPostingMock).toHaveBeenCalledWith(payload, { capitalReductionPreviewId: emptyPreview.previewId, capitalReductionDependencyDigest: emptyPreview.capitalReductionDependencyDigest, capitalReductionConfirmationDigest: emptyPreview.confirmationDigest });
     expect(result.errorMessage).toBe("");
     expect(result.isSubmitting).toBe(false);
   });
@@ -114,4 +128,26 @@ describe("useDividendPosting", () => {
 
     expect(result.errorMessage).toBe(options.stockEditNotAllowedMessage);
   });
+  it("[material dividend]: first submit reviews exact effects → second explicit submit posts issued proof", async () => {
+    const preview = materialPreview(); previewDividendPostingMock.mockResolvedValue(preview); submitDividendPostingMock.mockResolvedValue(successfulPosting());
+    await act(async () => { expect(await result.submit(payload)).toBeNull(); });
+    expect(submitDividendPostingMock).not.toHaveBeenCalled(); expect(result.capitalReductionPreview).toEqual(preview); expect(result.message).toContain("Review");
+    await act(async () => { expect((await result.submit(payload))?.dividendLedgerEntry.id).toBe("ledger-1"); });
+    expect(previewDividendPostingMock).toHaveBeenCalledTimes(1); expect(submitDividendPostingMock).toHaveBeenCalledWith(payload, { capitalReductionPreviewId: preview.previewId, capitalReductionDependencyDigest: preview.capitalReductionDependencyDigest, capitalReductionConfirmationDigest: preview.confirmationDigest });
+  });
+  it("[ambiguous dividend response]: connection failure after reviewed post → retry uses same issued proof without another preview", async () => {
+    const preview = materialPreview(); previewDividendPostingMock.mockResolvedValue(preview); submitDividendPostingMock.mockRejectedValueOnce(new Error("synthetic connection lost")).mockResolvedValueOnce(successfulPosting());
+    await act(async () => { await result.submit(payload); }); await act(async () => { expect(await result.submit(payload)).toBeNull(); });
+    expect(result.capitalReductionPreview).toEqual(preview);
+    await act(async () => { expect((await result.submit(payload))?.dividendLedgerEntry.id).toBe("ledger-1"); });
+    expect(previewDividendPostingMock).toHaveBeenCalledTimes(1); expect(submitDividendPostingMock).toHaveBeenCalledTimes(2); expect(submitDividendPostingMock.mock.calls[1]).toEqual(submitDividendPostingMock.mock.calls[0]);
+  });
+  it("[dividend source conflict]: rejected reviewed proof → refreshes effects without posting, another explicit submit uses refreshed proof", async () => {
+    const first = materialPreview(), refreshed = { ...materialPreview("synthetic-refreshed-preview"), confirmationDigest: "c".repeat(64) };
+    previewDividendPostingMock.mockResolvedValueOnce(first).mockResolvedValueOnce(refreshed); submitDividendPostingMock.mockRejectedValueOnce(new ApiError("changed", 409, "capital_reduction_preview_stale")).mockResolvedValueOnce(successfulPosting());
+    await act(async () => { await result.submit(payload); }); await act(async () => { await result.submit(payload); });
+    expect(submitDividendPostingMock).toHaveBeenCalledTimes(1); expect(result.capitalReductionPreview).toEqual(refreshed);
+    await act(async () => { await result.submit(payload); }); expect(submitDividendPostingMock).toHaveBeenLastCalledWith(payload, { capitalReductionPreviewId: refreshed.previewId, capitalReductionDependencyDigest: refreshed.capitalReductionDependencyDigest, capitalReductionConfirmationDigest: refreshed.confirmationDigest });
+  });
+
 });

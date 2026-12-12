@@ -4,6 +4,9 @@ import { useEffect, useMemo } from "react";
 import type {
   ChatGptTransactionDraftWidgetDto,
   LocaleCode,
+  CurrencyCode,
+  McpTransactionDraftPostingPreviewDto,
+  McpTransactionDraftPostingPreviewGroupDto,
   TransactionDraftPostingResultDto,
 } from "@vakwen/shared-types";
 import { ChatGptTransactionDraftWidget } from "./ChatGptTransactionDraftWidget";
@@ -14,6 +17,56 @@ import { normalizeChatGptLocale } from "./i18n";
 
 function cloneWidget(widget: ChatGptTransactionDraftWidgetDto): ChatGptTransactionDraftWidgetDto {
   return JSON.parse(JSON.stringify(widget)) as ChatGptTransactionDraftWidgetDto;
+}
+
+/** Canonical read contract for this explicitly mocked, non-financial harness. */
+function buildHarnessPostingPreview(widget: ChatGptTransactionDraftWidgetDto, rowIds: string[]): McpTransactionDraftPostingPreviewDto {
+  const rows = rowIds.map(rowId => {
+    const row = widget.rows.find(candidate => candidate.id === rowId);
+    const account = widget.accounts.find(candidate => candidate.id === row?.accountId);
+    if (!row || row.state !== "ready" || !account || !row.ticker || !row.marketCode || !row.type || row.quantity === null || row.unitPrice === null || !row.priceCurrency || !row.tradeDate) {
+      throw new Error("Mock posting preview requires a complete ready row");
+    }
+    const prior = widget.postingPreview?.rows.find(candidate => candidate.rowId === rowId);
+    const grossValueAmount = Math.round(row.quantity * row.unitPrice * 100) / 100;
+    const commissionAmount = row.commissionAmount ?? 0;
+    const taxAmount = row.taxAmount ?? 0;
+    return {
+      rowId, rowNumber: row.rowNumber, accountId: account.id, accountName: account.name,
+      accountType: account.accountType, accountDefaultCurrency: account.defaultCurrency,
+      ticker: row.ticker, marketCode: row.marketCode, type: row.type,
+      quantity: row.quantity, unitPrice: row.unitPrice, priceCurrency: row.priceCurrency as CurrencyCode,
+      tradeDate: row.tradeDate, grossValueAmount, commissionAmount, taxAmount,
+      calculatedCommissionAmount: prior?.calculatedCommissionAmount ?? commissionAmount,
+      calculatedTaxAmount: prior?.calculatedTaxAmount ?? taxAmount,
+      feesSource: row.feesSource ?? "CALCULATED" as const,
+      netCashImpactAmount: (row.type === "SELL" ? grossValueAmount : -grossValueAmount) - commissionAmount - taxAmount,
+      warnings: prior?.warnings ?? row.warnings.filter((warning): warning is string => typeof warning === "string"),
+      suggestions: prior?.suggestions ?? [], sourceSnippet: row.sourceSnippet,
+    };
+  });
+  const groups = new Map<string, McpTransactionDraftPostingPreviewGroupDto>();
+  for (const row of rows) {
+    const key = `${row.accountId}:${row.priceCurrency}`;
+    const group = groups.get(key) ?? {
+      accountId: row.accountId, accountName: row.accountName, currency: row.priceCurrency, rowCount: 0,
+      totalGrossBuyAmount: 0, totalGrossSellAmount: 0, totalCommissionAmount: 0, totalTaxAmount: 0, netCashImpactAmount: 0,
+    };
+    group.rowCount += 1;
+    if (row.type === "BUY") group.totalGrossBuyAmount += row.grossValueAmount;
+    else group.totalGrossSellAmount += row.grossValueAmount;
+    group.totalCommissionAmount += row.commissionAmount;
+    group.totalTaxAmount += row.taxAmount;
+    group.netCashImpactAmount += row.netCashImpactAmount;
+    groups.set(key, group);
+  }
+  const grossTwd = rows.filter(row => row.priceCurrency === "TWD").reduce((sum, row) => sum + row.grossValueAmount, 0);
+  return {
+    batchId: widget.batch.id, batchVersion: widget.batch.version, selectedRowIds: rowIds,
+    rows, groups: [...groups.values()], warnings: widget.postingPreview?.warnings ?? [],
+    suggestions: widget.postingPreview?.suggestions ?? [], dependentCapitalReductions: [],
+    typedPhraseRequired: rowIds.length >= 6 || grossTwd >= 1_000_000 ? `POST ${rowIds.length} TRADES` : null,
+  };
 }
 
 function buildPostingResult(widget: ChatGptTransactionDraftWidgetDto, rowIds: string[]): TransactionDraftPostingResultDto {
@@ -38,6 +91,7 @@ export function ChatGptTransactionDraftWidgetHarnessClient({ locale = "en" }: { 
 
   useEffect(() => {
     let current = cloneWidget(widget);
+    let issuedPreview: McpTransactionDraftPostingPreviewDto | null = null;
     const bridge: OpenAiBridge = {
       toolOutput: current,
       toolResponseMetadata: { widget: current },
@@ -63,6 +117,13 @@ export function ChatGptTransactionDraftWidgetHarnessClient({ locale = "en" }: { 
       async callTool(name, args): Promise<OpenAiToolCallResult> {
         current = cloneWidget(current);
         switch (name) {
+          case "get_transaction_draft_posting_preview": {
+            if (args.batchId !== current.batch.id || args.expectedBatchVersion !== current.batch.version || !Array.isArray(args.rowIds)) {
+              throw new Error("Mock posting preview scope/version mismatch");
+            }
+            issuedPreview = buildHarnessPostingPreview(current, args.rowIds.map(String));
+            return { structuredContent: issuedPreview };
+          }
           case "update_transaction_draft_rows": {
             const updates = Array.isArray(args.rows)
               ? args.rows.map((item) => item && typeof item === "object" ? item as Record<string, unknown> : null)
@@ -152,6 +213,13 @@ export function ChatGptTransactionDraftWidgetHarnessClient({ locale = "en" }: { 
           }
           case "post_transaction_draft_rows": {
             const rowIds = Array.isArray(args.rowIds) ? args.rowIds.map(String) : [];
+            if (!issuedPreview || args.batchId !== issuedPreview.batchId || args.expectedBatchVersion !== issuedPreview.batchVersion || JSON.stringify(rowIds) !== JSON.stringify(issuedPreview.selectedRowIds)) {
+              throw new Error("Mock posting must bind the issued selection and batch version");
+            }
+            const expectedRowVersions = rowIds.map(rowId => ({ rowId, expectedVersion: current.rows.find(row => row.id === rowId)?.version }));
+            if (JSON.stringify(args.expectedRowVersions) !== JSON.stringify(expectedRowVersions)) throw new Error("Mock posting row versions changed after preview");
+            if (issuedPreview.typedPhraseRequired && args.typedConfirmation !== issuedPreview.typedPhraseRequired) throw new Error("Mock posting requires the exact typed phrase");
+            issuedPreview = null;
             current.rows = current.rows.map((row) => rowIds.includes(row.id)
               ? { ...row, state: "confirmed", confirmedAt: "2026-05-27T10:22:00.000Z", confirmedTradeEventId: `txn-${row.id}`, version: row.version + 1 }
               : row);

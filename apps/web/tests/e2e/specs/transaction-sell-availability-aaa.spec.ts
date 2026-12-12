@@ -184,6 +184,6 @@ test("transactions SELL: real as-of history becomes stale → server rejects ove
 
   await dashboard.arrange.seedTrade({ ticker, quantity: 15, unitPrice: 109, tradeDate: "2026-07-08", type: "SELL" });
 
-  const staleResponse = await transactions.actions.submitTransactionAndWaitForResponse();
+  const staleResponse = await transactions.actions.submitTransactionAndWaitForResponse("preview");
   await transactions.assert.transactionResponseIsOversell(staleResponse, 20, 5);
 });

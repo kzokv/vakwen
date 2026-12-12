@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AuditLogInput } from "../../src/persistence/types.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryPersistence } from "../../src/persistence/memory.js";
 import { buildApp } from "../../src/app.js";
 import {
   confirmAccountCutoffPurge,
@@ -84,6 +84,7 @@ describe("dividend destructive preview", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await app.close();
   });
 
@@ -862,20 +863,22 @@ describe("dividend destructive preview", () => {
       statusCode: 409,
     });
 
-    const persistence = app.persistence as typeof app.persistence & {
-      appendAuditLog(input: AuditLogInput): Promise<void>;
-    };
-    const originalAppendAuditLog = persistence.appendAuditLog.bind(persistence);
-    persistence.appendAuditLog = async (input) => {
-      if (input.action === "dividend_destructive_confirmed") {
+    const before = structuredClone((await app.persistence.loadStore("user-1")).accounting);
+    const originalAppendAuditLog = MemoryPersistence.prototype.appendAuditLog;
+    let faultReached = false;
+    const auditSpy = vi.spyOn(MemoryPersistence.prototype, "appendAuditLog").mockImplementation(async function (this: MemoryPersistence, input) {
+      if (input.action === "dividend_destructive_confirmed" && input.targetUserId === "user-1" && input.metadata?.previewId === latest.preview.previewId) {
+        faultReached = true;
         throw new Error("forced cutoff persistence failure");
       }
-      return originalAppendAuditLog(input);
-    };
-    await expect(confirmCutoff(latest)).rejects.toThrow("forced cutoff persistence failure");
-    persistence.appendAuditLog = originalAppendAuditLog;
+      return originalAppendAuditLog.call(this, input);
+    });
+    try { await expect(confirmCutoff(latest)).rejects.toThrow("forced cutoff persistence failure"); }
+    finally { auditSpy.mockRestore(); }
+    expect(faultReached).toBe(true);
 
     const store = await app.persistence.loadStore("user-1");
+    expect(store.accounting).toEqual(before);
     expect(store.accounting.facts.tradeEvents.some((entry) => entry.id === "trade-cutoff-delete")).toBe(true);
     expect(await app.persistence.countHoldingSnapshotsAfterDate("user-1", "acc-1", "2330", "2026-03-01", "TW")).toBe(1);
   });
@@ -957,21 +960,22 @@ describe("dividend destructive preview", () => {
     });
     const previewBody = preview as PreviewBody;
 
-    const persistence = app.persistence as typeof app.persistence & {
-      appendAuditLog(input: AuditLogInput): Promise<void>;
-    };
-    const originalAppendAuditLog = persistence.appendAuditLog.bind(persistence);
-    persistence.appendAuditLog = async (input) => {
-      if (input.action === "dividend_destructive_confirmed") {
+    const before = structuredClone((await app.persistence.loadStore("user-1")).accounting);
+    const originalAppendAuditLog = MemoryPersistence.prototype.appendAuditLog;
+    let faultReached = false;
+    const auditSpy = vi.spyOn(MemoryPersistence.prototype, "appendAuditLog").mockImplementation(async function (this: MemoryPersistence, input) {
+      if (input.action === "dividend_destructive_confirmed" && input.targetUserId === "user-1" && input.metadata?.previewId === previewBody.preview.previewId) {
+        faultReached = true;
         throw new Error("forced_audit_failure");
       }
-      return originalAppendAuditLog(input);
-    };
-
-    await expect(confirmTrade(previewBody)).rejects.toThrow("forced_audit_failure");
-    persistence.appendAuditLog = originalAppendAuditLog;
+      return originalAppendAuditLog.call(this, input);
+    });
+    try { await expect(confirmTrade(previewBody)).rejects.toThrow("forced_audit_failure"); }
+    finally { auditSpy.mockRestore(); }
+    expect(faultReached).toBe(true);
 
     const after = await app.persistence.loadStore("user-1");
+    expect(after.accounting).toEqual(before);
     expect(after.accounting.facts.tradeEvents.some((entry) => entry.id === "trade-delete")).toBe(true);
     expect(after.accounting.facts.dividendLedgerEntries.some((entry) => entry.id === ids.primaryPostedLedgerId)).toBe(true);
     expect(after.accounting.facts.cashLedgerEntries.some((entry) => ids.primaryCashLedgerEntryIds.includes(entry.id))).toBe(true);

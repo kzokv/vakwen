@@ -54,14 +54,7 @@ export function defaultSnapshotRepairScanToDate(now = new Date()): string {
 }
 
 export function createSnapshotRepairHandler(deps: {
-  persistence: Pick<Persistence,
-    "listHoldingSnapshotRepairScopesForTickerMarket"
-    | "listHoldingSnapshotRepairTargets"
-    | "getSnapshotGenerationInputs"
-    | "deleteHoldingSnapshotsForTicker"
-    | "getDailyBarsForTickerMarket"
-    | "bulkUpsertHoldingSnapshots"
-  >;
+  persistence: Persistence;
   log: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void; error: (...args: unknown[]) => void };
 }) {
   return async (jobs: JobWithMetadata<SnapshotRepairJobData>[]): Promise<void> => {
@@ -81,7 +74,7 @@ export function createSnapshotRepairHandler(deps: {
             scope.accountId,
             scope.ticker,
             data.fromDate,
-            deps.persistence as Persistence,
+            deps.persistence,
             scope.marketCode,
           );
           repairedScopes++;

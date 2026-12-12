@@ -7,6 +7,7 @@ import type { LocaleCode, PostedTransactionMutationPreviewDto, TransactionHistor
 import type { AppDictionary } from "../../lib/i18n";
 import { formatCurrencyAmount, formatDateLabel, formatNumber } from "../../lib/utils";
 import { Button } from "../ui/Button";
+import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
 
 interface DeleteConfirmationDialogProps {
   open: boolean;
@@ -193,6 +194,8 @@ export function DeleteConfirmationDialog({
               ) : null}
             </div>
           ) : null}
+
+          <CapitalReductionDependentChanges changes={preview?.dependentCapitalReductions} locale={locale} />
 
           {isLoading ? (
             <div className="mt-3 flex items-center gap-2 text-sm text-slate-500" role="status" aria-live="polite">

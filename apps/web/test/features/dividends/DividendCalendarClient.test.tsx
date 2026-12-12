@@ -20,6 +20,7 @@ vi.mock("../../../features/dividends/services/dividendService", () => ({
   fetchDividendDailyHighlights: vi.fn(),
   fetchDividendLedgerEntry: vi.fn(),
   submitDividendPosting: vi.fn(),
+  previewDividendPosting: vi.fn(),
   updateDividendReconciliation: vi.fn(),
 }));
 
@@ -38,6 +39,7 @@ import {
   fetchDividendDailyHighlights,
   fetchDividendLedgerEntry,
   submitDividendPosting,
+  previewDividendPosting,
   updateDividendReconciliation,
 } from "../../../features/dividends/services/dividendService";
 
@@ -146,6 +148,7 @@ describe("DividendCalendarClient", () => {
     shellContext.value = null;
     vi.mocked(fetchDividendDailyHighlights).mockResolvedValue(emptyDailyHighlights);
     vi.mocked(fetchDividendLedgerEntry).mockImplementation(async (id) => buildLedger({ id }) as never);
+    vi.mocked(previewDividendPosting).mockResolvedValue({ previewId: "synthetic-calendar-preview", dependentCapitalReductions: [], capitalReductionDependencyDigest: "a".repeat(64), confirmationDigest: "b".repeat(64), expiresAt: "2099-01-01T00:00:00Z" });
     vi.mocked(submitDividendPosting).mockResolvedValue({
       dividendLedgerEntry: {
         id: "ledger-posted",
@@ -165,6 +168,7 @@ describe("DividendCalendarClient", () => {
     vi.mocked(fetchDividendDailyHighlights).mockReset();
     vi.mocked(fetchDividendLedgerEntry).mockReset();
     vi.mocked(submitDividendPosting).mockReset();
+    vi.mocked(previewDividendPosting).mockReset();
     vi.mocked(updateDividendReconciliation).mockReset();
   });
 
@@ -485,6 +489,7 @@ describe("DividendCalendarClient", () => {
 
     expect(submitDividendPosting).toHaveBeenCalledWith(
       expect.objectContaining({ dividendEventId: "event-expected", accountId: "acc-1", receivedCashAmount: 300 }),
+      { capitalReductionPreviewId: "synthetic-calendar-preview", capitalReductionDependencyDigest: "a".repeat(64), capitalReductionConfirmationDigest: "b".repeat(64) },
     );
     expect(document.querySelector("[data-testid='dividends-needs-action']")?.textContent).toContain(dict.dividends.overview.noActionItems);
     expect(document.querySelector("[data-testid='dividend-edit-event-expected']")).not.toBeNull();

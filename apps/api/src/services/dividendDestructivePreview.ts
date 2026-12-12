@@ -10,6 +10,7 @@ import type {
   Persistence,
 } from "../persistence/types.js";
 import { routeError } from "../lib/routeError.js";
+import { capitalReductionDigest } from "./capitalReductionReplay.js";
 import { replayPositionHistory } from "./replayPositionHistory.js";
 import { resolveDividendEventMarketCode, resolveDividendPostingDate } from "./dividends.js";
 import { canonicalJsonStringify } from "./canonicalJson.js";
@@ -67,10 +68,14 @@ type SimulationResult = {
   manualReceiptReentryLedgerEntryIds: string[];
   reviewedArtifacts: DividendDestructiveReviewedArtifacts;
   finalAccounting: AccountingStore;
+  dependentCapitalReductions:import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest:string;
 };
 
 type PreviewResponse = {
   preview: DividendDestructivePreviewState;
+  dependentCapitalReductions:import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
+  capitalReductionDependencyDigest:string;
   operation: {
     kind: DividendDestructiveOperationKind;
     accountId: string;
@@ -291,7 +296,7 @@ async function simulateReplayChanges(store: Store, state: OperationState): Promi
   workingStore: Store;
   affectedDividends: DividendDestructiveDividendImpactRecord[];
 }> {
-  const memory = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
+  const memory = MemoryPersistence.forAccountingReplay();
   await memory.init();
   const workingStore = structuredClone(store);
   applySourceDeletions(workingStore, state);
@@ -537,10 +542,10 @@ function buildAffectedCounts(store: Store, state: OperationState, affectedLedger
   };
 }
 
-async function buildSimulation(persistence: Persistence, ownerUserId: string, operation: DestructiveOperation): Promise<SimulationResult> {
+async function buildSimulation(persistence: Persistence, ownerUserId: string, operation: DestructiveOperation, previewId: string): Promise<SimulationResult> {
   const store = await persistence.loadStore(ownerUserId);
   const state = buildOperationState(store, ownerUserId, operation);
-  const fingerprint = buildFingerprint(store, state);
+  const sourceFingerprint = buildFingerprint(store, state);
   const replaySimulation = await simulateReplayChanges(store, state);
   const affectedLedgerEntryIds = expandAffectedDividendLedgerEntryIds(store, replaySimulation.affectedDividends);
   const manualReceiptReentryLedgerEntryIds = replaySimulation.affectedDividends
@@ -549,14 +554,18 @@ async function buildSimulation(persistence: Persistence, ownerUserId: string, op
   const finalStore = structuredClone(store);
   applySourceDeletions(finalStore, state);
   purgeAffectedDividendArtifacts(finalStore, affectedLedgerEntryIds);
-  const finalMemory = new MemoryPersistence({ seedCatalog: false, seedDevBypassUser: false });
+  const finalMemory = MemoryPersistence.forAccountingReplay();
   await finalMemory.init();
   await finalMemory.saveStore(finalStore);
+  const dependentCapitalReductions:import("@vakwen/shared-types").CapitalReductionDependentChangeDto[]=[];
   for (const scope of state.touchedScopes) {
-    await replayPositionHistory(finalMemory, ownerUserId, scope.accountId, scope.ticker, {
+    const summary=await replayPositionHistory(finalMemory, ownerUserId, scope.accountId, scope.ticker, {
       marketCode: scope.marketCode,
       deletedTradeEventIds: state.deletedTradeEventIds,
+      capitalReductionBefore:store.accounting.facts.capitalReductions?.actions,
+      capitalReductionOrigin:{kind:"POSTED_TRANSACTION_MUTATION",operationId:previewId,previewId,runId:previewId},
     });
+    dependentCapitalReductions.push(...(summary.capitalReductionChanges ?? []));
   }
   const persistedFinalStore = await finalMemory.loadStore(ownerUserId);
   const affectedCounts = buildAffectedCounts(store, state, affectedLedgerEntryIds);
@@ -579,7 +588,9 @@ async function buildSimulation(persistence: Persistence, ownerUserId: string, op
   reviewedArtifacts.derived.holdingSnapshotIds = sortIds(affectedHoldingSnapshots.map((snapshot) => snapshot.id));
   return {
     operation: state,
-    fingerprint,
+    dependentCapitalReductions,
+    capitalReductionDependencyDigest:capitalReductionDigest(dependentCapitalReductions),
+    fingerprint:capitalReductionDigest({sourceFingerprint,dependentCapitalReductions}),
     affectedCounts,
     affectedDividends: replaySimulation.affectedDividends,
     manualReceiptReentryLedgerEntryIds,
@@ -594,6 +605,8 @@ function toPreviewResponse(
 ): PreviewResponse {
   return {
     preview,
+    dependentCapitalReductions:preview.dependentCapitalReductions ?? [],
+    capitalReductionDependencyDigest:preview.capitalReductionDependencyDigest ?? capitalReductionDigest([]),
     operation: {
       kind: preview.operationKind,
       accountId: preview.accountId,
@@ -634,11 +647,11 @@ async function createPreview(
   operation: DestructiveOperation,
   ipAddress?: string | null,
 ): Promise<PreviewResponse> {
-  const simulation = await buildSimulation(persistence, ownerUserId, operation);
+  const previewId = randomUUID();
+  const simulation = await buildSimulation(persistence, ownerUserId, operation,previewId);
   return persistence.withDividendDestructiveLock(ownerUserId, simulation.operation.accountId, async () => {
-    const lockedSimulation = await buildSimulation(persistence, ownerUserId, operation);
+    const lockedSimulation = await buildSimulation(persistence, ownerUserId, operation,previewId);
     const accountRevision = await persistence.getAccountAccountingRevision(ownerUserId, lockedSimulation.operation.accountId);
-    const previewId = randomUUID();
     const previewVersion = await persistence.countDividendDestructivePreviews(ownerUserId, lockedSimulation.operation.operationKey) + 1;
     const createdAt = new Date().toISOString();
     const record: DividendDestructivePreviewRecord = {
@@ -660,6 +673,8 @@ async function createPreview(
       affectedDividends: lockedSimulation.affectedDividends,
       manualReceiptReentryLedgerEntryIds: lockedSimulation.manualReceiptReentryLedgerEntryIds,
       reviewedArtifacts: lockedSimulation.reviewedArtifacts,
+      dependentCapitalReductions:lockedSimulation.dependentCapitalReductions,
+      capitalReductionDependencyDigest:lockedSimulation.capitalReductionDependencyDigest,
     };
     await persistence.saveDividendDestructivePreview({ record, ipAddress });
     return toPreviewResponse({
@@ -730,7 +745,7 @@ async function confirmPreview(
     const startedAt = new Date().toISOString();
 
     try {
-      const simulation = await buildSimulation(persistence, ownerUserId, operation);
+      const simulation = await buildSimulation(persistence, ownerUserId, operation,lockedPreview.previewId);
       if (simulation.fingerprint !== lockedPreview.fingerprint) {
         throw routeError(409, "dividend_destructive_preview_row_drift", "Underlying records changed after preview");
       }
@@ -757,6 +772,9 @@ async function confirmPreview(
           reason: lockedPreview.reason,
           result: "confirmed",
           affectedCounts: simulation.affectedCounts,
+          dependentCapitalReductions:simulation.dependentCapitalReductions,
+          capitalReductionDependencyDigest:simulation.capitalReductionDependencyDigest,
+          capitalReductionReplayAuditIds:simulation.finalAccounting.facts.capitalReductions?.replayAudits?.filter(audit=>audit.origin.operationId===lockedPreview.previewId).map(audit=>audit.id) ?? [],
           startedAt,
           completedAt: new Date().toISOString(),
         },

@@ -273,13 +273,16 @@ describe("recompute preview", () => {
         )).toBe(true);
         const durable = await persistence.loadStore(store.userId);
         durable.feeProfiles[0]!.minimumCommissionAmount += 1;
+        await persistence.saveStore(durable);
       },
     });
 
+    const beforeCommit = structuredClone((await persistence.loadStore(store.userId)).accounting);
     await expect(persistence.commitRecomputeStore(store.userId, working.accounting, simulatedJob)).rejects.toMatchObject({
       code: "recompute_preview_drift",
     });
     const durable = await persistence.loadStore(store.userId);
+    expect(durable.accounting).toEqual(beforeCommit);
     expect(durable.accounting.facts.tradeEvents[0]?.commissionAmount).toBe(7);
     expect(durable.recomputeJobs.find((candidate) => candidate.id === job.id)?.status).toBe("RUNNING");
   });
@@ -354,13 +357,16 @@ describe("recompute preview", () => {
         )).toBe(true);
         const durable = await persistence.loadStore(store.userId);
         durable.feeProfiles.find((profile) => profile.id === explicitProfile.id)!.minimumCommissionAmount += 1;
+        await persistence.saveStore(durable);
       },
     });
 
+    const beforeCommit = structuredClone((await persistence.loadStore(store.userId)).accounting);
     await expect(persistence.commitRecomputeStore(store.userId, working.accounting, simulatedJob)).rejects.toMatchObject({
       code: "recompute_preview_drift",
     });
     const durable = await persistence.loadStore(store.userId);
+    expect(durable.accounting).toEqual(beforeCommit);
     expect(durable.accounting.facts.tradeEvents.find((trade) => trade.id === "calculated")?.commissionAmount).toBe(7);
     expect(durable.recomputeJobs.find((candidate) => candidate.id === job.id)?.status).toBe("RUNNING");
   });

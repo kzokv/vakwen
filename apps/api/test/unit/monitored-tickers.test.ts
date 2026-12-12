@@ -108,6 +108,7 @@ describe("monitored tickers", () => {
         totalCostAmount: 50000,
         openedAt: "2026-01-15",
       });
+      await persistence.saveStore(store);
 
       const result = await persistence.getMonitoredSet(userId);
       expect(result).toEqual([
@@ -137,6 +138,7 @@ describe("monitored tickers", () => {
         totalCostAmount: 30000,
         openedAt: "2026-02-01",
       });
+      await persistence.saveStore(store);
 
       const result = await persistence.getMonitoredSet(userId);
       expect(result).toHaveLength(1);
@@ -157,6 +159,7 @@ describe("monitored tickers", () => {
         totalCostAmount: 5000,
         openedAt: "2026-01-01",
       });
+      await persistence.saveStore(store);
 
       const result = await persistence.getMonitoredSet(userId);
       expect(result).toEqual([
@@ -224,6 +227,7 @@ describe("monitored tickers", () => {
         totalCostAmount: 50000,
         openedAt: "2026-01-15",
       });
+      await persistence.saveStore(store);
 
       // Adding both 2330 and 2317 — only 2330 is genuinely new
       const result = await persistence.replaceManualSelections(userId, [

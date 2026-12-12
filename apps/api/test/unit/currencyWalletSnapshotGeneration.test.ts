@@ -42,7 +42,20 @@ function makeCashEntry(overrides: Partial<CashLedgerEntry> = {}): CashLedgerEntr
 
 async function seedCashEntries(...entries: CashLedgerEntry[]): Promise<void> {
   const store = await persistence.loadStore("user-1");
+  if (entries.some((entry) => entry.accountId === "acc-2") && !store.accounts.some((account) => account.id === "acc-2")) {
+    const feeProfile = { ...store.feeProfiles[0]!, id: "fp-wallet-acc-2", accountId: "acc-2" };
+    store.feeProfiles.push(feeProfile);
+    store.accounts.push({
+      id: "acc-2",
+      userId: "user-1",
+      name: "Secondary Wallet",
+      feeProfileId: feeProfile.id,
+      defaultCurrency: "TWD",
+      accountType: "wallet",
+    });
+  }
   store.accounting.facts.cashLedgerEntries.push(...entries);
+  await persistence.saveStore(store);
 }
 
 async function getAllWalletSnapshotsForUser(

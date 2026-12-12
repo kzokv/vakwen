@@ -1,6 +1,8 @@
 import { test } from "@vakwen/test-e2e/fixtures/appPages";
 import type { Page, Route } from "@playwright/test";
 import type {
+  CapitalReductionSourceMutationPreviewDto,
+  TradeConfirmationProofDto,
   DividendReviewEnrichmentDto,
   DividendReviewPrimaryDto,
   DividendReviewRowDetailDto,
@@ -151,6 +153,34 @@ async function installReviewHarness(page: Page, options: {
     else await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(reviewEnrichment()) });
   });
   return { allRows, primaryUrls, enrichmentUrls };
+}
+
+/** Empty-dependency preview for the existing mocked drawer invalidation tests. */
+async function installPostingPreviewHarness(page: Page, previewId: string) {
+  let input: Record<string, unknown> | null = null;
+  let count = 0;
+  const preview: CapitalReductionSourceMutationPreviewDto = {
+    previewId, dependentCapitalReductions: [], capitalReductionDependencyDigest: "a".repeat(64),
+    confirmationDigest: "b".repeat(64), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const proof: TradeConfirmationProofDto = {
+    capitalReductionPreviewId: preview.previewId,
+    capitalReductionDependencyDigest: preview.capitalReductionDependencyDigest,
+    capitalReductionConfirmationDigest: preview.confirmationDigest,
+  };
+  await page.route("**/portfolio/dividends/postings/preview", async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    input = route.request().postDataJSON() as Record<string, unknown>;
+    count += 1;
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(preview) });
+  });
+  return {
+    postingPayload() {
+      if (!input) throw new Error("Mock dividend posting requires its prior preview");
+      return { ...input, ...proof };
+    },
+    previewCount: () => count,
+  };
 }
 
 async function openHarnessedReview(page: Page, navigate: () => Promise<void>) {
@@ -1410,6 +1440,7 @@ test.describe("dividend review — mutation invalidation", () => {
       reconciliationStatus: "open",
     });
     const posted = reviewRow(0, { id: "qa-post-ledger", ticker: "AQA010", version: 1 });
+    const previewHarness = await installPostingPreviewHarness(page, "qa-post-preview");
     let didPost = false;
     let enrichmentCalls = 0;
     await installReviewHarness(page, {
@@ -1426,6 +1457,7 @@ test.describe("dividend review — mutation invalidation", () => {
     });
     await page.route("**/portfolio/dividends/postings", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
+      dividendReview.assert.valueEquals(route.request().postDataJSON(), previewHarness.postingPayload());
       didPost = true;
       await route.fulfill({
         status: 200,
@@ -1449,7 +1481,11 @@ test.describe("dividend review — mutation invalidation", () => {
     await dividendReview.actions.clickRow(expected.id);
     await dividends.actions.fillReceivedCash(12);
     const enrichmentBefore = enrichmentCalls;
-    await dividends.actions.submitPostingForm();
+    const postedResponse = page.waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === "/portfolio/dividends/postings");
+    await dividends.actions.clickSaveButton();
+    await postedResponse;
+    dividendReview.assert.valueEquals(previewHarness.previewCount(), 1);
     await dividendReview.assert.locatorIsVisible(page.getByTestId(`review-row-${posted.id}`));
     await dividendReview.assert.locatorIsHidden(page.getByTestId(`review-row-${expected.id}`));
     dividendReview.assert.valueIsGreaterThan(enrichmentCalls, enrichmentBefore);
@@ -1463,6 +1499,7 @@ test.describe("dividend review — mutation invalidation", () => {
   }) => {
     const before = reviewRow(0, { id: "qa-amend-ledger", ticker: "AQA011", version: 1, receivedCashAmount: 12 });
     const after = { ...before, version: 2, receivedCashAmount: 99, actualNetAmount: 99 };
+    const previewHarness = await installPostingPreviewHarness(page, "qa-amend-preview");
     let amended = false;
     let detailCalls = 0;
     let enrichmentCalls = 0;
@@ -1485,6 +1522,7 @@ test.describe("dividend review — mutation invalidation", () => {
     });
     await page.route("**/portfolio/dividends/postings", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
+      dividendReview.assert.valueEquals(route.request().postDataJSON(), previewHarness.postingPayload());
       amended = true;
       await route.fulfill({
         status: 200,
@@ -1509,7 +1547,11 @@ test.describe("dividend review — mutation invalidation", () => {
     await dividendReview.assert.locatorIsVisible(page.getByTestId("dividend-posting-form"));
     await dividends.actions.fillReceivedCash(99);
     const enrichmentBefore = enrichmentCalls;
-    await dividends.actions.submitPostingForm();
+    const postedResponse = page.waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === "/portfolio/dividends/postings");
+    await dividends.actions.clickSaveButton();
+    await postedResponse;
+    dividendReview.assert.valueEquals(previewHarness.previewCount(), 1);
     await dividendReview.assert.locatorContains(page.getByTestId(`review-row-${after.id}`), /99/);
     dividendReview.assert.valueIsGreaterThan(enrichmentCalls, enrichmentBefore);
     await dividendReview.assert.drawerIsHidden();

@@ -21,6 +21,8 @@ import { SourceCompositionTab } from "./SourceCompositionTab";
 import type { DividendSourceBucket } from "@vakwen/shared-types";
 import { DividendCalculationPanel } from "../../features/dividends/components/DividendCalculationPanel";
 import { useOptionalAppShellData } from "../layout/AppShellDataContext";
+import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
+import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
 
 interface DividendPostingFormProps {
   row: DividendCalendarRow;
@@ -301,7 +303,11 @@ export function DividendPostingForm({
     previousReconcileBaselineRef.current = reconcileBaseline;
   }, [formIdentity, initialFormState, reconcileBaseline]);
 
-  const { errorMessage, isSubmitting, submit } = useDividendPosting({
+  const capitalCopy = getCapitalReductionCopy(locale);
+  const { errorMessage, isSubmitting, submit, capitalReductionPreview, message: reviewMessage } = useDividendPosting({
+    locale,
+    contextKey: shellData?.contextOwnerId ?? shellData?.sessionUserId ?? null,
+    reviewKey: JSON.stringify([formIdentity, row.event.id, row.event.accountId, ledgerEntry?.version, receivedCashAmount, receivedStockQuantity, deductions, sourceCompositionStatus, sourceLines, reviewedCalculation?.calculation]),
     versionConflictMessage: dict.dividends.form.error.versionConflict,
     stockEditNotAllowedMessage: dict.dividends.form.error.stockEditNotAllowed,
   });
@@ -862,6 +868,10 @@ export function DividendPostingForm({
         />
       )}
 
+      <CapitalReductionDependentChanges changes={capitalReductionPreview?.dependentCapitalReductions} locale={locale} />
+      {capitalReductionPreview?.dependentCapitalReductions.length ? <p className="text-xs text-muted-foreground">{capitalCopy.expires}: {new Date(capitalReductionPreview.expiresAt).toLocaleString(locale)}</p> : null}
+      {reviewMessage && reviewMessage !== "ok" ? <p role="status" className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-800">{reviewMessage}</p> : null}
+
       {formError || errorMessage ? (
         <p className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700" data-testid="dividend-form-error">
           {formError || errorMessage}
@@ -870,7 +880,7 @@ export function DividendPostingForm({
 
       <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-4">
         <Button type="submit" disabled={isSubmitting || reviewedCalculation?.canSubmit === false} data-testid="dividend-save">
-          {isSubmitting ? dict.feedback.loadingDashboard : dict.dividends.action.save}
+          {isSubmitting ? dict.feedback.loadingDashboard : capitalReductionPreview?.dependentCapitalReductions.length ? capitalCopy.confirmDraftPosting : dict.dividends.action.save}
         </Button>
       </div>
     </form>

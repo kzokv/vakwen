@@ -18,6 +18,7 @@ async function seedInstrument() {
   const instrument = store.instruments.find((entry) => entry.ticker === "2330" && entry.marketCode === "TW");
   if (!instrument) throw new Error("instrument_not_found:2330:TW");
   instrument.name = "TSMC";
+  await app.persistence.saveStore(store);
 }
 
 async function seedBuy(quantity: number = 10) {
@@ -314,6 +315,14 @@ describe("dividends", () => {
       exDividendToday: [expect.objectContaining({ ticker: "2330", applicableLocalDate: "2026-07-21" })],
     });
     expect(loadStore).not.toHaveBeenCalled();
+    const calendar = await app.persistence.listDividendCalendarSnapshot("user-1", { fromPaymentDate: "2026-07-21", toPaymentDate: "2026-07-21", limit: 20 });
+    expect(calendar.dividendEvents[0]).toMatchObject({ ticker: "2330" });
+    const eventId = calendar.dividendEvents[0]!.id;
+    calendar.dividendEvents[0]!.ticker = "SYNTH-CLIENT-COPY";
+    const fresh = await app.persistence.listDividendCalendarSnapshot("user-1", { fromPaymentDate: "2026-07-21", toPaymentDate: "2026-07-21", limit: 20 });
+    expect(fresh.dividendEvents.find(event => event.id === eventId)?.ticker).toBe("2330");
+    expect(loadStore).not.toHaveBeenCalled();
+    expect((await app.persistence.loadStore("user-1")).marketData.dividendEvents.find(event => event.id === eventId)?.ticker).toBe("2330");
   });
 
   it("[daily highlights]: targeted persistence failure → returns an isolated server error", async () => {
@@ -1336,6 +1345,8 @@ describe("dividends", () => {
         stockReconciliationNote: null,
       },
     });
+    expect(clearExplanationResponse.json().ledgerEntry.version).toBe(explainedEntry.ledgerEntry.version + 1);
+    expect((await app.persistence.loadStore("user-1")).accounting.facts.dividendLedgerEntries.find(entry => entry.id === posted.dividendLedgerEntry.id)).toMatchObject({ stockReconciliationStatus: "variance", stockReconciliationNote: null, version: explainedEntry.ledgerEntry.version + 1 });
 
     const latest = await app.persistence.getLatestDividendCalculation("user-1", "acc-1", dividendEvent.id);
     expect(latest).toMatchObject({
@@ -2158,6 +2169,12 @@ describe("dividends", () => {
         version: 2,
       }),
     );
+    const detachedLedger = await app.persistence.findDividendLedgerEntryById("user-1", postedEntryId);
+    expect(detachedLedger).toMatchObject({ reconciliationStatus: "matched", version: 2 });
+    detachedLedger!.reconciliationStatus = "open";
+    detachedLedger!.reconciliationNote = "Synthetic caller-only mutation";
+    expect(await app.persistence.findDividendLedgerEntryById("user-1", postedEntryId)).toMatchObject({ reconciliationStatus: "matched", version: 2 });
+    expect((await app.persistence.findDividendLedgerEntryById("user-1", postedEntryId))?.reconciliationNote).not.toBe("Synthetic caller-only mutation");
 
     const explainedWithoutNote = await app.inject({
       method: "PATCH",
@@ -2183,6 +2200,7 @@ describe("dividends", () => {
         version: 3,
       }),
     );
+    expect(await app.persistence.findDividendLedgerEntryById("user-1", postedEntryId)).toMatchObject({ reconciliationStatus: "explained", reconciliationNote: "Broker netted tax separately", version: 3 });
 
     const store = await app.persistence.loadStore("user-1");
     const expectedEvent = createDividendEvent(store, {

@@ -21,6 +21,7 @@ import {
 } from "../ui/shadcn/select";
 import { cn, formatCurrencyAmount, formatDateLabel, formatNumber } from "../../lib/utils";
 import { getPostedTransactionMutationPreview } from "../../features/portfolio/services/transactionMutationService";
+import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
 
 const COPY = {
   en: {
@@ -386,6 +387,8 @@ export function PostedTransactionMutationPreviewClient({
           </div>
         </Card>
       </div>
+
+      <CapitalReductionDependentChanges changes={preview.dependentCapitalReductions} locale={locale} />
 
       {(preview.warnings.length > 0 || preview.blockers.length > 0 || preview.page.items.some((item) => item.warnings.length > 0)) ? (
         <Card className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-4">

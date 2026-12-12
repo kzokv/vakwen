@@ -172,6 +172,7 @@ beforeEach(async () => {
       isProvisional: false,
       lastSyncedAt: null,
     });
+  await persistence.saveStore(store);
   persistence._seedHoldingSnapshots([
     makeSnapshot({ snapshotDate: "2026-03-01", unrealizedPnl: 0, unrealizedPnlNative: 0 }),
     makeSnapshot({ snapshotDate: "2026-03-31", unrealizedPnl: 120, unrealizedPnlNative: 120, marketValue: 1120, valueNative: 1120 }),

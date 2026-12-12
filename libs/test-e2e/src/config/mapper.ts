@@ -1,3 +1,5 @@
+import { capitalReductionReviewFactory } from "../assistants/capital-review/index.js";
+import { CapitalReductionReviewPage } from "../pages/capital-review/CapitalReductionReviewPage.js";
 import { webAssistantRegistry } from "@vakwen/test-framework/config";
 
 import { authErrorAssistantFactory, loginAssistantFactory, sessionAssistantFactory } from "../assistants/auth/index.js";
@@ -41,6 +43,7 @@ export function registerTestE2EAssistants(): void {
   }
 
   webAssistantRegistry
+    .register(CapitalReductionReviewPage, capitalReductionReviewFactory)
     .register(AppShellPage, appShellAssistantFactory)
     .register(SettingsDrawerPage, settingsAssistantFactory)
     .register(LoginPage, loginAssistantFactory)

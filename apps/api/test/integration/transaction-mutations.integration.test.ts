@@ -471,6 +471,7 @@ describe("transaction mutations (delete + edit)", () => {
       const tradeInStore = store.accounting.facts.tradeEvents.find((t) => t.id === trade.id);
       expect(tradeInStore).toBeDefined();
       tradeInStore!.feesSource = "SOURCE_PROVIDED";
+      await app.persistence.saveStore(store);
 
       const res = await app.inject({
         method: "PATCH",
@@ -489,6 +490,7 @@ describe("transaction mutations (delete + edit)", () => {
       const tradeInStore = store.accounting.facts.tradeEvents.find((t) => t.id === trade.id);
       expect(tradeInStore).toBeDefined();
       tradeInStore!.feesSource = "SOURCE_PROVIDED";
+      await app.persistence.saveStore(store);
 
       const res = await app.inject({
         method: "PATCH",

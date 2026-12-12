@@ -129,6 +129,7 @@ describe("MemoryPersistence account mutations", () => {
       bookedAt: "2026-07-26T00:00:00.000Z",
       feesSource: "MANUAL",
     });
+    await persistence.saveStore(store);
 
     await expect(persistence.updateAccount({
       userId,

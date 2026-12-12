@@ -15,8 +15,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
-import { afterEach, beforeEach, describe, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
+import type { CapitalReductionPreviewDto, CapitalReductionTradePreviewDto } from "@vakwen/shared-types";
+import { createTransaction } from "../../src/services/portfolio.js";
+import { capitalReductionInput, confirmation, postCapitalReduction, seedCapitalReductionHolding } from "../helpers/capitalReductionFixtures.js";
 import { loadMigrationManifest } from "../../src/persistence/migrationManifest.js";
 import {
   verifyBackdatedSellReplayCommit,
@@ -126,4 +129,48 @@ describePostgres("transaction atomicity acceptance (Postgres)", () => {
   it("queues a newer write behind synchronous posted-mutation rebuild with a single-client pool", async () => {
     await verifyPostedMutationRebuildQueuesNewerWriter(app);
   });
+  it("[single-client owner capital]: public preview/confirm/retry → real authorization and financial publication without a nested pool checkout", async () => {
+    const { accountId } = await seedCapitalReductionHolding(app.persistence);
+    const before = structuredClone((await app.persistence.loadStore("user-1")).accounting), started = Date.now();
+    const previewResponse = await app.inject({ method: "POST", url: "/portfolio/capital-reductions/preview", payload: capitalReductionInput(accountId) });
+    expect(previewResponse.statusCode, previewResponse.body).toBe(200);
+    const preview = previewResponse.json<CapitalReductionPreviewDto>(); expect(preview.blockers).toEqual([]);
+    const afterPreview = (await app.persistence.loadStore("user-1")).accounting;
+    expect(afterPreview.facts.tradeEvents).toEqual(before.facts.tradeEvents); expect(afterPreview.facts.cashLedgerEntries).toEqual(before.facts.cashLedgerEntries); expect(afterPreview.projections).toEqual(before.projections);
+    const posted = await app.inject({ method: "POST", url: "/portfolio/capital-reductions/confirm", payload: confirmation(preview) }); expect(posted.statusCode, posted.body).toBe(200);
+    expect(posted.json()).toMatchObject({ revision: 1, calculation: { wholeQuantity: 542, wholeCostAmount: 25418.69 } });
+    const retry = await app.inject({ method: "POST", url: "/portfolio/capital-reductions/confirm", payload: confirmation(preview) }); expect(retry.statusCode, retry.body).toBe(200); expect(retry.json().id).toBe(posted.json().id);
+    expect((await app.persistence.loadStore("user-1")).accounting.facts.capitalReductions!.actions).toHaveLength(1);
+    expect(Date.now() - started).toBeLessThan(5000);
+  }, 15000);
+  it("[single-client direct trade]: material preview proof → owner authorization commits reserved trade and exact retry without deadlock", async () => {
+    await app.persistence.upsertInstruments("user-1", [{ ticker: "SYNTH", type: "STOCK", marketCode: "TW", name: "Synthetic One Client Trade" }]);
+    const store = await app.persistence.loadStore("user-1"), accountId = store.accounts[0]!.id;
+    createTransaction(store, "user-1", { id: "synthetic-one-client-original", accountId, ticker: "SYNTH", marketCode: "TW", type: "BUY", quantity: 6, unitPrice: 100, priceCurrency: "TWD", tradeDate: "2026-01-02", commissionAmount: 0, taxAmount: 0, isDayTrade: false }); await app.persistence.saveStore(store);
+    const capital = capitalReductionInput(accountId, { confirmedWholeQuantity: 3 }); capital.announcement = { ...capital.announcement, ratioNumerator: "1", ratioDenominator: "2", repaymentPerOldShare: "10" }; await postCapitalReduction(app.persistence, capital);
+    const input = { accountId, ticker: "SYNTH", marketCode: "TW", type: "BUY", quantity: 1, unitPrice: 1, priceCurrency: "TWD", tradeDate: "2026-01-01", commissionAmount: 0, taxAmount: 0, isDayTrade: false }, started = Date.now();
+    const response = await app.inject({ method: "POST", url: "/portfolio/transactions/preview", payload: input }); expect(response.statusCode, response.body).toBe(200);
+    const preview = response.json<CapitalReductionTradePreviewDto>(); expect(preview.dependentCapitalReductions).toHaveLength(1); expect(preview.dependentCapitalReductions[0]!.after.calculation).toMatchObject({ wholeCostAmount: 455.14, fractionalCostAmount: 75.86 });
+    const payload = { ...input, capitalReductionPreviewId: preview.previewId, capitalReductionDependencyDigest: preview.capitalReductionDependencyDigest, capitalReductionConfirmationDigest: preview.confirmationDigest };
+    const posted = await app.inject({ method: "POST", url: "/portfolio/transactions", headers: { "idempotency-key": "synthetic-single-client-proof" }, payload }); expect(posted.statusCode, posted.body).toBe(200);
+    const retry = await app.inject({ method: "POST", url: "/portfolio/transactions", headers: { "idempotency-key": "synthetic-single-client-proof" }, payload }); expect(retry.statusCode, retry.body).toBe(200); expect(retry.json().id).toBe(posted.json().id);
+    expect((await app.persistence.loadStore("user-1")).accounting.facts.tradeEvents).toHaveLength(2); expect(Date.now() - started).toBeLessThan(5000);
+  }, 15000);
+  it("[single-client delegated permission]: real capability revoked before confirm → prompt403/no writes, restore capability → same reviewed action commits", async () => {
+    const { accountId } = await seedCapitalReductionHolding(app.persistence);
+    const actor = await app.persistence.resolveOrCreateUser("google", "synthetic-one-client-delegate", { email: "synthetic-one-client-delegate@example.test" }, { role: "viewer" });
+    const share = await app.persistence.createShareGrant({ ownerUserId: "user-1", granteeUserId: actor.userId, auditInput: { actorUserId: "user-1" } });
+    await app.persistence.setShareCapabilities({ shareId: share.id, capabilities: ["portfolio:mcp_read", "transaction:write"], grantedByUserId: "user-1" });
+    const headers = { "x-user-id": actor.userId, "x-user-role": "viewer", "x-context-user-id": "user-1" };
+    const previewResponse = await app.inject({ method: "POST", url: "/portfolio/capital-reductions/preview", headers, payload: capitalReductionInput(accountId) }); expect(previewResponse.statusCode, previewResponse.body).toBe(200);
+    const preview = previewResponse.json<CapitalReductionPreviewDto>(); expect(preview.blockers).toEqual([]);
+    await app.persistence.setShareCapabilities({ shareId: share.id, capabilities: ["portfolio:mcp_read"], grantedByUserId: "user-1" });
+    const before = structuredClone((await app.persistence.loadStore("user-1")).accounting), started = Date.now();
+    const denied = await app.inject({ method: "POST", url: "/portfolio/capital-reductions/confirm", headers, payload: confirmation(preview) }); expect(denied.statusCode, denied.body).toBe(403); expect(Date.now() - started).toBeLessThan(5000);
+    expect((await app.persistence.loadStore("user-1")).accounting).toEqual(before);
+    await app.persistence.setShareCapabilities({ shareId: share.id, capabilities: ["portfolio:mcp_read", "transaction:write"], grantedByUserId: "user-1" });
+    const posted = await app.inject({ method: "POST", url: "/portfolio/capital-reductions/confirm", headers, payload: confirmation(preview) }); expect(posted.statusCode, posted.body).toBe(200);
+    expect(posted.json().revisions[0].actorId).toBe(actor.userId); expect((await app.persistence.loadStore(actor.userId)).accounting.facts.tradeEvents).toHaveLength(0);
+  }, 15000);
+
 });

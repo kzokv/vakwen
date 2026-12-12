@@ -124,9 +124,11 @@ async function seedInstrument(input: {
       ticker: input.ticker,
       marketCode: input.marketCode,
       type: input.instrumentType,
+      name: input.name,
       isProvisional: false,
       lastSyncedAt: null,
     });
+  await persistence.saveStore(store);
 }
 
 async function addAccount(overrides: Partial<Store["accounts"][number]> = {}): Promise<Store["accounts"][number]> {

@@ -8,6 +8,7 @@ import type {
   CreateAiConnectorBearerResponseDto,
   McpOAuthConsentDecisionDto,
   McpOAuthConsentRequestDto,
+  McpTransactionDraftPostingPreviewDto,
   ShareCapability,
   TransactionAiInboxBadgeDto,
   TransactionDraftBatchDetailDto,
@@ -116,11 +117,19 @@ export async function deleteDraftBatch(batchId: string, expectedBatchVersion: nu
   );
 }
 
+export async function fetchDraftPostingPreview(batchId: string, rowIds: string[], expectedBatchVersion: number): Promise<McpTransactionDraftPostingPreviewDto> {
+  return postJson<McpTransactionDraftPostingPreviewDto>(
+    `/ai/transaction-drafts/${encodeURIComponent(batchId)}/posting-preview`,
+    { rowIds, expectedBatchVersion },
+  );
+}
+
 export async function confirmDraftRows(
   batchId: string,
   rows: Array<{ id: string; version: number }>,
   expectedBatchVersion: number,
   typedConfirmation?: string,
+  capitalReductionDependencyDigest?: string,
 ): Promise<DraftBatchDetail & { created: unknown[] }> {
   return postJson<DraftBatchDetail & { created: unknown[] }>(
     `/ai/transaction-drafts/${encodeURIComponent(batchId)}/confirm`,
@@ -130,6 +139,7 @@ export async function confirmDraftRows(
       expectedBatchVersion,
       idempotencyKey: buildDraftPostIdempotencyKey(batchId),
       typedConfirmation,
+      ...(capitalReductionDependencyDigest ? { capitalReductionDependencyDigest } : {}),
     },
   );
 }

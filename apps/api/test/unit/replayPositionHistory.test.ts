@@ -1,30 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { deriveEligibleQuantityFromReplayStream, replayPositionHistory } from "../../src/services/replayPositionHistory.js";
 import { MemoryPersistence } from "../../src/persistence/memory.js";
-import type { Persistence } from "../../src/persistence/types.js";
 import type { BookedTradeEvent, DividendEvent, DividendLedgerEntry, LotAllocationProjection, PositionAction } from "../../src/types/store.js";
 import type { Lot, MarketCode } from "@vakwen/domain";
 
 describe("replayPositionHistory", () => {
   it("passes marketCode through replay persistence boundaries", async () => {
-    const persistence = {
-      getTradeEventsForAccountTicker: vi.fn().mockResolvedValue([]),
-      getPositionActionsForAccountTicker: vi.fn().mockResolvedValue([]),
-      deleteLotsForAccountTicker: vi.fn().mockResolvedValue(0),
-      deleteLotAllocationsForAccountTicker: vi.fn().mockResolvedValue(0),
-      deleteTradeCashEntriesForAccountTicker: vi.fn().mockResolvedValue(0),
-      applyDividendLedgerRecompute: vi.fn().mockResolvedValue([]),
-      loadStore: vi.fn().mockResolvedValue({
-        accounting: {
-          facts: {
-            dividendLedgerEntries: [],
-          },
-        },
-        marketData: {
-          dividendEvents: [],
-        },
-      }),
-    } as unknown as Persistence;
+    // This test isolates the fold's scope forwarding; live owner commits have separate coverage.
+    const persistence = MemoryPersistence.forAccountingReplay();
+    const methods = ["getTradeEventsForAccountTicker", "getPositionActionsForAccountTicker", "deleteLotsForAccountTicker", "deleteLotAllocationsForAccountTicker", "deleteTradeCashEntriesForAccountTicker"] as const;
+    for (const method of methods) vi.spyOn(persistence, method);
 
     const summary = await replayPositionHistory(
       persistence,
@@ -43,25 +28,15 @@ describe("replayPositionHistory", () => {
   });
 
   it("preserves trade settlement rows when the caller already replaced changed entries", async () => {
-    const persistence = {
-      getTradeEventsForAccountTicker: vi.fn().mockResolvedValue([]),
-      getPositionActionsForAccountTicker: vi.fn().mockResolvedValue([]),
-      deleteLotsForAccountTicker: vi.fn().mockResolvedValue(0),
-      deleteLotAllocationsForAccountTicker: vi.fn().mockResolvedValue(0),
-      deleteTradeCashEntriesForAccountTicker: vi.fn().mockResolvedValue(0),
-      applyDividendLedgerRecompute: vi.fn().mockResolvedValue([]),
-      loadStore: vi.fn().mockResolvedValue({
-        accounting: { facts: { dividendLedgerEntries: [] } },
-        marketData: { dividendEvents: [] },
-      }),
-    } as unknown as Persistence;
+    const persistence = MemoryPersistence.forAccountingReplay();
+    const deleteCash = vi.spyOn(persistence, "deleteTradeCashEntriesForAccountTicker");
 
     await replayPositionHistory(persistence, "user-1", "acc-1", "2330", {
       marketCode: "TW",
       preserveTradeCashEntries: true,
     });
 
-    expect(persistence.deleteTradeCashEntriesForAccountTicker).not.toHaveBeenCalled();
+    expect(deleteCash).not.toHaveBeenCalled();
   });
 
   it("removes stock-dividend lots during market-scoped replay cleanup", async () => {
@@ -113,13 +88,15 @@ describe("replayPositionHistory", () => {
       makeAllocation("alloc-other-market", userId, accountId, "trade-us", "lot-pa-position-action-dle-us"),
     );
 
+    await persistence.saveStore(store);
     const deletedLots = await persistence.deleteLotsForAccountTicker(userId, accountId, "BHP", "AU");
     const deletedAllocations = await persistence.deleteLotAllocationsForAccountTicker(userId, accountId, "BHP", "AU");
 
     expect(deletedLots).toBe(2);
     expect(deletedAllocations).toBe(2);
-    expect(store.accounting.projections.lots.map((lot) => lot.id)).toEqual(["lot-pa-position-action-dle-us"]);
-    expect(store.accounting.projections.lotAllocations.map((allocation) => allocation.id)).toEqual(["alloc-other-market"]);
+    const updated = await persistence.loadStore(userId);
+    expect(updated.accounting.projections.lots.map((lot) => lot.id)).toEqual(["lot-pa-position-action-dle-us"]);
+    expect(updated.accounting.projections.lotAllocations.map((allocation) => allocation.id)).toEqual(["alloc-other-market"]);
   });
 
   it("recomputes only dividend ledger entries in the replayed market", async () => {
@@ -141,6 +118,7 @@ describe("replayPositionHistory", () => {
       makeDividendLedgerEntry(accountId, usDividendEvent.id, "dle-us", { eligibleQuantity: 20, expectedCashAmount: 30 }),
     );
 
+    await persistence.saveStore(store);
     const summary = await replayPositionHistory(
       persistence,
       userId,
@@ -195,6 +173,7 @@ describe("replayPositionHistory", () => {
       }),
     );
 
+    await persistence.saveStore(store);
     const summary = await replayPositionHistory(
       persistence,
       userId,
@@ -273,6 +252,7 @@ describe("replayPositionHistory", () => {
       }),
     );
 
+    await persistence.saveStore(store);
     const summary = await replayPositionHistory(persistence, userId, accountId, "BHP", { marketCode: "TW" });
 
     expect(summary.dividendLedgerChanges).toEqual(expect.arrayContaining([
@@ -325,6 +305,7 @@ describe("replayPositionHistory", () => {
       stockParValueCurrency: null,
     });
 
+    await persistence.saveStore(store);
     await replayPositionHistory(persistence, userId, accountId, "BHP", { marketCode: "TW" });
 
     const updatedStore = await persistence.loadStore(userId);
@@ -369,6 +350,7 @@ describe("replayPositionHistory", () => {
       source: "test",
     });
 
+    await persistence.saveStore(store);
     const summary = await replayPositionHistory(persistence, userId, accountId, "BHP", { marketCode: "TW" });
 
     expect(summary.updatedHoldings.openQuantity).toBe(5);
@@ -400,13 +382,15 @@ describe("replayPositionHistory", () => {
       makeAllocation("legacy-allocation", userId, accountId, "legacy-sell", `lot-${dividendLedgerEntry.id}`),
     );
 
+    await persistence.saveStore(store);
     const deletedLots = await persistence.deleteLotsForAccountTicker(userId, accountId, "BHP", "TW");
     const deletedAllocations = await persistence.deleteLotAllocationsForAccountTicker(userId, accountId, "BHP", "TW");
 
     expect(deletedLots).toBe(2);
     expect(deletedAllocations).toBe(1);
-    expect(store.accounting.projections.lots).toEqual([]);
-    expect(store.accounting.projections.lotAllocations).toEqual([]);
+    const updated = await persistence.loadStore(userId);
+    expect(updated.accounting.projections.lots).toEqual([]);
+    expect(updated.accounting.projections.lotAllocations).toEqual([]);
   });
 
   it("uses the action market currency for stock-dividend lots without cash-in-lieu", async () => {
@@ -419,6 +403,7 @@ describe("replayPositionHistory", () => {
       makeStockDividendAction(accountId, "BHP", "AU", "dle-au"),
     );
 
+    await persistence.saveStore(store);
     await replayPositionHistory(persistence, userId, accountId, "BHP", { marketCode: "AU" });
 
     const updatedStore = await persistence.loadStore(userId);

@@ -31,6 +31,7 @@ export interface McpAuthContext {
 }
 
 export interface McpRequestContext {
+  authorizeTransaction?:(reader:import("../persistence/types.js").TransactionAuthorizationReader)=>Promise<string>;
   auth: McpAuthContext;
   resolvedContext: McpResolvedContext;
   portfolioContextDescriptor?: {
@@ -72,6 +73,7 @@ export interface McpPolicyService {
     toolName: string,
     accessKind: AiConnectorAccessKind,
     requestedContextUserId?: string,
+    reader?: import("../persistence/types.js").TransactionAuthorizationReader,
   ): Promise<McpResolvedContext>;
 }
 
