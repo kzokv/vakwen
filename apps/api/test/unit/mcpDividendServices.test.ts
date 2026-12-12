@@ -23,7 +23,7 @@ const USER_ID = "user-1";
 let app: AppInstance;
 let actualRequest: FastifyRequest;
 const policy = new DefaultMcpPolicyService(Object.fromEntries(
-  listMcpToolDefinitions({ includeRolloutDisabled: true }).map(tool => [tool.name, tool.scope]),
+  listMcpToolDefinitions().map(tool => [tool.name, tool.scope]),
 ));
 
 function requestContext(toolName: McpToolName): McpRequestContext {
