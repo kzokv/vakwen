@@ -1,12 +1,17 @@
 "use client";
 
-import type { AccountCapitalReductionDto, CapitalReductionAnnouncementDto, CapitalReductionAnnouncementGenerationDto, CapitalReductionAnnouncementInputDto, CapitalReductionAnnouncementPreviewDto, CapitalReductionConfirmDto, CapitalReductionInputDto, CapitalReductionPreviewDto } from "@vakwen/shared-types";
+import type { AccountCapitalReductionDto, CapitalReductionAnnouncementDto, CapitalReductionAnnouncementGenerationDto, CapitalReductionAnnouncementInputDto, CapitalReductionAnnouncementPreviewDto, CapitalReductionConfirmDto, CapitalReductionHistoryDto, CapitalReductionInputDto, CapitalReductionPreviewDto } from "@vakwen/shared-types";
 import { getJson, postJson } from "../../lib/api";
 import { clearPortfolioContextRouteCaches } from "../../lib/routeDtoCache";
 
 export const CAPITAL_REDUCTION_CHANGED_EVENT = "vakwen:capital-reduction-changed";
 export interface CapitalReductionScope { accountId: string; ticker: string }
 export interface CapitalReductionList { actions: AccountCapitalReductionDto[]; announcements: CapitalReductionAnnouncementDto[]; announcementGenerations?: CapitalReductionAnnouncementGenerationDto[] }
+
+export function fetchCapitalReductionHistory(ticker: string, signal?: AbortSignal): Promise<CapitalReductionHistoryDto> {
+  const query = new URLSearchParams({ ticker });
+  return getJson<CapitalReductionHistoryDto>(`/portfolio/capital-reductions/history?${query}`, { signal });
+}
 
 export function fetchCapitalReductions(scope: CapitalReductionScope, signal?: AbortSignal): Promise<CapitalReductionList> {
   const query = new URLSearchParams({ accountId: scope.accountId, ticker: scope.ticker });

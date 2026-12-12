@@ -6,6 +6,8 @@
 
 ---
 
+> Load `POSTGRES_PASSWORD` and `REDIS_PASSWORD` from your ignored local environment file before running the commands below. Never paste real credential values into this guide.
+
 ## Quick Start
 
 ### 1. Start Postgres + Redis containers
@@ -67,8 +69,8 @@ If ports are unreachable from `localhost`, check `DOCKER_HOST` and use the host 
 ```bash
 DOCKER_IP=192.168.64.1  # adjust per step 3
 
-DB_URL="postgres://twp:62421c6c89223536a966d562c2f48e307c17630356407243d5199c9ca2784a2a@${DOCKER_IP}:5732/tw_portfolio" \
-REDIS_URL="redis://:d2395eea11d012e6de66290550fc6b0db90c13c71483fbb2ae7415c3b3f685b5@${DOCKER_IP}:6679" \
+DB_URL="postgres://twp:${POSTGRES_PASSWORD}@${DOCKER_IP}:5732/tw_portfolio" \
+REDIS_URL="redis://:${REDIS_PASSWORD}@${DOCKER_IP}:6679" \
 PERSISTENCE_BACKEND=postgres \
 AUTH_MODE=dev_bypass \
 API_PORT=4100 \
@@ -136,7 +138,7 @@ curl -s -X POST http://localhost:4100/backfill/retry \
 ### 6. Inspect pg-boss job state
 
 ```bash
-PGPASSWORD=62421c6c89223536a966d562c2f48e307c17630356407243d5199c9ca2784a2a \
+PGPASSWORD="${POSTGRES_PASSWORD}" \
 docker exec twp-local-postgres psql -U twp -d tw_portfolio -c "
 SELECT id, name, state, retry_count,
   LEFT(output::text, 300) as output_snippet
@@ -151,7 +153,7 @@ ORDER BY created_on DESC LIMIT 10;
 ### 7. Inspect market data tables
 
 ```bash
-PGPASSWORD=62421c6c89223536a966d562c2f48e307c17630356407243d5199c9ca2784a2a \
+PGPASSWORD="${POSTGRES_PASSWORD}" \
 docker exec twp-local-postgres psql -U twp -d tw_portfolio -c "
 -- Instrument catalog status
 SELECT ticker, name, instrument_type, bars_backfill_status, last_synced_at
@@ -345,7 +347,7 @@ This starts Postgres (5732), Redis (6679), API (4300), and Web (3300) as Docker 
 
 ```bash
 # Reset a specific instrument's backfill status
-PGPASSWORD=62421c6c89223536a966d562c2f48e307c17630356407243d5199c9ca2784a2a \
+PGPASSWORD="${POSTGRES_PASSWORD}" \
 docker exec twp-local-postgres psql -U twp -d tw_portfolio -c "
 UPDATE market_data.instruments SET bars_backfill_status = 'failed' WHERE ticker = '0056';
 DELETE FROM pgboss.job WHERE name = 'finmind-backfill' AND state IN ('retry', 'active', 'created');

@@ -4,10 +4,16 @@ vi.mock("../../../lib/api", () => ({ getJson: vi.fn(), postJson: vi.fn() }));
 vi.mock("../../../lib/routeDtoCache", () => ({ clearPortfolioContextRouteCaches: vi.fn() }));
 import { getJson, postJson } from "../../../lib/api";
 import { clearPortfolioContextRouteCaches } from "../../../lib/routeDtoCache";
-import { confirmCapitalReduction, fetchCapitalReductions, retryCapitalReductionGeneration, previewCapitalReductionAnnouncement, confirmCapitalReductionAnnouncement, retryCapitalReductionAnnouncementGeneration } from "../../../features/capital-reduction/service";
+import { confirmCapitalReduction, fetchCapitalReductionHistory, fetchCapitalReductions, retryCapitalReductionGeneration, previewCapitalReductionAnnouncement, confirmCapitalReductionAnnouncement, retryCapitalReductionAnnouncementGeneration } from "../../../features/capital-reduction/service";
 
 describe("capital reduction service", () => {
   afterEach(() => vi.clearAllMocks());
+  it("ticker overview: load history → request the whole portfolio with an abort signal", async () => {
+    const { signal } = new AbortController();
+    vi.mocked(getJson).mockResolvedValue({ events: [] });
+    await expect(fetchCapitalReductionHistory("SYN TH", signal)).resolves.toEqual({ events: [] });
+    expect(getJson).toHaveBeenCalledWith("/portfolio/capital-reductions/history?ticker=SYN+TH", { signal });
+  });
   it("account holding: load history → send singular encoded scope", async () => {
     vi.mocked(getJson).mockResolvedValue({ actions: [], announcements: [] });
     await fetchCapitalReductions({ accountId: "synthetic/account", ticker: "SYN TH" });

@@ -267,3 +267,15 @@ export interface CapitalReductionSourceMutationPreviewDto extends CapitalReducti
     blockingReason:"cash_in_lieu_required"|null;
   };
 }
+
+
+export interface CapitalReductionHistoryEventDto {
+  eventId: string;
+  conversionDate: string;
+  preConversionShares: number;
+  oldShareClose: { price: number; tradingDate: string } | null;
+}
+
+export interface CapitalReductionHistoryDto {
+  events: CapitalReductionHistoryEventDto[];
+}

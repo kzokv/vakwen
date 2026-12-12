@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { APIRequestContext } from "@playwright/test";
-import type { AccountCapitalReductionDto, CapitalReductionInputDto, CapitalReductionPreviewDto, CapitalReductionTradePreviewDto, PostedTransactionMutationPreviewDto } from "@vakwen/shared-types";
+import type { AccountCapitalReductionDto, CapitalReductionAnnouncementPreviewDto, CapitalReductionInputDto, CapitalReductionPreviewDto, CapitalReductionTradePreviewDto, PostedTransactionMutationPreviewDto } from "@vakwen/shared-types";
 import { Step } from "@vakwen/test-framework/decorators";
 import { BaseArrange } from "@vakwen/test-framework/mixins";
 import { apiUrl } from "../../utils/url.js";
@@ -39,6 +39,18 @@ export class CapitalReductionReviewArrange extends BaseArrange {
   async canonical(ticker: string, userId = this.uid): Promise<void> {
     await this.json("/__e2e/seed-instruments", "POST", { instruments: [{ ticker, name: "Synthetic Sequential Stock", instrumentType: "STOCK", marketCode: "TW", barsBackfillStatus: "ready" }] }, userId);
     await this.json("/__e2e/seed-daily-bars", "POST", { bars: [{ ticker, marketCode: "TW", barDate: "2026-01-30", open: 31, high: 31, low: 31, close: 31, volume: 1000 }, { ticker, marketCode: "TW", barDate: "2026-03-20", open: 60.25, high: 60.25, low: 60.25, close: 60.25, volume: 1000 }] }, userId);
+  }
+  @Step()
+  async publishHistoryAnnouncement(ticker: string, version: number, suspensionStartDate: string): Promise<void> {
+    const { accountId, announcement } = eventInput(ticker, "A");
+    const preview = await this.json<CapitalReductionAnnouncementPreviewDto>(
+      "/portfolio/capital-reductions/announcements/preview", "POST",
+      { accountId, announcement: { ...announcement, version, suspensionStartDate }, reason: "Synthetic close evidence" },
+    );
+    if (preview.blockers.length) throw new Error(`Announcement blocked: ${JSON.stringify(preview.blockers)}`);
+    const { previewId, fingerprint, confirmationDigest, confirmationSummary } = preview;
+    await this.json("/portfolio/capital-reductions/announcements/confirm", "POST",
+      { previewId, fingerprint, confirmationDigest, confirmationSummary, confirmed: true });
   }
   @Step()
   async postAction(input: CapitalReductionInputDto, userId = this.uid): Promise<AccountCapitalReductionDto> {

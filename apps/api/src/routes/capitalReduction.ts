@@ -1,6 +1,7 @@
 import { Env } from "@vakwen/config";
 import { MemoryPersistence } from "../persistence/memory.js";
 import { armCapitalReductionGenerationFailure } from "../services/capitalReductionGenerationControl.js";
+import { listCapitalReductionHistory } from "../services/capitalReductionHistory.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { resolveUserId } from "./registerRoutes.js";
@@ -47,6 +48,11 @@ export function registerCapitalReductionRoutes(app: FastifyInstance): void {
       return { armed: true, actionId: action.id, revision: action.revision };
     });
   }
+  app.get("/portfolio/capital-reductions/history", async (req) => {
+    const { ticker } = z.object({ ticker: z.string().trim().min(1).max(32) }).strict().parse(req.query);
+    return listCapitalReductionHistory(app.persistence, capitalReductionRequestContext(app, req, false), ticker, undefined,
+      (err, eventId) => req.log.warn({ err, ticker, eventId }, "capital_reduction_history_close_unavailable"));
+  });
   app.get("/portfolio/capital-reductions", async (req) => {
     const query = z.object({ accountId: z.string().optional(), ticker: z.string().optional() }).parse(req.query);
     return listCapitalReductions(app.persistence, capitalReductionRequestContext(app, req, false), query.accountId, query.ticker);
