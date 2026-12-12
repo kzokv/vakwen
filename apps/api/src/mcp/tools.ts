@@ -12,6 +12,8 @@ import {
 import { unrealizedPnlAnalysisMcpInputSchema } from "../services/unrealizedPnlAnalysis.js";
 import { bookedChargeFieldSchema } from "../validation/bookedCharge.js";
 import {
+  researchFinancialStatementsQuerySchema,
+  researchFinancialStatementsToolOutputSchema,
   researchIdentityToolOutputSchema,
   researchIdentityQuerySchema,
   researchMonthlyRevenueQuerySchema,
@@ -265,6 +267,41 @@ export const mcpDraftCandidateSchema = z.object({
 }).strict();
 
 const toolDefinitions = {
+  get_research_manifest: {
+    description: "Return the unpaginated availability status of the eleven canonical Taiwan research datasets for one immutable listing and fixed temporal context. Reads the canonical store only.",
+    inputSchema: researchQuerySchema,
+    outputSchema: researchManifestToolOutputSchema,
+    scope: "research:read" as const,
+    accessKind: "read" as const,
+  },
+  get_research_identity: {
+    description: "Return canonical Taiwan issuer, security, effective-dated listing, eligibility, identity observations, provenance, and paginated identity history. Reads the canonical store only.",
+    inputSchema: researchIdentityQuerySchema,
+    outputSchema: researchIdentityToolOutputSchema,
+    scope: "research:read" as const,
+    accessKind: "read" as const,
+  },
+  get_price_series: {
+    description: "Return canonical Taiwan authoritative price-series sessions, freshness, basis policy, and derived metrics for one immutable listing and fixed temporal context. Reads the canonical store only.",
+    inputSchema: researchPriceSeriesQuerySchema,
+    outputSchema: researchPriceSeriesToolOutputSchema,
+    scope: "research:read" as const,
+    accessKind: "read" as const,
+  },
+  get_monthly_revenue: {
+    description: "Return authoritative MOPS monthly revenue source facts, derived trend metrics with lineage, freshness gating, and cursor pagination for one immutable listing and fixed temporal context. Reads the canonical store only.",
+    inputSchema: researchMonthlyRevenueQuerySchema,
+    outputSchema: researchMonthlyRevenueToolOutputSchema,
+    scope: "research:read" as const,
+    accessKind: "read" as const,
+  },
+  get_financial_statements: {
+    description: "Return authoritative MOPS XBRL financial-statement filing periods, source facts, typed quality states, and derived outcomes for one immutable listing and fixed temporal context. Reads the canonical store only.",
+    inputSchema: researchFinancialStatementsQuerySchema,
+    outputSchema: researchFinancialStatementsToolOutputSchema,
+    scope: "research:read" as const,
+    accessKind: "read" as const,
+  },
   retry_capital_reduction_announcement_generation: {
     description: "Retry durable historical regeneration for one registered source-announcement version and owned account. This does not post a financial action.",
     inputSchema: z.object({ ...mcpSharedInputShape,accountId:z.string().min(1),eventId:z.string().min(1),version:z.number().int().positive() }).strict(),
@@ -299,34 +336,6 @@ const toolDefinitions = {
     description: "Retry failed or stale historical snapshot regeneration for a posted account capital reduction.",
     inputSchema: z.object({ ...mcpSharedInputShape, actionId: z.string().min(1) }).strict(),
     scope: "transaction:write" as const, accessKind: "write" as const,
-  },
-  get_research_manifest: {
-    description: "Return the unpaginated availability status of the eleven canonical Taiwan research datasets for one immutable listing and fixed temporal context. Reads the canonical store only.",
-    inputSchema: researchQuerySchema,
-    outputSchema: researchManifestToolOutputSchema,
-    scope: "research:read" as const,
-    accessKind: "read" as const,
-  },
-  get_research_identity: {
-    description: "Return canonical Taiwan issuer, security, effective-dated listing, eligibility, identity observations, provenance, and paginated identity history. Reads the canonical store only.",
-    inputSchema: researchIdentityQuerySchema,
-    outputSchema: researchIdentityToolOutputSchema,
-    scope: "research:read" as const,
-    accessKind: "read" as const,
-  },
-  get_price_series: {
-    description: "Return canonical Taiwan authoritative price-series sessions, freshness, basis policy, and derived metrics for one immutable listing and fixed temporal context. Reads the canonical store only.",
-    inputSchema: researchPriceSeriesQuerySchema,
-    outputSchema: researchPriceSeriesToolOutputSchema,
-    scope: "research:read" as const,
-    accessKind: "read" as const,
-  },
-  get_monthly_revenue: {
-    description: "Return authoritative MOPS monthly revenue source facts, derived trend metrics with lineage, freshness gating, and cursor pagination for one immutable listing and fixed temporal context. Reads the canonical store only.",
-    inputSchema: researchMonthlyRevenueQuerySchema,
-    outputSchema: researchMonthlyRevenueToolOutputSchema,
-    scope: "research:read" as const,
-    accessKind: "read" as const,
   },
   get_portfolio_overview: {
     description: `Return descriptive portfolio overview data with the user's default locale and reporting currency unless overridden. ${adviceBoundary}`,
@@ -1361,6 +1370,7 @@ export function listMcpToolDefinitions(options: {
         || tool.name === "get_research_identity"
         || tool.name === "get_price_series"
         || tool.name === "get_monthly_revenue"
+        || tool.name === "get_financial_statements"
       ) {
         return includeRolloutDisabled || researchScopeAcquisitionAllowed();
       }
