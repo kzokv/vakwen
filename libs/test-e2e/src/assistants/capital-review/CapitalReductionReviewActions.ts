@@ -8,6 +8,10 @@ export class CapitalReductionReviewActions extends AppBaseActions {
   declare protected readonly _instance: CapitalReductionReviewPage;
   private get el() { return this._instance.elements; }
   @Step()
+  async markRegion(id: string): Promise<void> {
+    await this.el.testId(id).evaluate(element => element.setAttribute("data-e2e-region-mark", "retained"));
+  }
+  @Step()
   async navigate(path: string): Promise<void> { await this.mxNavigateToRoute(path, TestEnv.appBaseUrl); }
   @Step()
   async openCapital(ticker: string): Promise<void> { await this.navigate(`/tickers/${ticker}?marketCode=TW&accountId=acc-1`); await this.mxClick(this.el.testId("capital-reduction-open")); }

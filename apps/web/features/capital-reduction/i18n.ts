@@ -36,3 +36,25 @@ const zhTW: CapitalReductionCopy = {
 
 export function getCapitalReductionCopy(locale: LocaleCode): CapitalReductionCopy { return locale === "zh-TW" ? zhTW : en; }
 export type { CapitalReductionCopy };
+
+const historyEn = {
+  title: "Capital reduction history",
+  conversionDate: "Conversion date",
+  preConversionShares: "Shares before conversion",
+  oldShareClose: "Last unadjusted old-share close",
+  tradingDate: "Trading date",
+  closeUnavailable: "Closing price unavailable",
+};
+
+const historyZhTW: typeof historyEn = {
+  title: "減資歷史",
+  conversionDate: "換股生效日期",
+  preConversionShares: "換股前持股",
+  oldShareClose: "舊股最後未還原收盤價",
+  tradingDate: "交易日期",
+  closeUnavailable: "收盤價無法取得",
+};
+
+export function getCapitalReductionHistoryCopy(locale: LocaleCode): typeof historyEn {
+  return locale === "zh-TW" ? historyZhTW : historyEn;
+}

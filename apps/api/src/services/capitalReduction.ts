@@ -279,14 +279,14 @@ export async function previewCapitalReductionAnnouncement(persistence: Persisten
   });
 }
 export async function confirmCapitalReductionAnnouncement(persistence: Persistence, context: CapitalReductionContext, confirmation: CapitalReductionConfirmDto): Promise<CapitalReductionAnnouncementDto> {
-  return persistence.withTransactionWriteLock(context.ownerUserId, async(writer) => {
+  const result = await persistence.withTransactionWriteLock(context.ownerUserId, async(writer) => {
     const access = await context.authorize(writer);
     const store = structuredClone(await writer.loadStore(context.ownerUserId));
     const record = state(store).announcementPreviews?.find((row) => row.actorId===context.actorId && row.preview.previewId===confirmation.previewId);
     if (!record) throw routeError(404,"capital_reduction_preview_not_found","Announcement preview not found");
     const preview = record.preview;
     if (confirmation.confirmed!==true || confirmation.fingerprint!==preview.fingerprint || confirmation.confirmationDigest!==preview.confirmationDigest || confirmation.confirmationSummary!==preview.confirmationSummary || record.accessDigest!==access) throw routeError(409,"capital_reduction_confirmation_mismatch","Confirm the exact announcement preview");
-    if (record.result) return record.result;
+    if (record.result) return { terms: record.result };
     if (Date.parse(preview.expiresAt)<=Date.now() || await accountingDigest(writer,store)!==record.accountingDigest) throw routeError(409,"capital_reduction_preview_stale","Request a new announcement preview after accounting or access changes");
     if (preview.blockers.length) throw routeError(409,"capital_reduction_blocked","Resolve announcement identity blockers before confirmation");
     assertScope(store,{...preview.input,ticker:preview.input.announcement.ticker});
@@ -299,8 +299,14 @@ export async function confirmCapitalReductionAnnouncement(persistence: Persisten
       if (!generations.some((entry) => entry.accountId===account.id && entry.eventId===terms.eventId && entry.version===terms.version)) generations.push({accountId:account.id,eventId:terms.eventId,version:terms.version,generation:{status:"stale",fromDate:[terms.suspensionStartDate,terms.conversionDate].sort()[0],updatedAt:new Date().toISOString(),retryable:true}});
     }
     await writer.saveCapitalReductionStore(context.ownerUserId,store);
-    return record.result;
+    return { terms: record.result, publishedByAccountId: preview.input.accountId };
   });
+  if (result.publishedByAccountId) {
+    const { eventId, ticker } = result.terms;
+    await context.publish?.({ accountId: result.publishedByAccountId, ticker, actionId: eventId,
+      generationStatus: "published", kind: "announcement" }).catch(() => undefined);
+  }
+  return result.terms;
 }
 
 export async function retryCapitalReductionAnnouncementGeneration(persistence: Persistence, context: CapitalReductionContext, accountId: string, eventId: string, version: number) {
