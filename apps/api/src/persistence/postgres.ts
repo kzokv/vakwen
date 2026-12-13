@@ -11291,7 +11291,15 @@ export class PostgresPersistence implements Persistence {
     const client = transactionClient ?? await this.pool.connect();
     const ownsTransaction = transactionClient === undefined;
     try {
-      if (ownsTransaction) await client.query("BEGIN");
+      if (ownsTransaction) {
+        await client.query("BEGIN");
+        // Transaction writers already hold this lock. Standalone postings must also
+        // serialize with trades that replace accounting facts from a snapshot.
+        await client.query(
+          `SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))`,
+          [userId],
+        );
+      }
 
       const existingDividendLedgerEntry = await client.query<{ posting_status: string }>(
         `SELECT posting_status
