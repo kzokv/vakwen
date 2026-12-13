@@ -44,6 +44,9 @@ export default createPlaywrightConfig({
     },
   ],
   apiEnvOverrides: {
+    // Independent scenarios reuse fixture identities on one API process.
+    // Keep quota enforcement active without accumulating a minute of cross-test traffic.
+    RATE_LIMIT_WINDOW_MS: "1000",
     DEMO_MODE_ENABLED: "true",
     PERSISTENCE_BACKEND: "memory",
     GOOGLE_CLIENT_ID: TestEnv.oauth.clientId,

@@ -17,6 +17,9 @@ export default createPlaywrightConfig({
   // /share/:token pollutes the bucket and breaks the rate-limit test.
   workers: 1,
   apiEnvOverrides: {
+    // Independent scenarios reuse fixture identities on one API process.
+    // Keep quota enforcement active without accumulating a minute of cross-test traffic.
+    RATE_LIMIT_WINDOW_MS: "1000",
     DEMO_MODE_ENABLED: "true",
     PERSISTENCE_BACKEND: "memory",
     GOOGLE_CLIENT_ID: TestEnv.oauth.clientId,
@@ -31,9 +34,5 @@ export default createPlaywrightConfig({
     AU_CATALOG_PROVIDER_MOCK: "true",
     KR_PROVIDER_MOCK: "true",
     KR_CATALOG_PROVIDER_MOCK: "true",
-    // HTTP tests run many mutations per minute from one IP + "anonymous" user
-    // (e.g. POST /__e2e/oauth-session for every testUser fixture). The default
-    // 120/min cap trips under the full suite; bump for tests only.
-    RATE_LIMIT_MAX_MUTATIONS: "5000",
   },
 });
