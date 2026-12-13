@@ -30,6 +30,7 @@ interface RequestAuthContext {
 
 declare module "fastify" {
   interface FastifyInstance {
+    requestQuota: import("../lib/requestQuota.js").RequestQuota;
     persistence: Persistence;
     eventBus: BufferedEventBus;
     oauthConfig: GoogleOAuthConfig | null;

@@ -13,28 +13,6 @@ import type {
 import { connectorGroupForScope } from "../services/mcpConnectorLifecycle.js";
 import { getMcpClientByLegacyProvider } from "./clientRegistry.js";
 
-const READ_LIMIT = { windowMs: 60_000, max: 120 };
-const MUTATION_LIMIT = { windowMs: 60_000, max: 60 };
-const RATE_BUCKET_PRUNE_INTERVAL_MS = 60_000;
-
-interface RateBucket {
-  count: number;
-  windowStartedAt: number;
-  expiresAt: number;
-}
-
-const rateBuckets = new Map<string, RateBucket>();
-let nextRateBucketPruneAt = 0;
-
-export function resetMcpRateLimitBucketsForTest(): void {
-  rateBuckets.clear();
-  nextRateBucketPruneAt = 0;
-}
-
-export function getMcpRateLimitBucketCountForTest(): number {
-  return rateBuckets.size;
-}
-
 export function scopesForToolAccess(
   accessKind: AiConnectorAccessKind,
   toolName: string,
@@ -47,20 +25,6 @@ export function scopesForToolAccess(
   return [toolScope];
 }
 
-function limitsForAccessKind(accessKind: AiConnectorAccessKind) {
-  return accessKind === "read" ? READ_LIMIT : MUTATION_LIMIT;
-}
-
-function pruneExpiredRateBuckets(now: number): void {
-  if (now < nextRateBucketPruneAt) return;
-  nextRateBucketPruneAt = now + RATE_BUCKET_PRUNE_INTERVAL_MS;
-  for (const [key, bucket] of rateBuckets) {
-    if (bucket.expiresAt <= now) {
-      rateBuckets.delete(key);
-    }
-  }
-}
-
 function requireAnyScope(auth: McpAuthContext, scopes: readonly AiConnectorScope[]): void {
   if (!scopes.some((scope) => auth.scopes.includes(scope))) {
     throw routeError(403, "mcp_scope_denied", `MCP scope ${scopes.join(" or ")} is not enabled for this connection`);
@@ -69,39 +33,6 @@ function requireAnyScope(auth: McpAuthContext, scopes: readonly AiConnectorScope
 
 export function assertMcpScopesGranted(auth: McpAuthContext, scopes: readonly AiConnectorScope[]): void {
   requireAnyScope(auth, scopes);
-}
-
-function rateLimitKey(
-  auth: McpAuthContext,
-  accessKind: AiConnectorAccessKind,
-  resolvedContext: McpResolvedContext,
-  sourceIp: string | undefined,
-): string {
-  const connectionKey = auth.connection?.id ?? auth.clientId;
-  const contextKey = accessKind === "read" ? resolvedContext.portfolioContextUserId : "mutation";
-  return `${connectionKey}:${auth.sessionUserId}:${contextKey}:${accessKind}:${sourceIp ?? "unknown"}`;
-}
-
-function enforceRateLimit(
-  auth: McpAuthContext,
-  accessKind: AiConnectorAccessKind,
-  resolvedContext: McpResolvedContext,
-  sourceIp: string | undefined,
-): void {
-  const key = rateLimitKey(auth, accessKind, resolvedContext, sourceIp);
-  const limits = limitsForAccessKind(accessKind);
-  const now = Date.now();
-  pruneExpiredRateBuckets(now);
-  const existing = rateBuckets.get(key);
-  if (!existing || now - existing.windowStartedAt >= limits.windowMs) {
-    rateBuckets.set(key, { count: 1, windowStartedAt: now, expiresAt: now + limits.windowMs });
-    return;
-  }
-  existing.count += 1;
-  rateBuckets.set(key, existing);
-  if (existing.count > limits.max) {
-    throw routeError(429, "mcp_rate_limited", "MCP rate limit exceeded");
-  }
 }
 
 async function resolveSharedContext(
@@ -166,7 +97,7 @@ export class DefaultMcpPolicyService implements McpPolicyService {
 
   async assertToolAccess(
     app: FastifyInstance,
-    req: FastifyRequest,
+    _req: FastifyRequest,
     auth: McpAuthContext,
     toolName: string,
     accessKind: AiConnectorAccessKind,
@@ -192,9 +123,7 @@ export class DefaultMcpPolicyService implements McpPolicyService {
       }
     }
     if (toolName === "get_profile") {
-      const context = await resolveSharedContext(app, auth.sessionUserId, undefined);
-      enforceRateLimit(auth, accessKind, context, req.ip);
-      return context;
+      return resolveSharedContext(app, auth.sessionUserId, undefined);
     }
     const group = connectorGroupForScope(toolScope);
     if (auth.authMode === "bearer" && !settings.bearerFallback.allowedToolGroups.includes(group)) {
@@ -207,7 +136,6 @@ export class DefaultMcpPolicyService implements McpPolicyService {
     requireAnyScope(auth, requiredScopes);
     const resolvedContext = await resolveSharedContext(app, auth.sessionUserId, requestedContextUserId, reader);
     requireShareCapability(resolvedContext, requiredScopes);
-    enforceRateLimit(auth, accessKind, resolvedContext, req.ip);
     return resolvedContext;
   }
 }

@@ -26,6 +26,9 @@ export default createPlaywrightConfig({
   retries: 1,
   videoMode: "off",
   apiEnvOverrides: {
+    // Independent scenarios reuse fixture identities on one API process.
+    // Keep quota enforcement active without accumulating a minute of cross-test traffic.
+    RATE_LIMIT_WINDOW_MS: "1000",
     AU_PROVIDER_MOCK: "true",
     AU_CATALOG_PROVIDER_MOCK: "true",
     KR_PROVIDER_MOCK: "true",

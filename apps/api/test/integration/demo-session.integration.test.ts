@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
 import type { GoogleOAuthConfig } from "../../src/auth/googleOAuth.js";
 import { verifySessionCookie } from "../../src/auth/googleOAuth.js";
-import { _resetDemoRateBuckets } from "../../src/routes/registerRoutes.js";
 
 vi.mock("@vakwen/config", async (importOriginal) => {
   const original = await importOriginal<typeof import("@vakwen/config")>();
@@ -23,7 +22,6 @@ describe("POST /auth/demo/start", () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
 
   beforeEach(async () => {
-    _resetDemoRateBuckets();
     app = await buildApp({
       persistenceBackend: "memory",
       oauthConfig: testOAuthConfig,
@@ -150,7 +148,6 @@ describe("POST /__e2e/demo-session", () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
 
   beforeEach(async () => {
-    _resetDemoRateBuckets();
     app = await buildApp({
       persistenceBackend: "memory",
       oauthConfig: testOAuthConfig,

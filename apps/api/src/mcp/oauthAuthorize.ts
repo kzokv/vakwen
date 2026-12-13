@@ -194,12 +194,14 @@ export async function handleMcpOAuthAuthorize(
     const { hydrateAuthContext } = await import("../routes/registerRoutes.js");
     await hydrateAuthContext(app, req);
   } catch {
+    await app.requestQuota.check(req, "read");
     return reply.redirect(`${app.appBaseUrl}/login?returnTo=${encodeURIComponent(returnTo)}`, 302);
   }
   if (!req.authContext) {
     return reply.redirect(`${app.appBaseUrl}/login?returnTo=${encodeURIComponent(returnTo)}`, 302);
   }
 
+  await app.requestQuota.check(req, "credential", req.authContext.sessionUserId);
   let query: z.infer<typeof authorizeQuerySchema>;
   try {
     query = authorizeQuerySchema.parse(rawQuery);

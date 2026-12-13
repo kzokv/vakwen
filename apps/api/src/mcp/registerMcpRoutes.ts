@@ -158,6 +158,7 @@ interface RegisterMcpRoutesOptions {
 interface PendingToolRequestContext {
   auth: Awaited<ReturnType<McpAuthService["authenticateRequest"]>> | null;
   authError?: unknown;
+  quotaExceeded: boolean;
   requestId: string;
   sourceIp: string | null;
   userAgent: string | null;
@@ -353,6 +354,9 @@ export async function registerMcpRoutes(
     const tool = getMcpToolDefinition(toolName);
     const pending = extractPendingContext(extra);
     if (!pending) throw new Error("Missing MCP request context");
+    if (pending.quotaExceeded) {
+      return buildToolErrorResult(routeError(429, "mcp_rate_limited", "MCP rate limit exceeded"));
+    }
     if (!pending.auth) {
       const description = pending.authError instanceof Error
         ? pending.authError.message
@@ -1124,6 +1128,20 @@ export async function registerMcpRoutes(
     return server;
   };
 
+  // Access scopes alone do not describe effects. Some read-only lookups
+  // require draft/write permissions. Persisted previews stay write-class.
+  const readTools = new Set<string>([
+    ...listMcpToolDefinitions().filter(tool => tool.annotations.readOnlyHint).map(tool => tool.name),
+    "list_accounts", "list_account_names", "get_account_manager_component",
+    "preview_create_account_by_name", "preview_update_account_by_name",
+    "preview_soft_delete_account_by_name", "preview_restore_account_by_name",
+    "get_transaction_draft_template", "list_draftable_account_names",
+    "preflight_transaction_draft_candidates", "preflight_transaction_draft_candidates_by_name",
+    "list_transaction_draft_batches", "list_transaction_draft_batches_by_name",
+    "get_transaction_draft_batch", "get_transaction_draft_batch_by_name", "show_transaction_draft_batch_by_name",
+    "preview_update_dividend_reconciliation",
+  ] satisfies McpToolName[]);
+
   const handleMcpRequest = async (req: FastifyRequest, reply: FastifyReply) => {
     let tokenContext: Awaited<ReturnType<McpAuthService["authenticateRequest"]>> | undefined;
     let tokenAuthError: unknown;
@@ -1133,6 +1151,7 @@ export async function registerMcpRoutes(
       try {
         tokenContext = await authService.authenticateRequest(app, req);
       } catch (error) {
+        await app.requestQuota.check(req, "read");
         await recordMcpAuthenticationFailure(app, req, error, getRequestId(req));
         if (isToolCall) {
           tokenAuthError = error;
@@ -1141,6 +1160,22 @@ export async function registerMcpRoutes(
           throw error;
         }
       }
+    }
+
+    // The SDK can dispatch multiple calls in one batch. Never authorize a
+    // whole batch using the effect or quota of just one request.
+    if (Array.isArray(req.body)) {
+      return reply.code(400).send({ error: "mcp_batch_unsupported" });
+    }
+    const name = (req.body as { params?: { name?: unknown } } | undefined)?.params?.name;
+    const readOnly = !isToolCall || (typeof name === "string" && readTools.has(name));
+    let quotaExceeded = false;
+    try {
+      if (!tokenAuthError) await app.requestQuota.check(req, readOnly ? "read" : "write", tokenContext?.sessionUserId);
+    } catch (error) {
+      if (!isToolCall || !(error instanceof Error) || !("statusCode" in error) || error.statusCode !== 429) throw error;
+      // Keep the existing structured MCP tool error for exhausted quotas.
+      quotaExceeded = true;
     }
 
     const sessionIdHeader = req.headers["mcp-session-id"];
@@ -1181,6 +1216,7 @@ export async function registerMcpRoutes(
           pendingContext: {
             auth: tokenContext ?? null,
             authError: tokenAuthError,
+            quotaExceeded,
             requestId: getRequestId(req),
             sourceIp: req.ip ?? null,
             userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null,
