@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MIN_NODE_VERSION="24.13.0"
+MIN_NODE_VERSION="24.24.0"
 
 cd "$ROOT_DIR"
 

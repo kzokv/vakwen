@@ -1,3 +1,4 @@
+import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { capitalReductionInputSchema, capitalReductionConfirmSchema, capitalReductionAnnouncementInputSchema } from "../validation/capitalReduction.js";
 import { z } from "zod";
 import {
@@ -78,7 +79,6 @@ const reportScopeSchema = z.enum(REPORT_SCOPES);
 const reportCurrencyModeSchema = z.enum(REPORT_CURRENCY_MODES);
 const adminCalendarMarketCodeSchema = z.enum(["TW", "US", "AU", "KR", "JP"]);
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const isoDateTimeSchema = z.string().datetime({ offset: true });
 const importSourceTypeSchema = z.enum(["csv", "image", "pdf"]);
 const portfolioSelectorSchema = z.object({
   label: z.string().trim().min(1).max(120),
@@ -219,9 +219,11 @@ const postedTransactionMutationPreviewQuerySchema = z.object({
   status: z.enum(["changed", "deleted", "unchanged", "warning", "blocked"]).optional(),
 }).strict();
 
+const draftRecordTypeSchema = z.enum(["trade", "unsupported"]);
+
 export const mcpDraftCandidateSchema = z.object({
   rowNumber: z.number().int().positive(),
-  recordType: z.enum(["trade", "unsupported"]).default("trade"),
+  recordType: draftRecordTypeSchema.default("trade"),
   accountId: userScopedIdSchema.optional(),
   accountName: accountNameSchema.optional(),
   type: z.enum(["BUY", "SELL"]).optional(),
@@ -241,6 +243,12 @@ export const mcpDraftCandidateSchema = z.object({
   sourceSnippet: z.string().trim().max(500).optional(),
   sourceMetadata: candidateSourceMetadataSchema.optional(),
 }).strict();
+
+// Keep a missing record type out of an edit. Zod applies inner defaults to optional object fields.
+const mcpDraftRowPatchSchema = mcpDraftCandidateSchema
+  .omit({ rowNumber: true })
+  .extend({ recordType: draftRecordTypeSchema })
+  .partial();
 
 const toolDefinitions = {
   retry_capital_reduction_announcement_generation: {
@@ -586,7 +594,7 @@ const toolDefinitions = {
         sourceType: z.enum(["official_source", "manual_ai_assisted"]).optional(),
         label: z.string().trim().min(1).max(200).nullable().optional(),
         sourceUrl: z.string().trim().url().nullable().optional(),
-        retrievedAt: z.string().datetime({ offset: true }),
+        retrievedAt: isoDateTimeSchema,
         coverage: z.object({
           scope: z.literal("full_year"),
           evidence: z.string().trim().min(1).max(500),
@@ -951,7 +959,7 @@ const toolDefinitions = {
       rows: z.array(z.object({
         rowId: userScopedIdSchema,
         expectedVersion: z.number().int().positive(),
-        patch: mcpDraftCandidateSchema.omit({ rowNumber: true }).partial(),
+        patch: mcpDraftRowPatchSchema,
       })).min(1).max(200),
     }),
     scope: "transaction_draft:edit" as const,
@@ -965,7 +973,7 @@ const toolDefinitions = {
       batchLabel: batchLabelSchema,
       rows: z.array(z.object({
         rowNumber: z.number().int().positive(),
-        patch: mcpDraftCandidateSchema.omit({ rowNumber: true, accountId: true }).partial(),
+        patch: mcpDraftRowPatchSchema.omit({ accountId: true }),
       }).strict()).min(1).max(200),
       confirmationSummary: confirmationSummarySchema.optional(),
       confirmationDigest: confirmationDigestSchema.optional(),

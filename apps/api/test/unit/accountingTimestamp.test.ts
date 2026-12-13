@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "zod";
+import { isoDateTimeSchema } from "../../src/validation/isoDateTime.js";
 import { normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp, compareAccountingTimestamps } from "../../src/services/accountingTimestamp.js";
 import { MemoryPersistence } from "../../src/persistence/memory.js";
 import { commitPositionReplay } from "../../src/services/replayPositionHistory.js";
@@ -53,7 +53,9 @@ describe("accounting timestamp precision", () => {
   });
 
   it("preserves accepted public datetime spellings with omitted seconds or finer fractions", () => {
-    const input = z.string().datetime({ offset: true });
+    const input = isoDateTimeSchema;
+    expect(input.parse("2026-02-06T08:30+0800")).toBe("2026-02-06T08:30+0800");
+    expect(input.safeParse("2026-02-30T08:30Z").success).toBe(false);
     const minute = input.parse("2026-02-06T08:30+08:00");
     const earlier = input.parse("2026-02-06T00:30:00.1234567891Z");
     const later = input.parse("2026-02-06T00:30:00.1234567892Z");

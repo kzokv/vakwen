@@ -46,13 +46,13 @@ export function getSchemaKeysAndDefaults(
 
     if (field instanceof z.ZodDefault) {
       hasDefault = true;
-      defaultValue = (field as z.ZodDefault<z.ZodTypeAny>)._def.defaultValue();
-      field = (field as z.ZodDefault<z.ZodTypeAny>)._def.innerType;
+      defaultValue = field.parse(undefined);
+      field = field.unwrap();
     }
 
     if (field instanceof z.ZodOptional) {
       optional = true;
-      field = (field as z.ZodOptional<z.ZodTypeAny>)._def.innerType;
+      field = field.unwrap();
     }
 
     // Extract enum options and field type from the unwrapped inner type
@@ -60,12 +60,9 @@ export function getSchemaKeysAndDefaults(
     let fieldType: "string" | "number" | "enum" = "string";
 
     if (field instanceof z.ZodEnum) {
-      enumOptions = (field as z.ZodEnum<[string, ...string[]]>).options as string[];
+      enumOptions = field.options.map(String);
       fieldType = "enum";
     } else if (field instanceof z.ZodNumber) {
-      fieldType = "number";
-    } else if (field instanceof z.ZodEffects && field._def.schema instanceof z.ZodNumber) {
-      // z.coerce.number() wraps ZodNumber in ZodEffects
       fieldType = "number";
     }
 

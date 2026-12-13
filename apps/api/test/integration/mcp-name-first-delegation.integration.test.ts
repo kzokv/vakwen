@@ -852,7 +852,8 @@ describe("mcp name-first delegation", () => {
       ],
     });
     expect(forbiddenAccountId.statusCode).toBe(200);
-    expect(forbiddenAccountId.body).toContain("Unrecognized key(s)");
+    expect(forbiddenAccountId.json().result.isError).toBe(true);
+    expect(forbiddenAccountId.body).toContain("Input validation error");
     expect(forbiddenAccountId.body).toContain("accountId");
 
     const manyCandidates = Array.from({ length: 21 }, (_, index) => ({

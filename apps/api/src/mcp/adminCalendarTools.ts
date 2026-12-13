@@ -1,3 +1,4 @@
+import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { z } from "zod";
 import type { AdminMarketCalendarPreviewRequest } from "@vakwen/shared-types";
 import { routeError } from "../lib/routeError.js";
@@ -28,7 +29,7 @@ const previewPayloadSchema = z.object({
   sourceType: z.enum(["official_source", "manual_ai_assisted"]).optional(),
   label: z.string().trim().min(1).max(200).nullable().optional(),
   sourceUrl: z.string().trim().url().nullable().optional(),
-  retrievedAt: z.string().datetime({ offset: true }),
+  retrievedAt: isoDateTimeSchema,
   coverage: z.object({
     scope: z.literal("full_year"),
     evidence: z.string().trim().min(1).max(500),
