@@ -1,3 +1,4 @@
+import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -1407,7 +1408,7 @@ const calendarImportPayloadSchema = z.object({
   sourceType: z.enum(["official_source", "manual_ai_assisted"]).optional(),
   label: z.string().trim().min(1).nullable().optional(),
   sourceUrl: z.string().trim().url().nullable().optional(),
-  retrievedAt: z.string().datetime({ offset: true }).optional(),
+  retrievedAt: isoDateTimeSchema.optional(),
   coverage: z.object({
     scope: z.literal("full_year"),
     evidence: z.string().trim().min(1),
