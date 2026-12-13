@@ -143,13 +143,13 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@playwright/test": "^1.53.0",
+    "@playwright/test": "^1.66.0",
     "@vakwen/config": "0.1.0",
     "@vakwen/test-framework": "0.1.0"
   },
   "devDependencies": {
-    "@faker-js/faker": "^10.4.0",
+    "@faker-js/faker": "^10.6.0",
     "typescript": "^5.6.3",
-    "vitest": "^4.0.18"
+    "vitest": "4.1.12"
   }
 }
