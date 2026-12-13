@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { getSchemaKeysAndDefaults } from "../../../scripts/env-setup/prompts.js";
 import { targets } from "../../../scripts/env-setup/targets.js";
 
 describe("targets array", () => {
@@ -58,5 +59,20 @@ describe("targets array", () => {
     const ids = targets.map((t) => t.id);
     expect(ids).not.toContain("root:dev");
     expect(ids).not.toContain("root:prod");
+  });
+});
+
+describe("environment setup prompts", () => {
+  it.each(targets)("$id: read schema → include every environment key", ({ schema }) => {
+    expect([...getSchemaKeysAndDefaults(schema).keys()]).toEqual(Object.keys(schema.shape));
+  });
+
+  it("root:local: read prompt metadata → preserve defaults, types and optional keys", () => {
+    const fields = getSchemaKeysAndDefaults(targets.find(t => t.id === "root:local")!.schema);
+    expect(fields.get("AUTH_MODE")).toMatchObject({
+      fieldType: "enum", defaultValue: "dev_bypass", enumOptions: ["oauth", "dev_bypass"],
+    });
+    expect(fields.get("API_PORT")).toMatchObject({ fieldType: "number", defaultValue: "4000" });
+    expect(fields.get("DB_URL")).toMatchObject({ fieldType: "string", optional: true, defaultValue: undefined });
   });
 });
