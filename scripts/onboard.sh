@@ -21,7 +21,7 @@
 set -e
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
-MIN_NODE_VERSION="24.13.0"
+MIN_NODE_VERSION="24.24.0"
 
 if ! command -v node >/dev/null 2>&1; then
   echo "ERROR: node is required but was not found in PATH." >&2

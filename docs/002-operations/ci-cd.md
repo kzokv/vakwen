@@ -50,6 +50,17 @@ flowchart LR
 | `deploy-config-validation` | Yes | Compose files render without errors |
 | `docker-build-validation` | Yes | All Docker images build successfully |
 
+
+### Production advisory check
+
+Protect `dev` and `main` with the **Production advisory policy / Production advisory check** status from CI. Pull requests audit the merge candidate. Pushes to `dev` and `main` also run the policy so the CI-triggered deployments require a successful advisory check. The daily and maintainer-triggered runs load the workflow on the default branch and audit `dev`. The workflow needs to be present on the default branch before it can run on a schedule.
+
+The check compares advisory ranges with lockfile instances, the runtime workspace graph, and npm package manifests from the API and web images. High and critical production or unknown-scope findings fail the check. Test and build findings are reported separately. A registry outage has a separate error and no Linear sync.
+
+Record each exception in `scripts/security/advisory-exceptions.json` with `id`, `deploymentImpact`, `owner`, `deadline`, and `approvalCommentId`. The deadline is inclusive in UTC. Put the line `Approve npm advisory <id> through <YYYY-MM-DD>` in a repository GitHub issue or PR comment authored by `@kzokv`, and put the comment's numeric ID in the entry. A deadline extension needs a new approval.
+
+Create the GitHub environment `production-advisory-linear` and restrict it to the repository's default branch. Store `LINEAR_ADVISORY_TOKEN` only as an environment secret. The credential needs issue read, creation, and editing in the designated team. Configure environment variables `LINEAR_ADVISORY_TEAM_ID`, `LINEAR_ADVISORY_OPEN_STATE_ID`, and `LINEAR_ADVISORY_REVIEW_STATE_ID`. Choose an open state and a review state that both keep the issue active. Pull request jobs use the read-only GitHub token and have no Linear credential.
+
 ---
 
 ## Deploy Workflows

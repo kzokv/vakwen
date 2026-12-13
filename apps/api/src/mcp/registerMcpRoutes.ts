@@ -1086,6 +1086,8 @@ export async function registerMcpRoutes(
         version: "1.0.0",
       },
       {
+        // A 200-row draft can carry source metadata with up to 20 cell references per row.
+        maxToolInputElements: 12_000,
         capabilities: {
           logging: {},
         },
