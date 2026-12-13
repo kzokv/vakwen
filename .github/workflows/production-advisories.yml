@@ -1,0 +1,114 @@
+name: Production advisories
+
+on:
+  workflow_call:
+  schedule:
+    - cron: '43 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-advisories-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || 'dev' }}
+
+jobs:
+  production-advisories:
+    name: Production advisory check
+    if: >-
+      github.event_name == 'pull_request' || github.event_name == 'push' ||
+      (github.ref_name == github.event.repository.default_branch &&
+       ((github.event_name == 'schedule' && github.run_attempt == '1') ||
+        github.triggering_actor == 'kzokv'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      report-available: ${{ steps.report.outputs.available }}
+      audited-commit: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v6
+        id: checkout
+        with:
+          ref: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || 'refs/heads/dev' }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Install audit tool dependencies
+        run: npm ci --ignore-scripts --no-audit
+      - name: Test advisory policy
+        run: node --test scripts/security/*.test.mjs
+      - name: Collect production npm package inventories
+        env:
+          DOCKER_BUILD_CHECK_API_BASE: https://vakwen-api.kzokvdevs.dpdns.org
+        run: |
+          set -euo pipefail
+          docker build -t vakwen-advisory-api -f apps/api/Dockerfile .
+          docker build -t vakwen-advisory-web -f apps/web/Dockerfile \
+            --build-arg "NEXT_PUBLIC_API_BASE_URL=$DOCKER_BUILD_CHECK_API_BASE" \
+            --build-arg NEXT_PUBLIC_AUTH_MODE=oauth .
+          expected_node="v$(cat .node-version)"
+          for role in api web; do
+            container="$(docker create --network none --entrypoint sh "vakwen-advisory-$role" -c \
+              'node --version > /tmp/node-version && node /tmp/collect-runtime-packages.mjs > /tmp/npm.json')"
+            trap 'docker rm -f "$container" >/dev/null 2>&1' EXIT
+            docker cp scripts/security/collect-runtime-packages.mjs "$container:/tmp/collect-runtime-packages.mjs"
+            docker start "$container" >/dev/null
+            test "$(docker wait "$container")" = 0
+            docker cp "$container:/tmp/node-version" "$RUNNER_TEMP/$role-node-version"
+            test "$(cat "$RUNNER_TEMP/$role-node-version")" = "$expected_node"
+            docker cp "$container:/tmp/npm.json" "$RUNNER_TEMP/$role-npm.json"
+            docker rm "$container" >/dev/null
+            trap - EXIT
+          done
+      - name: Enforce the production advisory policy
+        id: audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/security/audit-production.mjs \
+            "$RUNNER_TEMP/api-npm.json" "$RUNNER_TEMP/web-npm.json" "$RUNNER_TEMP/production-advisories.json"
+      - name: Check for advisory evidence
+        id: report
+        if: ${{ !cancelled() && steps.audit.outcome != 'skipped' }}
+        run: |
+          if [ -s "$RUNNER_TEMP/production-advisories.json" ]; then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save advisory evidence
+        if: ${{ !cancelled() && steps.report.outputs.available == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-advisory-report
+          path: ${{ runner.temp }}/production-advisories.json
+
+  linear-advisories:
+    name: Sync advisory issues to Linear
+    needs: production-advisories
+    if: >-
+      !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      needs.production-advisories.outputs.report-available == 'true'
+    environment: production-advisory-linear
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.production-advisories.outputs.audited-commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@v4
+        with:
+          name: production-advisory-report
+          path: ${{ runner.temp }}
+      - name: Write advisory evidence to Linear
+        env:
+          LINEAR_ADVISORY_TOKEN: ${{ secrets.LINEAR_ADVISORY_TOKEN }}
+          LINEAR_ADVISORY_TEAM_ID: ${{ vars.LINEAR_ADVISORY_TEAM_ID }}
+          LINEAR_ADVISORY_OPEN_STATE_ID: ${{ vars.LINEAR_ADVISORY_OPEN_STATE_ID }}
+          LINEAR_ADVISORY_REVIEW_STATE_ID: ${{ vars.LINEAR_ADVISORY_REVIEW_STATE_ID }}
+        run: node scripts/security/sync-linear-advisories.mjs "$RUNNER_TEMP/production-advisories.json"

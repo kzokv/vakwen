@@ -926,6 +926,30 @@ describe("mcp routes", () => {
     });
   });
 
+  it("accepts normal MCP tool arguments and rejects inputs over the SDK validation budget", async () => {
+    const connection = await createAiConnectorConnection(
+      app,
+      { userId: "user-1", provider: "chatgpt", displayName: "ChatGPT", scopes: ["portfolio:mcp_read"] },
+      { actorUserId: "user-1", ipAddress: "127.0.0.1" },
+    );
+    const headers = {
+      authorization: `Bearer ${devToken({ userId: "user-1", connectionId: connection.id, clientId: "chatgpt" })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const sessionId = await initializeMcpSession(headers);
+
+    const normal = await callMcpTool(headers, sessionId, "get_portfolio_overview", {});
+    expect(normal.statusCode).toBe(200);
+    expect(parseMcpJson<{ result: { isError?: boolean } }>(normal.body).result.isError).not.toBe(true);
+
+    const oversized = await callMcpTool(headers, sessionId, "get_portfolio_overview", {
+      context: Array.from({ length: 12_001 }, () => "example"),
+    });
+    expect(oversized.statusCode).toBe(200);
+    expect(parseMcpJson<{ result: { isError: boolean } }>(oversized.body).result.isError).toBe(true);
+    expect(oversized.body).toMatch(/input|argument/i);
+  });
+
   it("keeps legacy ChatGPT connector IDs usable after client identity defaults are applied", async () => {
     const connection = await app.persistence.saveAiConnectorConnection({
       id: "legacy-chatgpt-direct",
