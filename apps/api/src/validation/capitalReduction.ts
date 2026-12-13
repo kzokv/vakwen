@@ -1,3 +1,4 @@
+import { isoDateTimeSchema } from "./isoDateTime.js";
 import { z } from "zod";
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
   const parsed = new Date(`${value}T00:00:00.000Z`);
@@ -9,7 +10,7 @@ const amount = z.number().finite().nonnegative().refine((value) => Math.abs(Math
 export const capitalReductionAnnouncementSchema = z.object({
   eventId: text, version: z.number().int().positive(), ticker: text, marketCode: z.literal("TW"), venue: z.enum(["TWSE", "TPEX"]), instrumentType: z.literal("STOCK"), currency: z.literal("TWD"),
   officialReference: text, sourceUrl: z.string().url().max(2000).refine((value) => ["http:", "https:"].includes(new URL(value).protocol), "Source URL must use HTTP or HTTPS"), publishedDate: date, reductionDate: date,
-  suspensionStartDate: date, suspensionEndDate: date, exchangeRecordDate: date, conversionDate: date, conversionTimestamp: z.string().datetime({ offset: true }).optional(), scheduledPaymentDate: date,
+  suspensionStartDate: date, suspensionEndDate: date, exchangeRecordDate: date, conversionDate: date, conversionTimestamp: isoDateTimeSchema.optional(), scheduledPaymentDate: date,
   ratioNumerator: decimal, ratioDenominator: decimal, repaymentPerOldShare: decimal, payoutRounding: z.enum(["FLOOR", "HALF_UP"]), officialReferencePrice: decimal.optional(), fractionReferencePrice: decimal.optional(),
 }).strict().superRefine((announcement,ctx) => {
   if (announcement.suspensionStartDate>announcement.suspensionEndDate) ctx.addIssue({code:"custom",path:["suspensionEndDate"],message:"Suspension end precedes start"});

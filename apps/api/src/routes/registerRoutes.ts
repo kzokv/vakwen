@@ -1,3 +1,4 @@
+import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { compareAccountingTimestamps } from "../services/accountingTimestamp.js";
 import { capitalReductionAsOfDate, loadCapitalReductionValuations } from "../services/capitalReductionValuation.js";
 import { capitalReductionRequestContext, registerCapitalReductionRoutes } from "./capitalReduction.js";
@@ -301,7 +302,6 @@ const isoDateSchema = z.string().refine(isIsoCalendarDate, {
 });
 const TICKER_CHART_RANGES = ["1M", "3M", "YTD", "1Y", "3Y", "5Y", "ALL"] as const;
 const tickerChartRangeSchema = z.enum(TICKER_CHART_RANGES);
-const isoDateTimeSchema = z.string().datetime({ offset: true });
 const currencyCodeSchema = z
   .string()
   .trim()
@@ -1515,16 +1515,32 @@ function buildAiConnectorToolCatalog(
   });
 }
 
-function summarizeMcpInputSchema(schema: unknown): AiConnectorToolInputSchemaDto {
-  const objectShape = getZodObjectShape(schema);
-  const fields = Object.entries(objectShape).map(([name, fieldSchema]) => {
-    const unwrapped = unwrapZodSchema(fieldSchema);
-    return {
-      name,
-      type: describeZodSchema(unwrapped),
-      required: !isOptionalZodSchema(fieldSchema),
-    };
-  }).sort((left, right) => left.name.localeCompare(right.name));
+type McpPropertySchema = z.core.JSONSchema.JSONSchema | boolean;
+
+function describeMcpInputType(schema: McpPropertySchema): string {
+  if (typeof schema === "boolean") return "unknown";
+  if (schema.enum) return "enum";
+  if ("const" in schema) return "literal";
+
+  const variants = schema.anyOf ?? schema.oneOf;
+  if (variants) {
+    const nonNull = variants.filter((variant) => variant.type !== "null");
+    return variants.length === 2 && nonNull.length === 1
+      ? describeMcpInputType(nonNull[0]!)
+      : "union";
+  }
+  if (schema.type === "integer") return "number";
+  return typeof schema.type === "string" ? schema.type : "unknown";
+}
+
+function summarizeMcpInputSchema(schema: z.ZodObject): AiConnectorToolInputSchemaDto {
+  const input = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" });
+  const required = new Set(input.required);
+  const fields = Object.entries(input.properties ?? {}).map(([name, field]) => ({
+    name,
+    type: describeMcpInputType(field),
+    required: required.has(name),
+  })).sort((left, right) => left.name.localeCompare(right.name));
   return {
     fields,
     rawSchema: {
@@ -1533,54 +1549,6 @@ function summarizeMcpInputSchema(schema: unknown): AiConnectorToolInputSchemaDto
       required: fields.filter((field) => field.required).map((field) => field.name),
     },
   };
-}
-
-function getZodObjectShape(schema: unknown): Record<string, unknown> {
-  if (typeof schema !== "object" || schema === null) return {};
-  const maybeShape = (schema as { shape?: unknown }).shape;
-  if (typeof maybeShape === "function") {
-    const result = maybeShape();
-    return typeof result === "object" && result !== null ? result as Record<string, unknown> : {};
-  }
-  return typeof maybeShape === "object" && maybeShape !== null ? maybeShape as Record<string, unknown> : {};
-}
-
-function getZodTypeName(schema: unknown): string {
-  return typeof schema === "object" && schema !== null && "_def" in schema
-    ? String((schema as { _def?: { typeName?: unknown } })._def?.typeName ?? "unknown")
-    : "unknown";
-}
-
-function unwrapZodSchema(schema: unknown): unknown {
-  let current = schema;
-  while (["ZodOptional", "ZodDefault", "ZodNullable"].includes(getZodTypeName(current))) {
-    const inner = (current as { _def?: { innerType?: unknown; schema?: unknown } })._def?.innerType
-      ?? (current as { _def?: { innerType?: unknown; schema?: unknown } })._def?.schema;
-    if (!inner || inner === current) break;
-    current = inner;
-  }
-  return current;
-}
-
-function isOptionalZodSchema(schema: unknown): boolean {
-  const typeName = getZodTypeName(schema);
-  if (typeName === "ZodOptional" || typeName === "ZodDefault") return true;
-  const inner = (schema as { _def?: { innerType?: unknown; schema?: unknown } } | null)?._def?.innerType
-    ?? (schema as { _def?: { innerType?: unknown; schema?: unknown } } | null)?._def?.schema;
-  return inner ? isOptionalZodSchema(inner) : false;
-}
-
-function describeZodSchema(schema: unknown): string {
-  const typeName = getZodTypeName(schema);
-  if (typeName === "ZodString") return "string";
-  if (typeName === "ZodNumber") return "number";
-  if (typeName === "ZodBoolean") return "boolean";
-  if (typeName === "ZodArray") return "array";
-  if (typeName === "ZodObject") return "object";
-  if (typeName === "ZodEnum" || typeName === "ZodNativeEnum") return "enum";
-  if (typeName === "ZodLiteral") return "literal";
-  if (typeName === "ZodUnion" || typeName === "ZodDiscriminatedUnion") return "union";
-  return typeName.replace(/^Zod/, "").toLowerCase() || "unknown";
 }
 
 function getToolEffectiveAccessBlocker(
@@ -4088,7 +4056,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const body = z.object({
       email: z.string().trim().email().transform((value) => value.toLowerCase()),
       role: userRoleSchema,
-      expiresAt: z.string().datetime({ offset: true }).optional(),
+      expiresAt: isoDateTimeSchema.optional(),
     }).parse(req.body);
 
     const existingUser = await app.persistence.getAuthUserByEmail(body.email);
@@ -9254,7 +9222,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
           ctx.addIssue({
             code: z.ZodIssueCode.too_big,
             maximum: 20,
-            type: "array",
+            origin: "array",
             inclusive: true,
             message: "At most 20 repair targets are allowed",
             path: ["targets"],
