@@ -86,6 +86,65 @@ describePostgres("transaction write concurrency (Postgres)", () => {
     if (app) await app.close();
   });
 
+  function prepareDividend(store: Parameters<typeof createDividendEvent>[0], primaryAccountId: string) {
+    const dividendEvent = createDividendEvent(store, {
+      id: "pg-concurrent-dividend-event",
+      ticker: "2330",
+      eventType: "CASH",
+      exDividendDate: "2026-02-01",
+      paymentDate: "2026-02-20",
+      cashDividendPerShare: 1,
+      cashDividendCurrency: "TWD",
+      stockDividendPerShare: 0,
+      source: "test",
+    });
+    return postDividend(store, "user-1", {
+      id: "pg-concurrent-dividend-ledger",
+      accountId: primaryAccountId,
+      dividendEventId: dividendEvent.id,
+      receivedCashAmount: 6,
+      receivedStockQuantity: 0,
+      deductions: [],
+      sourceLines: [],
+      sourceCompositionStatus: "provided",
+    });
+  }
+
+  it("standalone dividend: concurrent owner write → wait for the transaction lock before posting", async () => {
+    const store = await app.persistence.loadStore("user-1");
+    const posting = prepareDividend(store, store.accounts[0]!.id);
+    const pool = new Pool({ connectionString: databaseUrl });
+    const holder = await pool.connect();
+    let pending: Promise<void> | undefined;
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:user-1'))");
+      pending = app.persistence.savePostedDividend(
+        "user-1", store.accounting, store.marketData, posting.dividendLedgerEntry.id,
+      );
+      await Promise.race([
+        pending.then(() => { throw new Error("Dividend committed while the owner lock was held"); }),
+        vi.waitFor(async () => {
+          const blocked = await holder.query(
+            `SELECT 1 FROM pg_locks
+             WHERE locktype = 'advisory' AND NOT granted
+               AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
+          );
+          expect(blocked.rowCount).toBeGreaterThan(0);
+        }, { timeout: 5000 }),
+      ]);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+      await pool.end();
+      await pending;
+    }
+    const saved = await app.persistence.loadStore("user-1");
+    expect(saved.accounting.facts.dividendLedgerEntries).toContainEqual(
+      expect.objectContaining({ id: posting.dividendLedgerEntry.id }),
+    );
+  });
+
   it("preserves same-user writes across different tickers, accounts, and a dividend posting", async () => {
     const initialStore = await app.persistence.loadStore("user-1");
     const primaryAccountId = initialStore.accounts[0]!.id;
@@ -138,27 +197,7 @@ describePostgres("transaction write concurrency (Postgres)", () => {
     const store = await app.persistence.loadStore("user-1");
     expect(store.accounting.facts.tradeEvents.filter((trade) => expectedIds.includes(trade.id))).toHaveLength(4);
 
-    const dividendEvent = createDividendEvent(store, {
-      id: "pg-concurrent-dividend-event",
-      ticker: "2330",
-      eventType: "CASH",
-      exDividendDate: "2026-02-01",
-      paymentDate: "2026-02-20",
-      cashDividendPerShare: 1,
-      cashDividendCurrency: "TWD",
-      stockDividendPerShare: 0,
-      source: "test",
-    });
-    const dividendPosting = postDividend(store, "user-1", {
-      id: "pg-concurrent-dividend-ledger",
-      accountId: primaryAccountId,
-      dividendEventId: dividendEvent.id,
-      receivedCashAmount: 6,
-      receivedStockQuantity: 0,
-      deductions: [],
-      sourceLines: [],
-      sourceCompositionStatus: "provided",
-    });
+    const dividendPosting = prepareDividend(store, primaryAccountId);
 
     const [transactionResponse] = await Promise.all([
       app.inject({

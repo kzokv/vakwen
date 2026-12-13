@@ -7,6 +7,14 @@ on:
     branches: [main, dev]
 
 jobs:
+  production-advisory-policy:
+    name: Production advisory policy
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
+    permissions:
+      contents: read
+      issues: read
+    uses: ./.github/workflows/production-advisories.yml
+
   lint:
     runs-on: ubuntu-latest
     steps:

@@ -390,6 +390,7 @@ export interface TransactionWriteContext extends TransactionAuthorizationReader 
   getInstrument(ticker: string, marketCode?: string): Promise<InstrumentRow | null>;
   upsertInstruments(userId: string, instruments: Store["instruments"]): Promise<void>;
   savePostedTrade(userId: string, accounting: AccountingStore, tradeEventId: string): Promise<void>;
+  /** Use the owner lock already held by this transaction. */
   savePostedDividend(
     userId: string,
     accounting: AccountingStore,
@@ -3220,6 +3221,11 @@ export interface Persistence {
   }): Promise<void>;
   getAccountAccountingRevision(userId: string, accountId: string): Promise<number>;
   savePostedTrade(userId: string, accounting: AccountingStore, tradeEventId: string): Promise<void>;
+  /**
+   * Serialize standalone postings with the owner's trade writes. A concurrent
+   * trade can replace ledger rows from its snapshot, so a row lock on the new
+   * dividend alone cannot protect the posting.
+   */
   savePostedDividend(
     userId: string,
     accounting: AccountingStore,

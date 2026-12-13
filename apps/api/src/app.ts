@@ -1,3 +1,4 @@
+import { httpEffect, LocalQuotaStore, redisQuotaStore, RequestQuota, type QuotaStore } from "./lib/requestQuota.js";
 import { redactRequestUrl } from "./lib/redactRequestUrl.js";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
@@ -37,6 +38,7 @@ import type { GoogleOAuthConfig } from "./auth/googleOAuth.js";
 type _AssertAssignable = GoogleOAuthEnvConfig extends GoogleOAuthConfig ? true : never;
 
 interface BuildAppOptions {
+  quotaStore?: QuotaStore;
   persistenceBackend?: "postgres" | "memory";
   /** Override the Postgres application pool size for deterministic integration tests. */
   postgresPoolMax?: number;
@@ -49,11 +51,6 @@ interface BuildAppOptions {
   oauthConfig?: GoogleOAuthConfig | null;
   /** Override the web app base URL for post-OAuth redirects (used in tests). */
   appBaseUrl?: string;
-}
-
-interface RateCounter {
-  count: number;
-  windowStartedAt: number;
 }
 
 interface HttpishError extends Error {
@@ -80,8 +77,6 @@ export type AppInstance = FastifyInstance & {
   eventBus: BufferedEventBus;
 };
 
-const mutationBuckets = new Map<string, RateCounter>();
-
 function isKnownClientError(message: string): { statusCode: number; code: string } | null {
   const normalized = message.toLowerCase();
   if (normalized.includes("not found")) {
@@ -91,12 +86,6 @@ function isKnownClientError(message: string): { statusCode: number; code: string
     return { statusCode: 400, code: "invalid_request" };
   }
   return null;
-}
-
-function getRateLimitKey(req: FastifyRequest): string {
-  const userId = String(req.headers["x-user-id"] ?? "anonymous");
-  const path = req.url.split("?")[0] ?? req.url;
-  return `${req.ip}:${userId}:${req.method}:${path}`;
 }
 
 function isLocalDevOrigin(origin: string): boolean {
@@ -307,32 +296,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
     },
   });
 
-  app.addHook("onRequest", async (req, reply) => {
-    if (!["POST", "PATCH", "PUT", "DELETE"].includes(req.method)) return;
-    // /__e2e/* paths are test-only (gated by assertE2ESeedEnabled /
-    // assertE2EOauthSessionEnabled) and unreachable in production. Counting
-    // them against the global mutation budget causes E2E suite flakiness as
-    // fixture mints and seed calls exhaust the 120/60s limit.
-    if (req.url.startsWith("/__e2e/")) return;
-
-    const key = getRateLimitKey(req);
-    const now = Date.now();
-    const windowMs = Env.RATE_LIMIT_WINDOW_MS;
-    const limit = Env.RATE_LIMIT_MAX_MUTATIONS;
-    const existing = mutationBuckets.get(key);
-
-    if (!existing || now - existing.windowStartedAt >= windowMs) {
-      mutationBuckets.set(key, { count: 1, windowStartedAt: now });
-      return;
-    }
-
-    existing.count += 1;
-    mutationBuckets.set(key, existing);
-
-    if (existing.count > limit) {
-      return reply.code(429).send({ error: "rate_limit_exceeded" });
-    }
-  });
+  const store: QuotaStore = options.quotaStore ?? (persistenceBackend === "memory" && Env.NODE_ENV !== "production"
+    ? new LocalQuotaStore()
+    : redisQuotaStore(Env.getRedisUrl()));
+  app.decorate("requestQuota", new RequestQuota(store));
+  app.addHook("onClose", async () => { await store.close?.(); });
 
   app.addHook("onSend", async (req, reply) => {
     reply.header("x-content-type-options", "nosniff");
@@ -354,13 +322,27 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
     }
   });
 
+  // Public endpoints do not need a parsed body or an authenticated context.
+  // Charge before body parsing, including malformed credential requests.
+  app.addHook("onRequest", async (req) => {
+    const route = req.routeOptions.url;
+    if (!route || !isPublicRoute(req.method, route) || route.startsWith("/__e2e/")) return;
+    if (route === "/health/live" || route === "/health/ready" || route === "/mcp/health") return;
+    if (route === "/mcp" || route === "/oauth/authorize" || route === "/auth/logout") return;
+    await app.requestQuota.check(req, httpEffect(req.method, route));
+  });
+
   app.addHook("preHandler", async (req) => {
     const routeUrl = req.routeOptions.url;
-    if (!routeUrl || isPublicRoute(req.method, routeUrl)) {
-      return;
+    if (!routeUrl || isPublicRoute(req.method, routeUrl)) return;
+    const fixture = routeUrl.startsWith("/__e2e/");
+    try {
+      await hydrateAuthContext(app, req);
+    } catch (error) {
+      if (!fixture) await app.requestQuota.check(req, "read");
+      throw error;
     }
-
-    await hydrateAuthContext(app, req);
+    if (!fixture) await app.requestQuota.check(req, httpEffect(req.method, routeUrl), req.authContext?.sessionUserId);
     await enforceRouteRole(req);
   });
 

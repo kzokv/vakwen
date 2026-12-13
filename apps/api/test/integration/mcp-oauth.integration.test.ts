@@ -9,7 +9,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetMcpRateLimitBucketsForTest } from "../../src/mcp/policy.js";
 import { buildApp } from "../../src/app.js";
 import {
   hashMcpOAuthToken,
@@ -172,7 +171,6 @@ function registerIndependentOAuthRegressions() {
     const redirectUri = kind === "chatgpt" ? "http://localhost:5555/callback" : "https://claude.ai/api/mcp/auth_callback";
     beforeEach(async () => {
       authorizationWrites.enabled = true;
-      resetMcpRateLimitBucketsForTest();
       if (kind === "claude") {
         await app.persistence.saveAiConnectorPolicySettings({ oauthRedirectUriAllowlist: [redirectUri] });
         resetClientMetadataNetwork = setMcpOAuthClientMetadataNetworkForTest({
@@ -806,7 +804,6 @@ function registerIndependentOAuthRegressions() {
 
 describe("MCP OAuth for ChatGPT", () => {
   beforeEach(async () => {
-    resetMcpRateLimitBucketsForTest();
     testIp = `127.0.0.${++requestIpSequence}`;
     app = await buildApp({
       persistenceBackend: "memory",

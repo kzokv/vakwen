@@ -9,7 +9,6 @@ import { createTransactionDraftBatch } from "../../src/services/mcpDrafts.js";
 import type { McpRequestContext } from "../../src/mcp/types.js";
 import { mcpDevTokenAllowedForRuntime } from "../../src/mcp/auth.js";
 import { listMcpToolDefinitions } from "../../src/mcp/tools.js";
-import { resetMcpRateLimitBucketsForTest } from "../../src/mcp/policy.js";
 import { createDividendEvent } from "../../src/services/dividends.js";
 import { replayPositionHistory } from "../../src/services/replayPositionHistory.js";
 
@@ -259,7 +258,6 @@ async function getSelfPortfolio(
 
 describe("mcp routes", () => {
   beforeEach(async () => {
-    resetMcpRateLimitBucketsForTest();
     app = await buildApp({ persistenceBackend: "memory", oauthConfig: testOAuthConfig });
   });
 
@@ -924,6 +922,30 @@ describe("mcp routes", () => {
       accessKind: "read",
       result: "ok",
     });
+  });
+
+  it("accepts normal MCP tool arguments and rejects inputs over the SDK validation budget", async () => {
+    const connection = await createAiConnectorConnection(
+      app,
+      { userId: "user-1", provider: "chatgpt", displayName: "ChatGPT", scopes: ["portfolio:mcp_read"] },
+      { actorUserId: "user-1", ipAddress: "127.0.0.1" },
+    );
+    const headers = {
+      authorization: `Bearer ${devToken({ userId: "user-1", connectionId: connection.id, clientId: "chatgpt" })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const sessionId = await initializeMcpSession(headers);
+
+    const normal = await callMcpTool(headers, sessionId, "get_portfolio_overview", {});
+    expect(normal.statusCode).toBe(200);
+    expect(parseMcpJson<{ result: { isError?: boolean } }>(normal.body).result.isError).not.toBe(true);
+
+    const oversized = await callMcpTool(headers, sessionId, "get_portfolio_overview", {
+      context: Array.from({ length: 12_001 }, () => "example"),
+    });
+    expect(oversized.statusCode).toBe(200);
+    expect(parseMcpJson<{ result: { isError: boolean } }>(oversized.body).result.isError).toBe(true);
+    expect(oversized.body).toMatch(/input|argument/i);
   });
 
   it("keeps legacy ChatGPT connector IDs usable after client identity defaults are applied", async () => {
@@ -2623,7 +2645,29 @@ describe("mcp routes", () => {
     expect(allowedBody.result.structuredContent.operation).toBe("delete");
   });
 
-  it("rate limits posted-transaction mutation writes after sixty calls per minute", async () => {
+  it("Redis outage: MCP reads continue and persisted tool previews → HTTP 503", async () => {
+    await app.close();
+    app = await buildApp({
+      persistenceBackend: "memory", oauthConfig: testOAuthConfig,
+      quotaStore: { take: async () => { throw new Error("offline"); } },
+    });
+    const headers = {
+      authorization: `Bearer ${devToken({ userId: "user-1", scopes: ["portfolio:mcp_read", "transaction:write"] })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const session = await initializeMcpSession(headers);
+    const profile = await callMcpTool(headers, session, "get_profile", {});
+    expect(profile.statusCode).toBe(200);
+    expect(parseMcpJson<{ result: { isError?: boolean } }>(profile.body).result.isError).not.toBe(true);
+    expect((await callMcpTool(headers, session, "list_accounts", {})).statusCode).toBe(200);
+    for (const name of ["create_account", "preview_update_posted_transactions", "get_transaction_draft_posting_preview"]) {
+      const response = await callMcpTool(headers, session, name, {});
+      expect(response.statusCode, name).toBe(503);
+      expect(response.json().error).toBe("rate_limit_unavailable");
+    }
+  });
+
+  it("caller quota: one HTTP trade and 59 connector mutations → the next connector write is limited", async () => {
     await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
     const trade = await createTrade(app);
     const connection = await createAiConnectorConnection(
@@ -2644,7 +2688,8 @@ describe("mcp routes", () => {
     const sessionId = await initializeMcpSession(headers);
     const selfPortfolio = await getSelfPortfolio(headers, sessionId);
 
-    for (let attempt = 1; attempt <= 60; attempt += 1) {
+    // createTrade already used one slot over HTTP.
+    for (let attempt = 1; attempt <= 59; attempt += 1) {
       const response = await callMcpTool(headers, sessionId, "preview_update_posted_transactions", {
         portfolio: { label: selfPortfolio.label },
         reason: `Rate limit attempt ${attempt}`,
@@ -2657,7 +2702,12 @@ describe("mcp routes", () => {
       expect(body.result.isError).not.toBe(true);
     }
 
-    const limited = await callMcpTool(headers, sessionId, "preview_update_posted_transactions", {
+    const otherHeaders = {
+      ...headers,
+      authorization: `Bearer ${devToken({ userId: "user-1", clientId: "other", scopes: ["portfolio:mcp_read", "transaction:write"] })}`,
+    };
+    const otherSessionId = await initializeMcpSession(otherHeaders);
+    const limited = await callMcpTool(otherHeaders, otherSessionId, "preview_update_posted_transactions", {
       portfolio: { label: selfPortfolio.label },
       reason: "Rate limit attempt 61",
       items: [{ transactionId: trade.id, patch: { quantity: 1000 } }],
@@ -2672,7 +2722,6 @@ describe("mcp routes", () => {
       statusCode: 429,
     });
 
-    resetMcpRateLimitBucketsForTest();
   });
 
   it("omits internal raw and normalized payloads from AI draft detail DTOs", async () => {
@@ -2953,7 +3002,6 @@ describe("mcp routes", () => {
     }>(preview.body);
     expect(previewBody.result.isError).not.toBe(true);
 
-    resetMcpRateLimitBucketsForTest();
 
     const posted = await callMcpTool(headers, sessionId, "post_transaction_draft_rows_by_name", {
       portfolio: { label: selfPortfolio!.label },

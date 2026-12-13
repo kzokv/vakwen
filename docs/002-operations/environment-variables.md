@@ -127,8 +127,8 @@ In addition to the configurable session cookie, the API emits two other cookies 
 | Variable | Example | Description |
 |----------|---------|-------------|
 | `ALLOWED_ORIGINS` | `http://localhost:3000,https://vakwen-web.example.com` | Comma-separated CORS allowlist |
-| `RATE_LIMIT_WINDOW_MS` | `60000` | Rolling rate-limit window (ms) |
-| `RATE_LIMIT_MAX_MUTATIONS` | `60` | Max write operations per window |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Fixed request quota window (ms), excluding demo starts |
+| `RATE_LIMIT_MAX_MUTATIONS` | `120` | Credential requests per window and upper bound on writes (capped at 60). Read budget is 120. |
 
 ### Data providers
 

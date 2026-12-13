@@ -1,4 +1,4 @@
-FROM node:24-alpine AS build
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS build
 
 WORKDIR /app
 
@@ -36,7 +36,7 @@ RUN UV_THREADPOOL_SIZE=1 NODE_OPTIONS="--max-old-space-size=4096" \
  && UV_THREADPOOL_SIZE=1 NODE_OPTIONS="--max-old-space-size=4096" \
     npm run build -w @vakwen/web
 
-FROM node:24-alpine
+FROM node:24.24.0-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
 
 RUN addgroup -S app && adduser -S app -G app
 WORKDIR /app

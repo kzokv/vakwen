@@ -25,10 +25,10 @@ All ports are configurable via env vars:
 
 ### Node toolchain (required)
 
-Use Node `24.13.0` or newer with npm `11.x` for this repo.
+Use Node `24.24.0` or newer with npm `11.x` for this repo.
 
 - If you use `nvm`: run `nvm install && nvm use` at repo root (reads `.nvmrc`).
-- If you use `nodenv`/`asdf`: `.node-version` is pinned to `24.13.0`.
+- If you use `nodenv`/`asdf`: `.node-version` is pinned to `24.24.0`.
 - Avoid mixing Homebrew Node and `nvm` Node in the same shell session.
 
 1. Copy `.env.example` to `.env` (or use `npm run onboard` to do this automatically).
