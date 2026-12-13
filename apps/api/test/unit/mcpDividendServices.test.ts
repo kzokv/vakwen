@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import { routeError } from "../../src/lib/routeError.js";
 import { setStoreInstruments } from "../../src/services/store.js";
-import { DefaultMcpPolicyService, resetMcpRateLimitBucketsForTest } from "../../src/mcp/policy.js";
+import { DefaultMcpPolicyService } from "../../src/mcp/policy.js";
 import { getMcpToolDefinition, listMcpToolDefinitions, type McpToolName } from "../../src/mcp/tools.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp, type AppInstance } from "../../src/app.js";
@@ -253,7 +253,6 @@ async function expectLaterRuleBEntitlement(
 describe("MCP dividend services", () => {
   beforeEach(async () => {
     app = await buildApp({ persistenceBackend: "memory" });
-    resetMcpRateLimitBucketsForTest();
     app.addHook("onRequest", async request => { actualRequest = request; });
     await app.persistence.ensureDevBypassUser();
     await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });

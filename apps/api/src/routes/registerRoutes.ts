@@ -3410,13 +3410,6 @@ function resolveTransactionFeeProfile(
   return requireProfile(store, account.feeProfileId);
 }
 
-const demoRateBuckets = new Map<string, { count: number; windowStartedAt: number }>();
-
-/** @internal — test-only helper to reset the demo rate limiter between test runs. */
-export function _resetDemoRateBuckets(): void {
-  demoRateBuckets.clear();
-}
-
 async function resolveDashboardPerformanceAsOfFromTrades(
   persistence: Persistence,
   trades: ReadonlyArray<SnapshotTradeInput>,
@@ -3764,9 +3757,9 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.post("/__e2e/reset-demo-rate-buckets", async () => {
+  app.post("/__e2e/reset-demo-rate-buckets", async (req) => {
     assertE2EOauthSessionEnabled();
-    _resetDemoRateBuckets();
+    app.requestQuota.resetDemoForTest(req);
     return { status: "reset" };
   });
 
@@ -3944,7 +3937,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
    *
    * Tests that verify data visibility (e.g. demo-ticker-history-aaa.spec.ts) need
    * a demo session but don't test sign-in UI mechanics. auth-demo.spec.ts
-   * exhausts the 5/60s demoRateBuckets limit, so subsequent specs would get 429.
+   * exhausts the 5/60s demo quota, so subsequent specs would get 429.
    * This endpoint bypasses that coupling entirely.
    *
    * The global mutationBuckets (120/60s in app.ts) is NOT bypassed — current
@@ -3997,23 +3990,6 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   app.post("/auth/demo/start", async (req, reply) => {
     if (Env.DEMO_MODE_ENABLED !== "true") {
       throw routeError(404, "not_found", "not found");
-    }
-
-    // Per-IP rate limit: 5 requests per minute
-    const demoRateKey = `${req.ip}:POST:/auth/demo/start`;
-    const now = Date.now();
-    const windowMs = 60_000;
-    const demoLimit = 5;
-    const existing = demoRateBuckets.get(demoRateKey);
-
-    if (existing && now - existing.windowStartedAt < windowMs && existing.count >= demoLimit) {
-      return reply.code(429).send({ error: "rate_limit_exceeded" });
-    }
-
-    if (!existing || now - existing.windowStartedAt >= windowMs) {
-      demoRateBuckets.set(demoRateKey, { count: 1, windowStartedAt: now });
-    } else {
-      existing.count += 1;
     }
 
     const { userId, expiresAt } = await createDemoSession(app, reply);

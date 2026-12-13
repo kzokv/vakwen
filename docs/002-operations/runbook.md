@@ -52,7 +52,7 @@ For full variable documentation, see [Environment Variables](./environment-varia
 - `PERSISTENCE_BACKEND` — `memory` (fast dev/test) or `postgres` (real storage)
 - `DB_URL`, `REDIS_URL` — required when `PERSISTENCE_BACKEND=postgres`
 - `ALLOWED_ORIGINS` — comma-separated CORS allowlist
-- `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_MUTATIONS` — mutation rate limiting
+- `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_MUTATIONS` — [shared request quotas](../001-architecture/backend-db-api.md#http-runtime-model). If `request_quota_store_unavailable` appears, check Redis connectivity and latency from the API. The limiter times out after one second and retries on requests after a one-second cooldown. Look for `request_quota_store_recovered` on the first successful check. Keep writes and credential issuance paused until the store recovers.
 - When `AUTH_MODE=oauth`: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET` required
 - When `DEMO_MODE_ENABLED=true`: enables demo sign-in and demo user creation
 - Optional EODHD quote fallback: set `EODHD_API_KEY` in env or rotate it from Admin -> Settings -> Provider Keys; `EODHD_DAILY_CALL_LIMIT` defaults to 20.

@@ -1290,7 +1290,7 @@ Per `replay-position-history-invariants.md` §1: `hardPurgeAccount` must NOT use
 Framework and middleware:
 - Fastify server
 - CORS allowlist with local-dev fallback
-- mutation-only in-memory rate limit bucket keyed by `ip + user + method + path`
+- Redis fixed-window quotas shared across API instances and MCP connectors
 - security headers on all responses
 - Zod request validation at route boundary
 - centralized error normalization
@@ -1303,8 +1303,11 @@ Auth/tenant resolution:
   - accepts optional `x-user-id`
   - defaults to `user-1` if missing
 
-Mutation-only common behavior:
-- `POST`, `PATCH`, `PUT`, `DELETE` share rate limiting
+Request quotas and mutations:
+- The verified session user pays for browser and MCP operations across sessions, connectors, source addresses and shared portfolios. Each user has separate read, write and credential budgets. Authorization rechecks inside a transaction do not spend another slot.
+- Unauthenticated requests use the socket peer, method and registered route template. Forwarding headers are ignored. A shared reverse proxy therefore shares anonymous quotas across its clients. Health checks, logout and test fixture routes are exempt.
+- The default 60-second window allows 120 reads, up to 60 writes, and 120 credential requests. Demo starts retain five per minute per peer. Pure estimates are reads. Previews that store confirmation state are writes. MCP tool calls use server-side tool effects and preserve structured tool errors for exhausted quotas.
+- Redis sets the expiry atomically on first use. On failure, credential issuance and writes return `503 rate_limit_unavailable`. Reads use up to 4,096 process-local counters. At capacity, new callers receive 429 until space expires. Non-production memory-backed apps use local counters. Existing endpoint-specific and upstream provider limits still apply.
 - `POST /portfolio/transactions` and `POST /portfolio/dividends/postings` require `idempotency-key`
 
 Response/error conventions:
