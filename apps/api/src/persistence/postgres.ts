@@ -2014,6 +2014,7 @@ export class PostgresPersistence implements Persistence {
           }
           if (!commitAccounting) await this.saveCapitalReductionStateTx(client, userId, store.accounting.facts.capitalReductions);
         },
+        loadDividendProofCatalog: () => this.loadMarketCatalog(client, { kind: "all" }),
         loadStore: async (userId, options) => {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
           if (!options) return this.loadStoreWithClient(userId, client);
@@ -7123,12 +7124,104 @@ export class PostgresPersistence implements Persistence {
     return this.loadStoreWithClient(userId, this.pool);
   }
 
+  private async loadMarketCatalog(
+    client: Pick<PoolClient, "query">,
+    scope: MarketDataScope,
+  ): Promise<Pick<Store, "marketData" | "instruments">> {
+    if (scope.kind === "none" || (scope.kind === "allMarkets" && !scope.tickers.length)) {
+      return { instruments: [], marketData: { instruments: [], dividendEvents: [] } };
+    }
+    const { sql: scopedMarket, params: marketParams } = marketDataFilter(scope);
+    const [dividendEventsResult, symbolsResult] = await Promise.all([
+      client.query(
+        `SELECT id, ticker, market_code, event_type, ex_dividend_date, payment_date,
+                cash_dividend_per_share, cash_dividend_currency, stock_dividend_per_share,
+                stock_distribution_amount_raw,
+                stock_provider_value::text AS stock_provider_value, stock_provider_value_unit,
+                stock_provider_source, stock_provider_dataset,
+                stock_provider_authoritative_ratio::text AS stock_provider_authoritative_ratio,
+                stock_distribution_ratio, stock_distribution_ratio_state,
+                stock_par_value_amount, stock_par_value_currency,
+                source, source_reference, ingested_at::text AS created_at,
+                fiscal_year_period, announcement_date, total_distribution_shares
+         FROM market_data.dividend_events
+         ${scopedMarket}
+         ORDER BY ex_dividend_date, id`,
+        marketParams,
+      ),
+      client.query(
+        `SELECT ticker, name, instrument_type, market_code, is_provisional, last_synced_at
+         FROM market_data.instruments
+         ${scopedMarket}
+         ORDER BY market_code, ticker`,
+        marketParams,
+      ),
+    ]);
+    const dividendEvents: DividendEvent[] = dividendEventsResult.rows.map((row) => ({
+      id: row.id,
+      ticker: row.ticker,
+      marketCode: row.market_code,
+      eventType: row.event_type,
+      exDividendDate: normalizeDate(row.ex_dividend_date),
+      paymentDate: normalizeDate(row.payment_date),
+      cashDividendPerShare: Number(row.cash_dividend_per_share),
+      cashDividendCurrency: row.cash_dividend_currency,
+      stockDividendPerShare: Number(row.stock_dividend_per_share),
+      stockDistributionAmountRaw: row.stock_distribution_amount_raw == null ? null : Number(row.stock_distribution_amount_raw),
+      stockProviderValue: row.stock_provider_value == null ? null : String(row.stock_provider_value),
+      stockProviderValueUnit: row.stock_provider_value_unit ?? null,
+      stockProviderSource: row.stock_provider_source ?? null,
+      stockProviderDataset: row.stock_provider_dataset ?? null,
+      stockProviderAuthoritativeRatio:
+        row.stock_provider_authoritative_ratio == null ? null : String(row.stock_provider_authoritative_ratio),
+      stockDistributionRatio: row.stock_distribution_ratio == null ? null : Number(row.stock_distribution_ratio),
+      stockDistributionRatioState: row.stock_distribution_ratio_state ?? undefined,
+      stockParValueAmount: row.stock_par_value_amount == null ? null : Number(row.stock_par_value_amount),
+      stockParValueCurrency: row.stock_par_value_currency ?? null,
+      source: row.source,
+      sourceReference: row.source_reference ?? undefined,
+      createdAt: normalizeDateTime(row.created_at),
+      fiscalYearPeriod: row.fiscal_year_period ?? undefined,
+      announcementDate: row.announcement_date ? normalizeDate(row.announcement_date) : undefined,
+      totalDistributionShares: row.total_distribution_shares != null ? Number(row.total_distribution_shares) : undefined,
+    }));
+
+    const instruments = symbolsResult.rows
+      // Guard against index tickers (e.g. ^DJI) that may have been stored by an
+      // earlier catalog sync before the deduplicateInstruments filter was in place.
+      .filter((row) => isPersistedInstrumentTicker(row.ticker as string, String(row.market_code)))
+      .map((row) => ({
+        ticker: row.ticker,
+        name: row.name ?? undefined,
+        instrumentType: row.instrument_type,
+        // KZO-169: market_code is NOT NULL on `symbols`/`instruments` (since
+        // migration 012). Strip the `?? "TW"` provider-stamping fallback (G1).
+        marketCode: String(row.market_code) as InstrumentDef["marketCode"],
+        isProvisional: row.is_provisional,
+        lastSyncedAt: row.last_synced_at ? normalizeDateTime(row.last_synced_at) : null,
+      }));
+
+    return {
+      marketData: {
+        dividendEvents,
+        instruments,
+      },
+      instruments: instruments.map((instrument) => ({
+        ticker: instrument.ticker,
+        name: instrument.name ?? null,
+        type: instrument.instrumentType,
+        marketCode: instrument.marketCode,
+        isProvisional: instrument.isProvisional,
+        lastSyncedAt: instrument.lastSyncedAt ?? null,
+      })),
+    };
+  }
+
   private async loadStoreWithClient(
     userId: string,
     client: Pick<PoolClient, "query">,
     scope: MarketDataScope = { kind: "all" },
   ): Promise<Store> {
-    const { sql: scopedMarket, params: marketParams } = marketDataFilter(scope);
     // Batch 1: all queries with no inter-query dependencies
     const [
       userResult,
@@ -7136,10 +7229,9 @@ export class PostgresPersistence implements Persistence {
       feeProfilesResult,
       tradeEventsResult,
       lotAllocationsResult,
-      dividendEventsResult,
+      catalog,
       jobsResult,
       cashLedgerResult,
-      symbolsResult,
     ] = await Promise.all([
       client.query(
         `SELECT id, display_name, locale, cost_basis_method, quote_poll_interval_seconds
@@ -7211,22 +7303,7 @@ export class PostgresPersistence implements Persistence {
          ORDER BY trade_event_id, lot_opened_at, lot_opened_sequence, lot_id`,
         [userId],
       ),
-      client.query(
-        `SELECT id, ticker, market_code, event_type, ex_dividend_date, payment_date,
-                cash_dividend_per_share, cash_dividend_currency, stock_dividend_per_share,
-                stock_distribution_amount_raw,
-                stock_provider_value::text AS stock_provider_value, stock_provider_value_unit,
-                stock_provider_source, stock_provider_dataset,
-                stock_provider_authoritative_ratio::text AS stock_provider_authoritative_ratio,
-                stock_distribution_ratio, stock_distribution_ratio_state,
-                stock_par_value_amount, stock_par_value_currency,
-                source, source_reference, ingested_at::text AS created_at,
-                fiscal_year_period, announcement_date, total_distribution_shares
-         FROM market_data.dividend_events
-         ${scopedMarket}
-         ORDER BY ex_dividend_date, id`,
-        marketParams,
-      ),
+      this.loadMarketCatalog(client, scope),
       client.query(
         `SELECT id, user_id, account_id, profile_id, status, fee_mode, use_fallback_bindings,
                 account_revisions, fee_config_fingerprint, preview_fingerprint, expires_at, started_at, completed_at,
@@ -7250,13 +7327,6 @@ export class PostgresPersistence implements Persistence {
            AND account_id IN (SELECT id FROM accounts WHERE user_id = $1 AND deleted_at IS NULL)
          ORDER BY entry_date, booked_at, id`,
         [userId],
-      ),
-      client.query(
-        `SELECT ticker, name, instrument_type, market_code, is_provisional, last_synced_at
-         FROM market_data.instruments
-         ${scopedMarket}
-         ORDER BY market_code, ticker`,
-        marketParams,
       ),
     ]);
 
@@ -7470,35 +7540,6 @@ export class PostgresPersistence implements Persistence {
       relatedCapitalReductionId: row.related_capital_reduction_id ?? undefined,
     }));
 
-    const dividendEvents: DividendEvent[] = dividendEventsResult.rows.map((row) => ({
-      id: row.id,
-      ticker: row.ticker,
-      marketCode: row.market_code,
-      eventType: row.event_type,
-      exDividendDate: normalizeDate(row.ex_dividend_date),
-      paymentDate: normalizeDate(row.payment_date),
-      cashDividendPerShare: Number(row.cash_dividend_per_share),
-      cashDividendCurrency: row.cash_dividend_currency,
-      stockDividendPerShare: Number(row.stock_dividend_per_share),
-      stockDistributionAmountRaw: row.stock_distribution_amount_raw == null ? null : Number(row.stock_distribution_amount_raw),
-      stockProviderValue: row.stock_provider_value == null ? null : String(row.stock_provider_value),
-      stockProviderValueUnit: row.stock_provider_value_unit ?? null,
-      stockProviderSource: row.stock_provider_source ?? null,
-      stockProviderDataset: row.stock_provider_dataset ?? null,
-      stockProviderAuthoritativeRatio:
-        row.stock_provider_authoritative_ratio == null ? null : String(row.stock_provider_authoritative_ratio),
-      stockDistributionRatio: row.stock_distribution_ratio == null ? null : Number(row.stock_distribution_ratio),
-      stockDistributionRatioState: row.stock_distribution_ratio_state ?? undefined,
-      stockParValueAmount: row.stock_par_value_amount == null ? null : Number(row.stock_par_value_amount),
-      stockParValueCurrency: row.stock_par_value_currency ?? null,
-      source: row.source,
-      sourceReference: row.source_reference ?? undefined,
-      createdAt: normalizeDateTime(row.created_at),
-      fiscalYearPeriod: row.fiscal_year_period ?? undefined,
-      announcementDate: row.announcement_date ? normalizeDate(row.announcement_date) : undefined,
-      totalDistributionShares: row.total_distribution_shares != null ? Number(row.total_distribution_shares) : undefined,
-    }));
-
     const dividendDeductionEntries: DividendDeductionEntry[] = dividendDeductionsResult.rows.map((row) => ({
       id: row.id,
       dividendLedgerEntryId: row.dividend_ledger_entry_id,
@@ -7602,21 +7643,6 @@ export class PostgresPersistence implements Persistence {
       createdAt: normalizeDateTime(row.created_at),
       items: recomputeItems.get(row.id) ?? [],
     }));
-    const instruments = symbolsResult.rows
-      // Guard against index tickers (e.g. ^DJI) that may have been stored by an
-      // earlier catalog sync before the deduplicateInstruments filter was in place.
-      .filter((row) => isPersistedInstrumentTicker(row.ticker as string, String(row.market_code)))
-      .map((row) => ({
-        ticker: row.ticker,
-        name: row.name ?? undefined,
-        instrumentType: row.instrument_type,
-        // KZO-169: market_code is NOT NULL on `symbols`/`instruments` (since
-        // migration 012). Strip the `?? "TW"` provider-stamping fallback (G1).
-        marketCode: String(row.market_code) as InstrumentDef["marketCode"],
-        isProvisional: row.is_provisional,
-        lastSyncedAt: row.last_synced_at ? normalizeDateTime(row.last_synced_at) : null,
-      }));
-
     const store: Store = {
       userId,
       settings: {
@@ -7669,18 +7695,7 @@ export class PostgresPersistence implements Persistence {
         },
         policy: buildAccountingPolicy(),
       },
-      marketData: {
-        dividendEvents,
-        instruments,
-      },
-      instruments: instruments.map((instrument) => ({
-        ticker: instrument.ticker,
-        name: instrument.name ?? null,
-        type: instrument.instrumentType,
-        marketCode: instrument.marketCode,
-        isProvisional: instrument.isProvisional,
-        lastSyncedAt: instrument.lastSyncedAt ?? null,
-      })),
+      ...catalog,
       recomputeJobs,
       idempotencyKeys: new Set<string>(),
     };

@@ -7547,6 +7547,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const descriptor: SourceMutationDescriptor<ReturnType<typeof postDividend>> = {
       kind: body.dividendLedgerEntryId ? "DIVIDEND_UPDATE" : "DIVIDEND_POST",
       input: body, affectedAccountIds: [body.accountId],
+      dividendReplay: { eventId: body.dividendEventId, ledgerEntryId: body.dividendLedgerEntryId },
       childCount: body.deductions.length + body.sourceLines.length + 1,
       stagedResult: staged => staged.store.accounting.facts.dividendCalculationVersions.filter(version =>
         version.accountId === body.accountId && version.dividendEventId === body.dividendEventId),
