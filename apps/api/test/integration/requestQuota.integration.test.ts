@@ -102,3 +102,27 @@ it.skipIf(!redisUrl)("Redis: concurrent replicas → atomic fixed quota with exp
     await Promise.all([a.close?.(), b.close?.()]);
   }
 });
+
+it.skipIf(!redisUrl)("Redis: first caller times out → shared connection recovers without charging the expired caller", async () => {
+  const store = redisQuotaStore(redisUrl!);
+  const key = "vakwen:quota:test:" + randomUUID();
+  try {
+    // Fire the request deadline before Node delivers the TCP connect event.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const first = store.take(key, 2, 10_000);
+    vi.advanceTimersByTime(500);
+    const second = store.take(key, 2, 10_000);
+    vi.advanceTimersByTime(500);
+    await expect(first).rejects.toThrow("Quota timeout");
+    await expect(second).resolves.toBe(true);
+    vi.useRealTimers();
+
+    // The one-second cooldown expires within the same quota window.
+    await delay(1100);
+    expect(await store.take(key, 2, 10_000)).toBe(true);
+    expect(await store.take(key, 2, 10_000)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    await store.close?.();
+  }
+});
