@@ -23,6 +23,18 @@ export interface CapitalReductionTradeCommitResult {
   replaySummaries: ReplaySummary[];
   reusedResult: boolean;
 }
+// Issued proofs bind confirmations, but never affect a position replay. Only
+// preview simulations may use this projection. Keep the writer's copy intact.
+export function tradePreviewReplayInput(store: Store): Store {
+  const { accounting } = store;
+  const { facts } = accounting;
+  if (!facts.capitalReductions) return store;
+  const capitalReductions = { ...facts.capitalReductions };
+  delete capitalReductions.tradePreviews;
+  delete capitalReductions.draftPostingPreviews;
+  return { ...store, accounting: { ...accounting, facts: { ...facts, capitalReductions } } };
+}
+
 function state(store: Store) {
   return store.accounting.facts.capitalReductions ??= { announcements: [], actions: [], previews: [] };
 }
@@ -89,12 +101,13 @@ async function simulate(store: Store, trades: readonly BookedTradeEvent[], opera
 export async function previewCapitalReductionTrades(persistence: Persistence, context: CapitalReductionContext, kind: Kind, inputs: readonly TradeInput[]): Promise<CapitalReductionTradePreviewDto> {
   return persistence.withTransactionWriteLock(context.ownerUserId, async writer => {
     const accessDigest = await context.authorize(writer);
-    const store = structuredClone(await writer.loadStore(context.ownerUserId));
+    const store = structuredClone(await writer.loadStore(context.ownerUserId, { marketDataTickers: inputs.map(input => input.ticker) }));
     const affectedAccountIds = [...new Set(inputs.map(t => t.accountId))].sort();
-    const reserved = await reserveTrades(writer, store, inputs, kind);
+    const replayInput = tradePreviewReplayInput(store);
+    const reserved = await reserveTrades(writer, replayInput, inputs, kind);
     const previewId = randomUUID();
     const accounting = await accountingDigest(writer, store, affectedAccountIds);
-    const result = await simulate(store, reserved.trades, previewId, reserved.instruments);
+    const result = await simulate(replayInput, reserved.trades, previewId, reserved.instruments);
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
     const inputDigest = capitalReductionDigest(inputs);
     const preview = { previewId, dependentCapitalReductions: result.changes, capitalReductionDependencyDigest: result.dependencyDigest, expiresAt,
@@ -107,7 +120,7 @@ export async function previewCapitalReductionTrades(persistence: Persistence, co
 /** Caller holds the owner lock. Source, derived effects and consumed result publish once. */
 export async function commitCapitalReductionTrades(writer: TransactionWriteContext, context: CapitalReductionContext, kind: Kind, inputs: readonly TradeInput[], proof: CapitalReductionTradeProof, retryOnly = false): Promise<CapitalReductionTradeCommitResult> {
   const accessDigest = await context.authorize(writer);
-  const store = structuredClone(await writer.loadStore(context.ownerUserId));
+  const store = structuredClone(await writer.loadStore(context.ownerUserId, { marketDataTickers: inputs.map(input => input.ticker) }));
   const supplied = Object.values(proof).some(value => value !== undefined);
   const record = supplied ? state(store).tradePreviews?.find(r => r.preview.previewId === proof.capitalReductionPreviewId && r.actorId === context.actorId && r.kind === kind) : undefined;
   if (supplied && (!record || record.accessDigest !== accessDigest || record.inputDigest !== capitalReductionDigest(inputs)

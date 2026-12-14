@@ -374,6 +374,7 @@ export type TransactionAuthorizationReader = Pick<Persistence,
 /** Limit market reference reads while retaining the complete owner accounting state. */
 export type TransactionStoreLoadOptions =
   | { marketDataTicker: string }
+  | { marketDataTickers: readonly string[] }
   | { capitalReductionPreview: { previewId: string; actorId: string } };
 
 export interface TransactionWriteContext extends TransactionAuthorizationReader {
@@ -2915,6 +2916,12 @@ export interface AccountLifecyclePersistenceResult {
   feeProfileBindings?: import("@vakwen/shared-types").FeeProfileBindingDto[];
 }
 
+export interface TradeAccountContext {
+  accounts: Store["accounts"];
+  feeProfiles: Pick<Store["feeProfiles"][number], "id" | "accountId" | "name">[];
+  feeProfileBindings: Store["feeProfileBindings"];
+}
+
 export interface Persistence {
   init(): Promise<void>;
   close(): Promise<void>;
@@ -3157,6 +3164,12 @@ export interface Persistence {
       auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
     },
   ): Promise<DividendCalculationVersionDto>;
+  loadTradeAccountContext(userId: string): Promise<TradeAccountContext>;
+  loadTransactionFeeContext(userId: string, accountId: string, ticker: string): Promise<{
+    defaultCurrency: string;
+    feeProfileId: string;
+    profile: Store["feeProfiles"][number] | null;
+  } | null>;
   loadStore(userId: string): Promise<Store>;
   /**
    * Load the narrow store shape required by first-paint portfolio/dashboard

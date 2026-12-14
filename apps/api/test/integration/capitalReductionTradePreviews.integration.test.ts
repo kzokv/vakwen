@@ -42,6 +42,12 @@ describe("capital reduction ordinary and legacy AI trade review binding", () => 
   async function post(channel: Channel, extra: Record<string, unknown> = {}, change: Partial<typeof earlierBuy> = {}, key = "synthetic-proof-post") {
     return app.inject({ method: "POST", url: channel === "ordinary" ? "/portfolio/transactions" : "/ai/transactions/confirm", headers: { "idempotency-key": key }, payload: { ...body(channel, change), ...extra } });
   }
+  it("legacy AI preview: resolve account and validate bindings → no full-store read", async () => {
+    const load = vi.spyOn(app.persistence, "loadStore");
+    await preview("legacy AI");
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it("reserves a native trade instant while binding confirmation to the original timestamp input", async () => {
     const raw = { ...earlierBuy, tradeTimestamp: "2026-01-01T23:59:59.9999995Z" };
     const response = await app.inject({ method: "POST", url: "/portfolio/transactions/preview", payload: raw });
