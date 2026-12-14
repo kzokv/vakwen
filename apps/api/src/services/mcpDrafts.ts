@@ -1,4 +1,5 @@
 import { normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
+import { tradePreviewReplayInput } from "./capitalReductionTradePreview.js";
 import { MemoryPersistence } from "../persistence/memory.js";
 import { capitalReductionDigest, capitalReductionScopeDigest } from "./capitalReductionReplay.js";
 import { randomUUID } from "node:crypto";
@@ -1146,8 +1147,11 @@ async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTr
   const owner=aggregate.batch.ownerUserId;
   return deps.app.persistence.withTransactionWriteLock(owner,async writer => {
     const accessDigest=await draftPostingAccessDigest(deps,!issue,writer);
-    const before=structuredClone(await writer.loadStore(owner));
-    const draft=structuredClone(before), scopes=new Map<string,{accountId:string;ticker:string;marketCode:MarketCode}>();
+    const before = structuredClone(await writer.loadStore(owner, {
+      marketDataTickers: selectedRows.map(row => row.ticker!),
+    }));
+    const draft = structuredClone(issue ? tradePreviewReplayInput(before) : before);
+    const scopes = new Map<string, { accountId: string; ticker: string; marketCode: MarketCode }>();
     const ids=selectedRows.map(reservedDraftTradeId);
     for (const row of [...selectedRows].sort((a,b)=>a.rowNumber-b.rowNumber || a.id.localeCompare(b.id))) {
       const trade=buildTransactionRecord(draft,owner,{id:reservedDraftTradeId(row),accountId:row.accountId!,ticker:row.ticker!,marketCode:row.marketCode as MarketCode,quantity:row.quantity!,unitPrice:row.unitPrice!,priceCurrency:row.priceCurrency!,tradeDate:row.tradeDate!,tradeTimestamp:draftTimestampForBooking(row),bookingSequence:row.bookingSequence ?? undefined,commissionAmount:row.commissionAmount ?? undefined,taxAmount:row.taxAmount ?? undefined,feesSource:effectiveDraftFeesSource(row) as "CALCULATED"|"MANUAL"|"SOURCE_PROVIDED",type:row.tradeType!,isDayTrade:row.isDayTrade ?? false});

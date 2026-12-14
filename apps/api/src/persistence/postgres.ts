@@ -2002,6 +2002,9 @@ export class PostgresPersistence implements Persistence {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
           if (!options) return this.loadStoreWithClient(userId, client);
           limitedMarketData = true;
+          if ("marketDataTickers" in options) {
+            return this.loadStoreWithClient(userId, client, [...new Set(options.marketDataTickers)]);
+          }
           if ("marketDataTicker" in options) {
             return this.loadStoreWithClient(userId, client, options.marketDataTicker);
           }
@@ -7062,10 +7065,14 @@ export class PostgresPersistence implements Persistence {
   private async loadStoreWithClient(
     userId: string,
     client: Pick<PoolClient, "query">,
-    marketDataTicker?: string | null,
+    marketDataTicker?: string | string[] | null,
   ): Promise<Store> {
     // undefined keeps the general Store contract; null omits market references.
-    const scopedMarket = marketDataTicker === undefined ? "" : "WHERE market_code = 'TW' AND ticker = $1";
+    // Trade batches may span markets. Retain all listings of each selected
+    // symbol so existing market-aware replay and classification still apply.
+    const scopedMarket = marketDataTicker === undefined ? ""
+      : Array.isArray(marketDataTicker) ? "WHERE ticker = ANY($1::text[])"
+      : "WHERE market_code = 'TW' AND ticker = $1";
     const marketParams = marketDataTicker === undefined ? [] : [marketDataTicker];
     // Batch 1: all queries with no inter-query dependencies
     const [

@@ -374,6 +374,7 @@ export type TransactionAuthorizationReader = Pick<Persistence,
 /** Limit market reference reads while retaining the complete owner accounting state. */
 export type TransactionStoreLoadOptions =
   | { marketDataTicker: string }
+  | { marketDataTickers: readonly string[] }
   | { capitalReductionPreview: { previewId: string; actorId: string } };
 
 export interface TransactionWriteContext extends TransactionAuthorizationReader {

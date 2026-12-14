@@ -27,6 +27,30 @@ postgres("capital reduction private proof and complete writer real Postgres", ()
     persistence = new PostgresPersistence({ databaseUrl: databaseUrl!, redisUrl: redisUrl! }); await persistence.init(); await persistence.ensureDevBypassUser();
   });
   afterEach(async () => { if (app) await app.close(); else await persistence?.close(); app = undefined; await pool?.end(); });
+  it("trade replay: selecting multiple symbols → keeps all listings and owner facts without unrelated market rows", async () => {
+    await persistence.upsertInstruments("user-1", [
+      { ticker: "MATCH", marketCode: "TW", type: "STOCK" },
+      { ticker: "MATCH", marketCode: "US", type: "STOCK" },
+      { ticker: "SECOND", marketCode: "US", type: "STOCK" },
+      { ticker: "OTHER", marketCode: "TW", type: "STOCK" },
+    ]);
+    await pool.query(`INSERT INTO market_data.dividend_events
+      (id,ticker,market_code,event_type,ex_dividend_date,payment_date,cash_dividend_per_share,cash_dividend_currency,source)
+      SELECT ticker,ticker,'TW','CASH','2026-01-01','2026-02-01',1,'TWD','fixture'
+      FROM unnest(ARRAY['MATCH','OTHER']) AS t(ticker)`);
+    const full = await persistence.loadStore("user-1");
+    await persistence.withTransactionWriteLock("user-1", async writer => {
+      const scoped = await writer.loadStore("user-1", { marketDataTickers: ["MATCH", "SECOND", "MATCH"] });
+      expect(scoped.instruments.map(i => [i.ticker, i.marketCode])).toEqual([
+        ["MATCH", "TW"], ["MATCH", "US"], ["SECOND", "US"],
+      ]);
+      expect(scoped.marketData.dividendEvents.map(e => e.ticker)).toEqual(["MATCH"]);
+      expect(scoped.accounting.facts).toEqual(full.accounting.facts);
+      expect(scoped.accounts).toEqual(full.accounts);
+      await expect(writer.loadStore("other-owner", { marketDataTickers: ["MATCH"] })).rejects.toThrow("owner mismatch");
+    });
+  });
+
   async function seeded(accountId?: string) {
     const fixture = await seedSequentialCapitalReductionFixture(persistence, { accountId, calculatedFees: true });
     const store = await persistence.loadStore("user-1"), profile = store.feeProfiles.find(row => row.id === fixture.profileId)!;

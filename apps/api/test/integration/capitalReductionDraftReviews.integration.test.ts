@@ -65,6 +65,51 @@ describe("capital reduction selected draft review through public HTTP and MCP", 
     const result = await app.inject({ method: "POST", url: `/ai/transaction-drafts/${batchId}/confirm`, payload });
     return { ok: result.statusCode === 200, content: result.json() as unknown, statusCode: result.statusCode };
   }
+  it("trade previews: HTTP trade and selected MCP draft → each requests only its replay symbols", async () => {
+    await app.persistence.upsertInstruments("user-1", [{ ticker: "OTHER", marketCode: "TW", type: "STOCK" }]);
+    const aggregate = await batch([candidate(1), candidate(2, "acc-1", "OTHER")]);
+    const loadOptions: unknown[] = [];
+    const lock = app.persistence.withTransactionWriteLock.bind(app.persistence);
+    vi.spyOn(app.persistence, "withTransactionWriteLock").mockImplementation((owner, execute) =>
+      lock(owner, writer => execute({
+        ...writer,
+        loadStore: (id, options) => {
+          loadOptions.push(options);
+          return writer.loadStore(id, options);
+        },
+      })),
+    );
+    const response = await app.inject({
+      method: "POST", url: "/portfolio/transactions/preview", payload: candidate(1),
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(loadOptions).toEqual([{ marketDataTickers: ["SYNTH"] }]);
+    loadOptions.length = 0;
+    await preview("MCP", aggregate, [aggregate.rows.find(row => row.ticker === "OTHER")!.id]);
+    expect(loadOptions).toEqual([{ marketDataTickers: ["OTHER"] }]);
+  });
+
+  it("issued proofs: preview again over HTTP and MCP → exclude prior proofs from simulation and retain them for confirmation", async () => {
+    const aggregate = await batch();
+    const selected = [aggregate.rows[0]!.id];
+    const http = () => app.inject({ method: "POST", url: "/portfolio/transactions/preview", payload: candidate(1) });
+    const first = await http();
+    expect(first.statusCode).toBe(200);
+    const issued = await preview("MCP", aggregate, selected);
+    const saves = vi.spyOn(MemoryPersistence.prototype, "saveStore");
+    expect((await http()).statusCode).toBe(200);
+    await preview("MCP", aggregate, selected);
+    expect(saves.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (const [store] of saves.mock.calls) {
+      const facts = store.accounting.facts.capitalReductions;
+      expect(facts?.tradePreviews).toBeUndefined();
+      expect(facts?.draftPostingPreviews).toBeUndefined();
+    }
+    const persisted = (await app.persistence.loadStore("user-1")).accounting.facts.capitalReductions!;
+    expect(persisted.tradePreviews?.map(r => r.preview.previewId)).toContain(first.json().previewId);
+    expect(persisted.draftPostingPreviews?.map(r => r.digest)).toContain(issued.capitalReductionDependencyDigest);
+  });
+
   for (const channel of ["HTTP", "MCP"] as const) {
     it.each(["missing", "tampered", "selection", "edited row", "source", "revoked"])(`[REVIEW-F02 draft ${channel} %s]: review binding/access drift → no source, cash, row confirmation or audit writes`, async fault => {
       let aggregate = await batch(); const selected = [aggregate.rows[0]!.id];
