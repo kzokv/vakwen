@@ -35,6 +35,11 @@ export function replayTradeSource(trade: BookedTradeEvent) {
 }
 export function replayActionSource(action: PositionAction) {
   const source = sourceInstants(action, ["actionTimestamp", "bookedAt", "supersededAt"]);
+  // PostgreSQL reads absent capital_reduction_detail as null. Hash newly staged
+  // stock dividends the same way so reloading cannot change a downstream proof.
+  if (source.actionType === "STOCK_DIVIDEND" && source.capitalReduction == null) {
+    return { ...source, capitalReduction: null };
+  }
   if (!source.capitalReduction) return source;
   const { repaymentReceipts, fractionSettlement, fractionAdjustments, reason, ...conversion } = reductionInputSource(source.capitalReduction);
   void [repaymentReceipts, fractionSettlement, fractionAdjustments, reason];

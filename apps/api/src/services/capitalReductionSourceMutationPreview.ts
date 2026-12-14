@@ -17,6 +17,7 @@ export interface SourceMutationDescriptor<T extends object> {
   affectedAccountIds: string[];
   sourceId?: string;
   childCount?: number;
+  dividendReplay?: { eventId: string; ledgerEntryId?: string };
   stageContextDigest?: string;
   stage: (freshStore: Store, reservation: CapitalReductionSourceReservation, writer: TransactionWriteContext) => Promise<SourceMutationStageResult<T>>;
   stagedResult?: (staged: SourceMutationStageResult<T>) => unknown;
@@ -32,7 +33,45 @@ export interface SourceMutationCommitResult<T extends object> {
 function state(store: Store) {
   return store.accounting.facts.capitalReductions ??= { announcements: [], actions: [], previews: [] };
 }
-async function accountingDigest(writer: TransactionWriteContext, store: Store, descriptor: Pick<SourceMutationDescriptor<object>, "affectedAccountIds" | "stageContextDigest">) {
+type SourceAccountingInput = Pick<SourceMutationDescriptor<object>, "affectedAccountIds" | "stageContextDigest" | "dividendReplay">;
+type ProofCatalog = Pick<Store, "marketData" | "instruments">;
+
+async function loadSourceStore(writer: TransactionWriteContext, owner: string, descriptor: SourceAccountingInput) {
+  const { dividendReplay, affectedAccountIds } = descriptor;
+  const loadCatalog = writer.loadDividendProofCatalog?.bind(writer);
+  // Choose once. Memory writers publish the entire store, and cached retries need no proof read.
+  if (!dividendReplay || !loadCatalog) {
+    const store = await writer.loadStore(owner);
+    return { store, prepareAccounting: () => accountingDigest(writer, store, descriptor, store) };
+  }
+
+  const store = await writer.loadStore(owner, { marketDataTickers: [] });
+  const prepareAccounting = async () => {
+    // Use one ordered catalog for the full proof and the smaller replay snapshot.
+    const catalog = await loadCatalog();
+    const tickers = new Set<string>();
+    for (const action of store.accounting.facts.capitalReductions?.actions ?? []) {
+      if (affectedAccountIds.includes(action.accountId)) tickers.add(action.ticker);
+    }
+    // Updates must still resolve the original event to detect an event mismatch.
+    const original = dividendReplay.ledgerEntryId
+      ? store.accounting.facts.dividendLedgerEntries.find(entry =>
+          entry.id === dividendReplay.ledgerEntryId && affectedAccountIds.includes(entry.accountId))
+      : undefined;
+    for (const event of catalog.marketData.dividendEvents) {
+      if (event.id === dividendReplay.eventId || event.id === original?.dividendEventId) tickers.add(event.ticker);
+    }
+    store.instruments = catalog.instruments.filter(row => tickers.has(row.ticker));
+    store.marketData = {
+      instruments: catalog.marketData.instruments.filter(row => tickers.has(row.ticker)),
+      dividendEvents: catalog.marketData.dividendEvents.filter(row => tickers.has(row.ticker)),
+    };
+    return accountingDigest(writer, store, descriptor, catalog);
+  };
+  return { store, prepareAccounting };
+}
+
+async function accountingDigest(writer: TransactionWriteContext, store: Store, descriptor: SourceAccountingInput, catalog: ProofCatalog) {
   for (const id of descriptor.affectedAccountIds) {
     if (!store.accounts.some(a => a.id === id && a.userId === store.userId)) throw routeError(404, "account_not_found", "Account not found");
   }
@@ -42,8 +81,8 @@ async function accountingDigest(writer: TransactionWriteContext, store: Store, d
     accounts: store.accounts,
     profiles: store.feeProfiles,
     bindings: store.feeProfileBindings,
-    instruments: store.instruments,
-    dividendEvents: store.marketData.dividendEvents,
+    instruments: catalog.instruments,
+    dividendEvents: catalog.marketData.dividendEvents,
     facts,
     stageContext: descriptor.stageContextDigest,
     actions: (capitalReductions?.actions ?? []).map(a => ({ id: a.id, revision: a.revision, status: a.status, calculation: a.calculation, reconciliation: a.reconciliation,
@@ -53,8 +92,8 @@ async function accountingDigest(writer: TransactionWriteContext, store: Store, d
 export async function previewSourceMutation<T extends object>(persistence: Persistence, context: CapitalReductionContext, descriptor: SourceMutationDescriptor<T>): Promise<CapitalReductionSourceMutationPreviewDto> {
   return persistence.withTransactionWriteLock(context.ownerUserId, async writer => {
     const accessDigest = await context.authorize(writer);
-    const store = structuredClone(await writer.loadStore(context.ownerUserId));
-    const accounting = await accountingDigest(writer, store, descriptor);
+    const { store, prepareAccounting } = await loadSourceStore(writer, context.ownerUserId, descriptor);
+    const accounting = await prepareAccounting();
     const previewId = randomUUID();
     const reservation: CapitalReductionSourceReservation = {
       operationId: previewId, sourceId: descriptor.sourceId ?? randomUUID(), bookedAt: new Date().toISOString(),
@@ -91,7 +130,7 @@ export function getIssuedSourceMutationProof(store: Store, actorId: string, kind
 /** Caller owns the transaction; staging performs no writes to live persistence. */
 export async function commitSourceMutation<T extends object>(writer: TransactionWriteContext, context: CapitalReductionContext, descriptor: SourceMutationDescriptor<T>, proof: TradeConfirmationProofDto, retryOnly = false): Promise<SourceMutationCommitResult<T>> {
   const accessDigest = await context.authorize(writer);
-  const store = structuredClone(await writer.loadStore(context.ownerUserId));
+  const { store, prepareAccounting } = await loadSourceStore(writer, context.ownerUserId, descriptor);
   const supplied = Object.values(proof).some(value => value !== undefined);
   const record = supplied ? state(store).sourceMutationPreviews?.find(r => r.preview.previewId === proof.capitalReductionPreviewId && r.actorId === context.actorId && r.kind === descriptor.kind) : undefined;
   if (supplied && (!record || record.inputDigest !== capitalReductionDigest(descriptor.input) || record.accessDigest !== accessDigest
@@ -105,7 +144,7 @@ export async function commitSourceMutation<T extends object>(writer: Transaction
   }
   if (retryOnly) throw routeError(409, "duplicate_idempotency_key", "Duplicate idempotency key has no committed result for this preview");
   if (record && Date.parse(record.preview.expiresAt) <= Date.now()) throw routeError(409, "capital_reduction_preview_expired", "Source preview expired; request another preview");
-  const accounting = await accountingDigest(writer, store, descriptor);
+  const accounting = await prepareAccounting();
   if (record && record.accountingDigest !== accounting) throw routeError(409, "capital_reduction_preview_stale", "Source history changed; request another preview");
   const reservation = record?.reservation ?? { operationId: randomUUID(), sourceId: descriptor.sourceId ?? randomUUID(), bookedAt: new Date().toISOString(), childIds: Array.from({ length: descriptor.childCount ?? 0 }, () => randomUUID()) };
   const staged = await descriptor.stage(store, reservation, writer);

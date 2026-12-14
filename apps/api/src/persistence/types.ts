@@ -387,7 +387,10 @@ export interface TransactionWriteContext extends TransactionAuthorizationReader 
   commitCapitalReductionGeneration(userId: string, batch: CapitalReductionGenerationCommit | SnapshotReplacementCommit): Promise<boolean>;
 
   saveCapitalReductionStore(userId: string, store: Store, commitAccounting?: boolean): Promise<void>;
+  /** Detached owner snapshot. A scoped load still contains every accounting fact. */
   loadStore(userId: string, options?: TransactionStoreLoadOptions): Promise<Store>;
+  /** SQL writers can read proof inputs separately without attaching the catalog to replay. */
+  loadDividendProofCatalog?(): Promise<Pick<Store, "marketData" | "instruments">>;
   getInstrument(ticker: string, marketCode?: string): Promise<InstrumentRow | null>;
   upsertInstruments(userId: string, instruments: Store["instruments"]): Promise<void>;
   savePostedTrade(userId: string, accounting: AccountingStore, tradeEventId: string): Promise<void>;
