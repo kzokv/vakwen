@@ -3391,25 +3391,6 @@ function rethrowFxTransferError(error: unknown): never {
   throw error;
 }
 
-function resolveTransactionFeeProfile(
-  store: Store,
-  accountId: string,
-  ticker: string,
-): FeeProfile {
-  // KZO-183: bindings no longer carry marketCode — resolution by (accountId, ticker)
-  // only. Market enforcement is handled separately via the trade booking guard.
-  const override = store.feeProfileBindings.find(
-    (binding) => binding.accountId === accountId && binding.ticker === ticker,
-  );
-
-  if (override) {
-    return requireProfile(store, override.feeProfileId);
-  }
-
-  const account = requireAccount(store, accountId);
-  return requireProfile(store, account.feeProfileId);
-}
-
 async function resolveDashboardPerformanceAsOfFromTrades(
   persistence: Persistence,
   trades: ReadonlyArray<SnapshotTradeInput>,
@@ -5589,8 +5570,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       accountId: userScopedIdSchema,
     }).parse(req.body);
 
-    const { store } = await loadUserStore(app, req);
-    const account = store.accounts.find((item) => item.id === body.accountId);
+    const { contextUserId } = resolveUserId(req, app.oauthConfig?.sessionSecret);
+    const account = await app.persistence.loadTransactionFeeContext(contextUserId, body.accountId, body.ticker);
     if (!account) {
       throw routeError(404, "account_not_found", "Account not found");
     }
@@ -5601,7 +5582,10 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const instrument = await app.persistence.getInstrument(body.ticker, body.marketCode);
     const marketCode = body.marketCode;
     const instrumentType: InstrumentType = instrument?.instrumentType ?? "STOCK";
-    const profile = resolveTransactionFeeProfile(store, account.id, body.ticker);
+    const { profile } = account;
+    if (!profile) {
+      throw routeError(404, "fee_profile_not_found", `Fee profile ${account.feeProfileId} was not found.`);
+    }
     // KZO-169 (D3): trade currency derives from instrument.market_code via
     // `currencyFor()`. The previous `profile.commissionCurrency ?? "TWD"`
     // was a provider-stamping audit (G1) target.

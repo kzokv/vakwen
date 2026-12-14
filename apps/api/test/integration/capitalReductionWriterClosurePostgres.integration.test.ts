@@ -51,6 +51,30 @@ postgres("capital reduction private proof and complete writer real Postgres", ()
     });
   });
 
+  it("fee estimate: resolve active owner and ticker override → same profile and rules as the full store", async () => {
+    const store = await persistence.loadStore("user-1");
+    const account = store.accounts[0]!;
+    const profile = store.feeProfiles.find(p => p.id === account.feeProfileId)!;
+    store.feeProfiles.push({
+      ...profile, id: "estimate-override", name: "Estimate override", minimumCommissionAmount: 37,
+      taxRules: profile.taxRules?.map((rule, i) => ({ ...rule, id: `estimate-rule-${i}` })),
+    });
+    store.feeProfileBindings.push({ accountId: account.id, ticker: "MATCH", feeProfileId: "estimate-override" });
+    await persistence.saveStore(store);
+    const full = await persistence.loadStore("user-1");
+    for (const [ticker, id] of [["MATCH", "estimate-override"], ["OTHER", account.feeProfileId]] as const) {
+      const context = await persistence.loadTransactionFeeContext("user-1", account.id, ticker);
+      expect(context).toEqual({
+        defaultCurrency: account.defaultCurrency, feeProfileId: id,
+        profile: full.feeProfiles.find(p => p.id === id),
+      });
+    }
+    const other = await persistence.resolveOrCreateUser("google", "other", { email: "other@example.test", name: "Other" });
+    expect(await persistence.loadTransactionFeeContext(other.userId, account.id, "MATCH")).toBeNull();
+    await pool.query("UPDATE accounts SET deleted_at = now() WHERE id = $1", [account.id]);
+    expect(await persistence.loadTransactionFeeContext("user-1", account.id, "MATCH")).toBeNull();
+  });
+
   async function seeded(accountId?: string) {
     const fixture = await seedSequentialCapitalReductionFixture(persistence, { accountId, calculatedFees: true });
     const store = await persistence.loadStore("user-1"), profile = store.feeProfiles.find(row => row.id === fixture.profileId)!;

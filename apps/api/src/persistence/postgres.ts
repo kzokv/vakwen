@@ -7057,6 +7057,32 @@ export class PostgresPersistence implements Persistence {
       .filter((instrument): instrument is InstrumentOptionDto => instrument !== null);
   }
 
+  async loadTransactionFeeContext(userId: string, accountId: string, ticker: string) {
+    await this.ensureDefaultPortfolioData(userId);
+    const { rows } = await this.pool.query(
+      `SELECT a.default_currency, COALESCE(o.fee_profile_id, a.fee_profile_id) AS selected_id,
+              fp.id, fp.account_id, fp.name, fp.commission_rate_bps, fp.board_commission_rate,
+              fp.commission_discount_percent, fp.commission_discount_bps, fp.minimum_commission_amount,
+              fp.commission_currency, fp.commission_rounding_mode, fp.tax_rounding_mode,
+              fp.stock_sell_tax_rate_bps, fp.stock_day_trade_tax_rate_bps, fp.commission_charge_mode,
+              fp.etf_sell_tax_rate_bps, fp.bond_etf_sell_tax_rate_bps,
+              (SELECT json_agg(r ORDER BY r.sort_order, r.id)
+               FROM fee_profile_tax_rules r WHERE r.fee_profile_id = fp.id) AS tax_rules
+       FROM accounts a
+       LEFT JOIN account_fee_profile_overrides o ON o.account_id = a.id AND o.ticker = $3
+       LEFT JOIN fee_profiles fp ON fp.account_id = a.id AND fp.id = COALESCE(o.fee_profile_id, a.fee_profile_id)
+       WHERE a.user_id = $1 AND a.id = $2 AND a.deleted_at IS NULL`,
+      [userId, accountId, ticker],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      defaultCurrency: String(row.default_currency),
+      feeProfileId: String(row.selected_id),
+      profile: row.id ? hydrateEditableFeeProfile(row, row.tax_rules ?? []) : null,
+    };
+  }
+
   async loadStore(userId: string): Promise<Store> {
     await this.ensureDefaultPortfolioData(userId);
     return this.loadStoreWithClient(userId, this.pool);

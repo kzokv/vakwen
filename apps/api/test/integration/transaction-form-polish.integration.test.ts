@@ -286,6 +286,17 @@ describe("transaction form polish routes", () => {
     );
   });
 
+  it("fee estimate: calculate a buy → no portfolio or market catalog hydration", async () => {
+    const load = vi.spyOn(app.persistence, "loadStore");
+    const response = await app.inject({
+      method: "POST", url: "/portfolio/transactions/estimate", headers: authHeaders,
+      payload: { accountId: "acc-1", ticker: "2330", marketCode: "TW", type: "BUY", quantity: 10, unitPrice: 42 },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({ commissionAmount: expect.any(Number), taxAmount: 0 });
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it("POST /portfolio/transactions/estimate uses ticker binding overrides and instrument type", async () => {
     const store = await app.persistence.loadStore("user-1");
     const overrideProfile: FeeProfile = {

@@ -3201,6 +3201,16 @@ export class MemoryPersistence implements Persistence {
     ).length;
   }
 
+  async loadTransactionFeeContext(userId: string, accountId: string, ticker: string) {
+    const store = this.getOrCreateStore(userId);
+    const account = store.accounts.find(a => a.id === accountId && a.userId === userId);
+    if (!account) return null;
+    const override = store.feeProfileBindings.find(b => b.accountId === accountId && b.ticker === ticker);
+    const feeProfileId = override?.feeProfileId ?? account.feeProfileId;
+    const profile = store.feeProfiles.find(p => p.id === feeProfileId && p.accountId === accountId);
+    return { defaultCurrency: account.defaultCurrency, feeProfileId, profile: structuredClone(profile ?? null) };
+  }
+
   async loadStore(userId:string):Promise<Store> { return structuredClone(await this.loadStoreMutable(userId)); }
 
   private async loadStoreMutable(userId: string) {

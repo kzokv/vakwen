@@ -3158,6 +3158,11 @@ export interface Persistence {
       auditInput: Omit<AuditLogInput, "action" | "targetUserId">;
     },
   ): Promise<DividendCalculationVersionDto>;
+  loadTransactionFeeContext(userId: string, accountId: string, ticker: string): Promise<{
+    defaultCurrency: string;
+    feeProfileId: string;
+    profile: Store["feeProfiles"][number] | null;
+  } | null>;
   loadStore(userId: string): Promise<Store>;
   /**
    * Load the narrow store shape required by first-paint portfolio/dashboard
