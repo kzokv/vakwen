@@ -63,20 +63,15 @@ export function redisQuotaStore(url: string): QuotaStore {
   // Redis emits socket errors independently of rejected commands.
   client.on("error", () => {});
   let connecting: Promise<unknown> | undefined;
+  let connectEventReceived = false;
+  client.on("connect", () => { connectEventReceived = true; });
   let retryAt = 0;
   async function close() {
     if (client.isOpen) await client.disconnect();
   }
-  async function consume(key: string, limit: number, windowMs: number) {
-    if (!client.isReady) {
-      connecting ??= client.connect().finally(() => { connecting = undefined; });
-      await connecting;
-    }
-    const result = await client.eval(takeScript, {
-      keys: [key], arguments: [String(limit), String(windowMs)],
-    });
-    if (result !== 0 && result !== 1) throw new Error("Unexpected quota response");
-    return result === 1;
+  function connect() {
+    connectEventReceived = false;
+    return client.connect().finally(() => { connecting = undefined; });
   }
   return {
     close,
@@ -84,15 +79,27 @@ export function redisQuotaStore(url: string): QuotaStore {
       if (Date.now() < retryAt) throw new Error("Quota store unavailable");
       let timer: NodeJS.Timeout | undefined;
       try {
-        return await Promise.race([
-          consume(key, limit, windowMs),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Quota timeout")), 1000);
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Quota timeout")), 1000);
+        });
+        if (!client.isReady) {
+          connecting ??= connect();
+          // A request that timed out waiting for TCP must never submit a late EVAL.
+          await Promise.race([connecting, deadline]);
+        }
+        const result = await Promise.race([
+          client.eval(takeScript, {
+            keys: [key], arguments: [String(limit), String(windowMs)],
           }),
+          deadline,
         ]);
+        if (result !== 0 && result !== 1) throw new Error("Unexpected quota response");
+        return result === 1;
       } catch (error) {
         retryAt = Date.now() + 1000;
-        await close();
+        // node-redis 4 can become ready but closed if disconnected before the
+        // TCP connect event. Let its own connectTimeout handle that phase.
+        if (!connecting || connectEventReceived) await close();
         throw error;
       } finally {
         clearTimeout(timer);
