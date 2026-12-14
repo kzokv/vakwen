@@ -286,6 +286,17 @@ describe("transaction form polish routes", () => {
     );
   });
 
+  it("fee estimate: persistence rejects lookup → server error without full-store fallback", async () => {
+    const load = vi.spyOn(app.persistence, "loadStore");
+    vi.spyOn(app.persistence, "loadTransactionFeeContext").mockRejectedValueOnce(new Error("fee lookup failed"));
+    const response = await app.inject({
+      method: "POST", url: "/portfolio/transactions/estimate", headers: authHeaders,
+      payload: { accountId: "acc-1", ticker: "2330", marketCode: "TW", type: "BUY", quantity: 10, unitPrice: 42 },
+    });
+    expect(response.statusCode).toBe(500);
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it("fee estimate: calculate a buy → no portfolio or market catalog hydration", async () => {
     const load = vi.spyOn(app.persistence, "loadStore");
     const response = await app.inject({

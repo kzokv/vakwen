@@ -62,6 +62,10 @@ postgres("capital reduction private proof and complete writer real Postgres", ()
     store.feeProfileBindings.push({ accountId: account.id, ticker: "MATCH", feeProfileId: "estimate-override" });
     await persistence.saveStore(store);
     const full = await persistence.loadStore("user-1");
+    const context = await persistence.loadTradeAccountContext("user-1");
+    expect(context.accounts).toEqual(full.accounts);
+    expect(context.feeProfiles).toEqual(full.feeProfiles.map(({ id, accountId, name }) => ({ id, accountId, name })));
+    expect(context.feeProfileBindings).toEqual(full.feeProfileBindings);
     for (const [ticker, id] of [["MATCH", "estimate-override"], ["OTHER", account.feeProfileId]] as const) {
       const context = await persistence.loadTransactionFeeContext("user-1", account.id, ticker);
       expect(context).toEqual({
@@ -71,8 +75,15 @@ postgres("capital reduction private proof and complete writer real Postgres", ()
     }
     const other = await persistence.resolveOrCreateUser("google", "other", { email: "other@example.test", name: "Other" });
     expect(await persistence.loadTransactionFeeContext(other.userId, account.id, "MATCH")).toBeNull();
+    const foreign = await persistence.loadTradeAccountContext(other.userId);
+    expect(foreign.accounts.some(a => a.id === account.id)).toBe(false);
+    expect(foreign.feeProfiles.some(p => p.accountId === account.id)).toBe(false);
+    expect(foreign.feeProfileBindings.some(b => b.accountId === account.id)).toBe(false);
     await pool.query("UPDATE accounts SET deleted_at = now() WHERE id = $1", [account.id]);
     expect(await persistence.loadTransactionFeeContext("user-1", account.id, "MATCH")).toBeNull();
+    expect(await persistence.loadTradeAccountContext("user-1")).toEqual({
+      accounts: [], feeProfiles: [], feeProfileBindings: [],
+    });
   });
 
   async function seeded(accountId?: string) {

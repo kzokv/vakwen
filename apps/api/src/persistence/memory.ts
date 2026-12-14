@@ -135,6 +135,7 @@ import type {
   ResolveOrCreateUserOptions,
   ResolveOrCreateUserResult,
   ReplayedPositionScopeInput,
+  TradeAccountContext,
   TransactionWriteContext,
   TradeEventPatch,
   UpdatePostedCashDividendInput,
@@ -3199,6 +3200,15 @@ export class MemoryPersistence implements Persistence {
         row.revokedAt === null &&
         new Date(row.expiresAt).getTime() > now,
     ).length;
+  }
+
+  async loadTradeAccountContext(userId: string): Promise<TradeAccountContext> {
+    const { accounts, feeProfiles, feeProfileBindings } = this.getOrCreateStore(userId);
+    return {
+      accounts: structuredClone(accounts),
+      feeProfiles: feeProfiles.map(({ id, accountId, name }) => ({ id, accountId, name })),
+      feeProfileBindings: structuredClone(feeProfileBindings),
+    };
   }
 
   async loadTransactionFeeContext(userId: string, accountId: string, ticker: string) {

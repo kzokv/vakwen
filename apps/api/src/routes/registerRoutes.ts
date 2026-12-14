@@ -240,6 +240,7 @@ import type { RecomputeJob, Store, Transaction } from "../types/store.js";
 import type {
   AiConnectorAccessLogRecord,
   AiConnectorConnectionRecord,
+  TradeAccountContext,
   AiTransactionDraftBatchAggregate,
   AiTransactionDraftBatchRecord,
   AiTransactionDraftRowRecord,
@@ -2456,7 +2457,7 @@ function createSeededStoreForUser(userId: string): Store {
   return store;
 }
 
-function getStoreIntegrityIssue(store: Store): IntegrityIssueDto | null {
+function getStoreIntegrityIssue(store: TradeAccountContext): IntegrityIssueDto | null {
   if (store.feeProfiles.length === 0) {
     return {
       code: "missing_fee_profiles",
@@ -2511,7 +2512,7 @@ function getStoreIntegrityIssue(store: Store): IntegrityIssueDto | null {
   return null;
 }
 
-function assertStoreIntegrity(store: Store): void {
+function assertStoreIntegrity(store: TradeAccountContext): void {
   const issue = getStoreIntegrityIssue(store);
   if (!issue) return;
   throw routeError(409, issue.code, issue.message);
@@ -2730,7 +2731,7 @@ function requireProfile(store: Store, profileId: string): FeeProfile {
   return profile;
 }
 
-function requireAccount(store: Store, accountId: string) {
+function requireAccount(store: Pick<Store, "accounts">, accountId: string) {
   const account = store.accounts.find((item) => item.id === accountId);
   if (!account) {
     throw routeError(404, "account_not_found", `Account ${accountId} was not found.`);
@@ -5571,8 +5572,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     }).parse(req.body);
 
     const { contextUserId } = resolveUserId(req, app.oauthConfig?.sessionSecret);
-    const account = await app.persistence.loadTransactionFeeContext(contextUserId, body.accountId, body.ticker);
-    if (!account) {
+    const feeContext = await app.persistence.loadTransactionFeeContext(contextUserId, body.accountId, body.ticker);
+    if (!feeContext) {
       throw routeError(404, "account_not_found", "Account not found");
     }
 
@@ -5582,19 +5583,19 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const instrument = await app.persistence.getInstrument(body.ticker, body.marketCode);
     const marketCode = body.marketCode;
     const instrumentType: InstrumentType = instrument?.instrumentType ?? "STOCK";
-    const { profile } = account;
+    const { profile } = feeContext;
     if (!profile) {
-      throw routeError(404, "fee_profile_not_found", `Fee profile ${account.feeProfileId} was not found.`);
+      throw routeError(404, "fee_profile_not_found", `Fee profile ${feeContext.feeProfileId} was not found.`);
     }
     // KZO-169 (D3): trade currency derives from instrument.market_code via
     // `currencyFor()`. The previous `profile.commissionCurrency ?? "TWD"`
     // was a provider-stamping audit (G1) target.
     const tradeCurrency = currencyFor(marketCode);
-    if (account.defaultCurrency !== tradeCurrency) {
+    if (feeContext.defaultCurrency !== tradeCurrency) {
       throw routeError(
         400,
         "currency_mismatch",
-        `Trade currency ${tradeCurrency} does not match account currency ${account.defaultCurrency}`,
+        `Trade currency ${tradeCurrency} does not match account currency ${feeContext.defaultCurrency}`,
       );
     }
     const commissionCurrency = profile.commissionCurrency ?? "TWD";
@@ -8975,9 +8976,9 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const body = legacyAiTransactionSchema.parse(req.body);
     const context = capitalReductionRequestContext(app, req, true);
     await context.authorize();
-    const store = await app.persistence.loadStore(context.ownerUserId);
-    assertStoreIntegrity(store);
-    const marketCode = marketCodeFor(requireAccount(store, body.accountId).defaultCurrency);
+    const accountContext = await app.persistence.loadTradeAccountContext(context.ownerUserId);
+    assertStoreIntegrity(accountContext);
+    const marketCode = marketCodeFor(requireAccount(accountContext, body.accountId).defaultCurrency);
     return previewCapitalReductionTrades(app.persistence, context, "AI_BATCH", body.proposals.map(proposal => ({ ...proposal, accountId: body.accountId, marketCode })));
   });
 

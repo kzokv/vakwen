@@ -65,6 +65,15 @@ describe("capital reduction selected draft review through public HTTP and MCP", 
     const result = await app.inject({ method: "POST", url: `/ai/transaction-drafts/${batchId}/confirm`, payload });
     return { ok: result.statusCode === 200, content: result.json() as unknown, statusCode: result.statusCode };
   }
+  it("draft component: render accounts and posting preview → no full-store read", async () => {
+    const aggregate = await batch();
+    const load = vi.spyOn(app.persistence, "loadStore");
+    const response = await call("get_transaction_draft_batch_component", { batchId: aggregate.batch.id });
+    expect(response.result?.isError, JSON.stringify(response)).not.toBe(true);
+    expect(response.error).toBeUndefined();
+    expect(load).not.toHaveBeenCalled();
+  });
+
   it("trade previews: HTTP trade and selected MCP draft → each requests only its replay symbols", async () => {
     await app.persistence.upsertInstruments("user-1", [{ ticker: "OTHER", marketCode: "TW", type: "STOCK" }]);
     const aggregate = await batch([candidate(1), candidate(2, "acc-1", "OTHER")]);
