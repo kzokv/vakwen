@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@vakwen/config", async importOriginal => { const original = await importOriginal<typeof import("@vakwen/config")>(); return { ...original, Env: { ...original.Env, AUTH_MODE: "dev_bypass", getDatabaseUrl: () => process.env.POSTGRES_TEST_DB_URL ?? process.env.DB_URL ?? original.Env.getDatabaseUrl(), getRedisUrl: () => process.env.POSTGRES_TEST_REDIS_URL ?? process.env.REDIS_URL ?? original.Env.getRedisUrl() } }; });
 import { buildApp } from "../../src/app.js";
+import { MemoryPersistence } from "../../src/persistence/memory.js";
 import { PostgresPersistence } from "../../src/persistence/postgres.js";
 import { createDividendEvent, postDividend } from "../../src/services/dividends.js";
 import { previewCapitalReductionTrades, commitCapitalReductionTrades } from "../../src/services/capitalReductionTradePreview.js";
@@ -13,7 +14,7 @@ import { previewRecompute, confirmRecompute } from "../../src/services/recompute
 import { seedSequentialCapitalReductionFixture, amendInput, confirmation } from "../helpers/capitalReductionFixtures.js";
 import type { RecomputeJob, Store } from "../../src/types/store.js";
 import { createAiConnectorConnection } from "../../src/services/mcpConnectorLifecycle.js";
-import type { CapitalReductionPreviewDto, McpTransactionDraftPostingPreviewDto } from "@vakwen/shared-types";
+import type { CapitalReductionSourceMutationPreviewDto, CapitalReductionPreviewDto, McpTransactionDraftPostingPreviewDto } from "@vakwen/shared-types";
 
 const databaseUrl = process.env.POSTGRES_TEST_DB_URL ?? process.env.DB_URL, redisUrl = process.env.POSTGRES_TEST_REDIS_URL ?? process.env.REDIS_URL;
 if (process.env.RUN_POSTGRES_INTEGRATION === "1" && process.env.VAKWEN_MANAGED_CI_STACK !== "1") throw new Error("Use npm run test:integration:full:host or npm run test:integration:full:container");
@@ -27,6 +28,135 @@ postgres("capital reduction private proof and complete writer real Postgres", ()
     persistence = new PostgresPersistence({ databaseUrl: databaseUrl!, redisUrl: redisUrl! }); await persistence.init(); await persistence.ensureDevBypassUser();
   });
   afterEach(async () => { if (app) await app.close(); else await persistence?.close(); app = undefined; await pool?.end(); });
+
+  async function openDividendApp() {
+    await persistence.close();
+    app = await buildApp({ persistenceBackend: "postgres", postgresPoolMax: 1, registerWorkers: false });
+    if (!(app.persistence instanceof PostgresPersistence)) throw new Error("expected Postgres");
+    persistence = app.persistence;
+    return app;
+  }
+
+  async function seedCashEvents(tickers: string[]) {
+    await pool.query(`INSERT INTO market_data.dividend_events
+      (id,ticker,market_code,event_type,ex_dividend_date,payment_date,cash_dividend_per_share,cash_dividend_currency,source)
+      SELECT ticker,ticker,'TW','CASH','2026-01-01','2026-02-01',1,'TWD','fixture'
+      FROM unnest($1::text[]) AS t(ticker)`, [tickers]);
+  }
+
+  const postings = "/portfolio/dividends/postings";
+  async function fullStorePreview(payload: Record<string, unknown>) {
+    const lock = persistence.withTransactionWriteLock.bind(persistence);
+    const legacy = vi.spyOn(persistence, "withTransactionWriteLock").mockImplementation((owner, execute) =>
+      lock(owner, writer => execute({ ...writer, loadDividendProofCatalog: undefined })));
+    try {
+      const issued = await app!.inject({ method: "POST", url: postings + "/preview", payload });
+      expect(issued.statusCode, issued.body).toBe(200);
+      return issued.json<CapitalReductionSourceMutationPreviewDto>();
+    } finally {
+      legacy.mockRestore();
+    }
+  }
+
+  async function scopedPreview(payload: Record<string, unknown>) {
+    const stage = vi.spyOn(MemoryPersistence.prototype, "saveStore");
+    try {
+      const response = await app!.inject({ method: "POST", url: postings + "/preview", payload });
+      expect(response.statusCode, response.body).toBe(200);
+      const draft = stage.mock.calls[0]![0];
+      return { scoped: response.json<CapitalReductionSourceMutationPreviewDto>(), draft };
+    } finally {
+      stage.mockRestore();
+    }
+  }
+
+  function postWithProof(payload: Record<string, unknown>, proof: CapitalReductionSourceMutationPreviewDto) {
+    return app!.inject({ method: "POST", url: postings, headers: { "idempotency-key": proof.previewId },
+      payload: { ...payload, capitalReductionPreviewId: proof.previewId,
+        capitalReductionDependencyDigest: proof.capitalReductionDependencyDigest,
+        capitalReductionConfirmationDigest: proof.confirmationDigest } });
+  }
+
+  it("dividend posting: full-store proof → catalog drift rejected, failed commit rolled back, retry succeeds once", async () => {
+    const server = await openDividendApp();
+    const accountId = (await persistence.loadStore("user-1")).accounts[0]!.id;
+    await persistence.upsertInstruments("user-1", ["SYNTH", "OTHER"].map(ticker => ({ ticker, marketCode: "TW", type: "STOCK" })));
+    await seedCashEvents(["SYNTH", "OTHER"]);
+    const payload = { accountId, dividendEventId: "SYNTH", receivedCashAmount: 1, receivedStockQuantity: 0,
+      deductions: [], sourceLines: [], sourceCompositionStatus: "unknown_pending_disclosure" };
+    const proof = await fullStorePreview(payload);
+    const { scoped, draft } = await scopedPreview(payload);
+    expect(draft.instruments.map(row => row.ticker)).toEqual(["SYNTH"]);
+    expect(draft.marketData.dividendEvents.map(row => row.id)).toEqual(["SYNTH"]);
+    const records = (await persistence.loadStore("user-1")).accounting.facts.capitalReductions!.sourceMutationPreviews!;
+    const byId = (id: string) => records.find(row => row.preview.previewId === id)!.accountingDigest;
+    expect(byId(scoped.previewId)).toBe(byId(proof.previewId));
+    const post = () => postWithProof(payload, proof);
+    const before = (await persistence.loadStore("user-1")).accounting;
+    await pool.query("UPDATE market_data.dividend_events SET cash_dividend_per_share=2 WHERE id='OTHER'");
+    const stale = await post();
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(stale.body).toContain("capital_reduction_preview_stale");
+    expect((await persistence.loadStore("user-1")).accounting).toEqual(before);
+    await pool.query("UPDATE market_data.dividend_events SET cash_dividend_per_share=1 WHERE id='OTHER'");
+    await pool.query(`CREATE FUNCTION reject_source_proof() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'synthetic proof failure'; END $$;
+      CREATE TRIGGER reject_source_proof BEFORE UPDATE ON capital_reduction_state
+      FOR EACH ROW EXECUTE FUNCTION reject_source_proof()`);
+    const failed = await post();
+    expect(failed.statusCode, failed.body).toBe(500);
+    expect((await persistence.loadStore("user-1")).accounting).toEqual(before);
+    await pool.query("DROP TRIGGER reject_source_proof ON capital_reduction_state");
+    const committed = await post();
+    expect(committed.statusCode, committed.body).toBe(200);
+    expect((await post()).json()).toEqual(committed.json());
+    const entry = committed.json().dividendLedgerEntry;
+    const mismatch = await server.inject({ method: "POST", url: postings + "/preview",
+      payload: { ...payload, dividendEventId: "OTHER", dividendLedgerEntryId: entry.id, expectedVersion: entry.version } });
+    expect(mismatch.statusCode, mismatch.body).toBe(400);
+    expect(mismatch.body).toContain("dividend_event_mismatch");
+    expect((await persistence.loadStore("user-1")).accounting.facts.dividendLedgerEntries).toHaveLength(1);
+  });
+
+  it("stock dividend: replay across two tickers → full-store proof commits without another account's catalog", async () => {
+    await openDividendApp();
+    const eventId = "fixture-stock-dividend";
+    const first = await seedSequentialCapitalReductionFixture(persistence, { beforeCapital(store) {
+      createDividendEvent(store, { id: eventId, ticker: "SYNTH", marketCode: "TW", eventType: "STOCK",
+        exDividendDate: "2026-01-09", paymentDate: "2026-01-10", cashDividendPerShare: 0,
+        cashDividendCurrency: "TWD", stockDividendPerShare: 1 / 6, source: "synthetic" });
+    } });
+    const accountId = first.accountId;
+    await seedSequentialCapitalReductionFixture(persistence, { accountId, ticker: "SECOND" });
+    const other = await persistence.createAccount({ userId: "user-1", name: "Unrelated account", defaultCurrency: "TWD",
+      accountType: "broker", auditInput: { actorUserId: "user-1" } });
+    await persistence.upsertInstruments("user-1", [{ ticker: "CASHONLY", marketCode: "TW", type: "STOCK" }]);
+    await seedCashEvents(["CASHONLY"]);
+    await seedSequentialCapitalReductionFixture(persistence, { accountId: other.account.id, ticker: "OTHER", beforeCapital(store) {
+      postDividend(store, "user-1", { id: "other-receipt", accountId: other.account.id, dividendEventId: "CASHONLY",
+        receivedCashAmount: 1, receivedStockQuantity: 0, deductions: [], sourceLines: [], sourceCompositionStatus: "unknown_pending_disclosure" });
+    } });
+    const payload = { accountId, dividendEventId: eventId, receivedCashAmount: 0, receivedStockQuantity: 1,
+      deductions: [], sourceLines: [], sourceCompositionStatus: "unknown_pending_disclosure" };
+    const proof = await fullStorePreview(payload);
+    const { scoped, draft } = await scopedPreview(payload);
+    expect(draft.instruments.map(row => row.ticker).sort()).toEqual(["SECOND", "SYNTH"]);
+    expect(draft.marketData.dividendEvents.map(row => row.id)).toEqual([eventId]);
+    expect(draft.accounting.facts.dividendLedgerEntries.some(row => row.id === "other-receipt")).toBe(true);
+    const outcomes = (preview: CapitalReductionSourceMutationPreviewDto) =>
+      preview.dependentCapitalReductions.map(change => [change.actionId, change.after.calculation]);
+    expect(outcomes(scoped)).toEqual(outcomes(proof));
+    expect(proof.dependentCapitalReductions.find(change => change.actionId === first.actionB.id)?.after.calculation)
+      .toMatchObject({ wholeCostAmount: 282.86, fractionalCostAmount: 141.43 });
+    const committed = await postWithProof(payload, proof);
+    expect(committed.statusCode, committed.body).toBe(200);
+    const facts = (await persistence.loadStore("user-1")).accounting.facts;
+    const saved = facts.capitalReductions!.sourceMutationPreviews!.find(row => row.preview.previewId === proof.previewId)!;
+    const { replaySummaries } = saved.result as { replaySummaries: Array<{ accountId: string; ticker: string }> };
+    expect(replaySummaries.map(row => [row.accountId, row.ticker])).toEqual([[accountId, "SECOND"], [accountId, "SYNTH"]]);
+    expect(facts.dividendLedgerEntries.find(row => row.id === "other-receipt")).toMatchObject({ accountId: other.account.id, receivedCashAmount: 1 });
+  });
+
   it("trade replay: selecting multiple symbols → keeps all listings and owner facts without unrelated market rows", async () => {
     await persistence.upsertInstruments("user-1", [
       { ticker: "MATCH", marketCode: "TW", type: "STOCK" },
@@ -34,10 +164,7 @@ postgres("capital reduction private proof and complete writer real Postgres", ()
       { ticker: "SECOND", marketCode: "US", type: "STOCK" },
       { ticker: "OTHER", marketCode: "TW", type: "STOCK" },
     ]);
-    await pool.query(`INSERT INTO market_data.dividend_events
-      (id,ticker,market_code,event_type,ex_dividend_date,payment_date,cash_dividend_per_share,cash_dividend_currency,source)
-      SELECT ticker,ticker,'TW','CASH','2026-01-01','2026-02-01',1,'TWD','fixture'
-      FROM unnest(ARRAY['MATCH','OTHER']) AS t(ticker)`);
+    await seedCashEvents(["MATCH", "OTHER"]);
     const full = await persistence.loadStore("user-1");
     await persistence.withTransactionWriteLock("user-1", async writer => {
       const scoped = await writer.loadStore("user-1", { marketDataTickers: ["MATCH", "SECOND", "MATCH"] });
