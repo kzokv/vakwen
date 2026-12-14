@@ -1,4 +1,5 @@
 import { normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
+import { tradePreviewReplayInput } from "./capitalReductionTradePreview.js";
 import { MemoryPersistence } from "../persistence/memory.js";
 import { capitalReductionDigest, capitalReductionScopeDigest } from "./capitalReductionReplay.js";
 import { randomUUID } from "node:crypto";
@@ -21,6 +22,7 @@ import {
 } from "@vakwen/shared-types";
 import { calculateBuyFees, calculateSellFees } from "@vakwen/domain";
 import type {
+  TradeAccountContext,
   AiTransactionDraftBatchAggregate,
   AiTransactionDraftBatchRecord,
   AiTransactionDraftEventRecord,
@@ -963,7 +965,7 @@ function countRowMappings(aggregate: AiTransactionDraftBatchAggregate): number {
 }
 
 function collectWidgetAccounts(
-  store: Awaited<ReturnType<typeof loadDraftStore>>["store"],
+  store: TradeAccountContext,
 ): McpAccountDisplayDto[] {
   const feeProfileById = new Map(store.feeProfiles.map((profile) => [profile.id, profile]));
   return store.accounts
@@ -1146,8 +1148,11 @@ async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTr
   const owner=aggregate.batch.ownerUserId;
   return deps.app.persistence.withTransactionWriteLock(owner,async writer => {
     const accessDigest=await draftPostingAccessDigest(deps,!issue,writer);
-    const before=structuredClone(await writer.loadStore(owner));
-    const draft=structuredClone(before), scopes=new Map<string,{accountId:string;ticker:string;marketCode:MarketCode}>();
+    const before = structuredClone(await writer.loadStore(owner, {
+      marketDataTickers: selectedRows.map(row => row.ticker!),
+    }));
+    const draft = structuredClone(issue ? tradePreviewReplayInput(before) : before);
+    const scopes = new Map<string, { accountId: string; ticker: string; marketCode: MarketCode }>();
     const ids=selectedRows.map(reservedDraftTradeId);
     for (const row of [...selectedRows].sort((a,b)=>a.rowNumber-b.rowNumber || a.id.localeCompare(b.id))) {
       const trade=buildTransactionRecord(draft,owner,{id:reservedDraftTradeId(row),accountId:row.accountId!,ticker:row.ticker!,marketCode:row.marketCode as MarketCode,quantity:row.quantity!,unitPrice:row.unitPrice!,priceCurrency:row.priceCurrency!,tradeDate:row.tradeDate!,tradeTimestamp:draftTimestampForBooking(row),bookingSequence:row.bookingSequence ?? undefined,commissionAmount:row.commissionAmount ?? undefined,taxAmount:row.taxAmount ?? undefined,feesSource:effectiveDraftFeesSource(row) as "CALCULATED"|"MANUAL"|"SOURCE_PROVIDED",type:row.tradeType!,isDayTrade:row.isDayTrade ?? false});
@@ -1252,8 +1257,8 @@ export async function getTransactionDraftBatchComponent(
   input: { batchId: string; locale?: string },
 ): Promise<{ widget: ChatGptTransactionDraftWidgetDto; _meta: Record<string, unknown> }> {
   const aggregate = requireOwnedBatch(deps, await deps.app.persistence.getAiTransactionDraftBatch(input.batchId), input.batchId);
-  const { store } = await loadDraftStore(deps);
-  const accountById = new Map(store.accounts.map((account) => [account.id, account]));
+  const accountContext = await deps.app.persistence.loadTradeAccountContext(aggregate.batch.ownerUserId);
+  const accountById = new Map(accountContext.accounts.map((account) => [account.id, account]));
   const deletedDraftLineages = await deps.app.persistence.listPostedTransactionMutationDeletedDraftLineage(
     aggregate.batch.ownerUserId,
     aggregate.rows.flatMap((row) => row.confirmedTradeEventId ? [row.confirmedTradeEventId] : []),
@@ -1271,7 +1276,7 @@ export async function getTransactionDraftBatchComponent(
     batch: toTransactionDraftBatchDto(aggregate.batch),
     rows: aggregate.rows.map((row) => toTransactionDraftRowDto(row, accountById, lineageByTradeId, lineageByRowId)),
     unsupportedItems: aggregate.unsupportedItems.map(toTransactionDraftUnsupportedDto),
-    accounts: collectWidgetAccounts(store),
+    accounts: collectWidgetAccounts(accountContext),
     selectedRowIds: selectedRows.map((row) => row.id),
     grossValueText: formatGrossValue(selectedRows, input.locale),
     deepLinkUrl: buildDeepLink(deps.app.appBaseUrl, aggregate.batch.id, aggregate.batch.ownerUserId),

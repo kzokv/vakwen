@@ -168,6 +168,7 @@ import type {
   ResolveOrCreateUserOptions,
   ResolveOrCreateUserResult,
   ReplayedPositionScopeInput,
+  TradeAccountContext,
   TransactionWriteContext,
   TransactionAuthorizationReader,
   RevokeAnonymousShareTokenInput,
@@ -1239,6 +1240,21 @@ function deriveInviteStatusFromRow(row: { used_at: string | null; revoked_at: st
   return "pending";
 }
 
+type MarketDataScope =
+  | { kind: "all" }
+  | { kind: "none" }
+  | { kind: "taiwan"; ticker: string }
+  | { kind: "allMarkets"; tickers: readonly string[] };
+
+function marketDataFilter(scope: MarketDataScope): { sql: string; params: (string | string[])[] } {
+  switch (scope.kind) {
+    case "all": return { sql: "", params: [] };
+    case "none": return { sql: "WHERE FALSE", params: [] };
+    case "taiwan": return { sql: "WHERE market_code = 'TW' AND ticker = $1", params: [scope.ticker] };
+    case "allMarkets": return { sql: "WHERE ticker = ANY($1::text[])", params: [[...new Set(scope.tickers)]] };
+  }
+}
+
 export class PostgresPersistence implements Persistence {
   private readonly pool: Pool;
   private readonly redis: RedisClientType;
@@ -2002,8 +2018,11 @@ export class PostgresPersistence implements Persistence {
           if (userId !== ownerUserId) throw new Error("transaction writer owner mismatch");
           if (!options) return this.loadStoreWithClient(userId, client);
           limitedMarketData = true;
+          if ("marketDataTickers" in options) {
+            return this.loadStoreWithClient(userId, client, { kind: "allMarkets", tickers: options.marketDataTickers });
+          }
           if ("marketDataTicker" in options) {
-            return this.loadStoreWithClient(userId, client, options.marketDataTicker);
+            return this.loadStoreWithClient(userId, client, { kind: "taiwan", ticker: options.marketDataTicker });
           }
           const { previewId, actorId } = options.capitalReductionPreview;
           const preview = await client.query<{ ticker: string }>(
@@ -2015,7 +2034,8 @@ export class PostgresPersistence implements Persistence {
               LIMIT 1`,
             [userId, actorId, previewId],
           );
-          return this.loadStoreWithClient(userId, client, preview.rows[0]?.ticker ?? null);
+          const ticker = preview.rows[0]?.ticker;
+          return this.loadStoreWithClient(userId, client, ticker ? { kind: "taiwan", ticker } : { kind: "none" });
         },
         getInstrument: (ticker, marketCode) => this.getInstrumentWithClient(client, ticker, marketCode),
         upsertInstruments: async (userId, instruments) => {
@@ -2051,7 +2071,7 @@ export class PostgresPersistence implements Persistence {
           return this.saveReplayedPositionScopeTx(client, userId, accounting, input);
         },
       });
-      const finalStore = await this.loadStoreWithClient(ownerUserId, client, limitedMarketData ? null : undefined);
+      const finalStore = await this.loadStoreWithClient(ownerUserId, client, limitedMarketData ? { kind: "none" } : { kind: "all" });
       (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(finalStore.accounting);
       await client.query("COMMIT");
       return result;
@@ -7054,6 +7074,50 @@ export class PostgresPersistence implements Persistence {
       .filter((instrument): instrument is InstrumentOptionDto => instrument !== null);
   }
 
+  async loadTradeAccountContext(userId: string): Promise<TradeAccountContext> {
+    await this.ensureDefaultPortfolioData(userId);
+    const [accounts, profiles, bindings] = await Promise.all([
+      this.listActiveAccounts(userId),
+      this.pool.query<TradeAccountContext["feeProfiles"][number]>(
+        `SELECT fp.id, fp.account_id AS "accountId", fp.name
+         FROM fee_profiles fp JOIN accounts a ON a.id = fp.account_id
+         WHERE a.user_id = $1 AND a.deleted_at IS NULL ORDER BY fp.id`, [userId],
+      ),
+      this.pool.query<TradeAccountContext["feeProfileBindings"][number]>(
+        `SELECT o.account_id AS "accountId", o.ticker, o.fee_profile_id AS "feeProfileId"
+         FROM account_fee_profile_overrides o JOIN accounts a ON a.id = o.account_id
+         WHERE a.user_id = $1 AND a.deleted_at IS NULL ORDER BY o.account_id, o.ticker`, [userId],
+      ),
+    ]);
+    return { accounts, feeProfiles: profiles.rows, feeProfileBindings: bindings.rows };
+  }
+
+  async loadTransactionFeeContext(userId: string, accountId: string, ticker: string) {
+    await this.ensureDefaultPortfolioData(userId);
+    const { rows } = await this.pool.query(
+      `SELECT a.default_currency, COALESCE(o.fee_profile_id, a.fee_profile_id) AS selected_id,
+              fp.id, fp.account_id, fp.name, fp.commission_rate_bps, fp.board_commission_rate,
+              fp.commission_discount_percent, fp.commission_discount_bps, fp.minimum_commission_amount,
+              fp.commission_currency, fp.commission_rounding_mode, fp.tax_rounding_mode,
+              fp.stock_sell_tax_rate_bps, fp.stock_day_trade_tax_rate_bps, fp.commission_charge_mode,
+              fp.etf_sell_tax_rate_bps, fp.bond_etf_sell_tax_rate_bps,
+              (SELECT json_agg(r ORDER BY r.sort_order, r.id)
+               FROM fee_profile_tax_rules r WHERE r.fee_profile_id = fp.id) AS tax_rules
+       FROM accounts a
+       LEFT JOIN account_fee_profile_overrides o ON o.account_id = a.id AND o.ticker = $3
+       LEFT JOIN fee_profiles fp ON fp.account_id = a.id AND fp.id = COALESCE(o.fee_profile_id, a.fee_profile_id)
+       WHERE a.user_id = $1 AND a.id = $2 AND a.deleted_at IS NULL`,
+      [userId, accountId, ticker],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      defaultCurrency: String(row.default_currency),
+      feeProfileId: String(row.selected_id),
+      profile: row.id ? hydrateEditableFeeProfile(row, row.tax_rules ?? []) : null,
+    };
+  }
+
   async loadStore(userId: string): Promise<Store> {
     await this.ensureDefaultPortfolioData(userId);
     return this.loadStoreWithClient(userId, this.pool);
@@ -7062,11 +7126,9 @@ export class PostgresPersistence implements Persistence {
   private async loadStoreWithClient(
     userId: string,
     client: Pick<PoolClient, "query">,
-    marketDataTicker?: string | null,
+    scope: MarketDataScope = { kind: "all" },
   ): Promise<Store> {
-    // undefined keeps the general Store contract; null omits market references.
-    const scopedMarket = marketDataTicker === undefined ? "" : "WHERE market_code = 'TW' AND ticker = $1";
-    const marketParams = marketDataTicker === undefined ? [] : [marketDataTicker];
+    const { sql: scopedMarket, params: marketParams } = marketDataFilter(scope);
     // Batch 1: all queries with no inter-query dependencies
     const [
       userResult,
