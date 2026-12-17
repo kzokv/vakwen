@@ -1,11 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { Env } from "@vakwen/config";
+import { McpSessions } from "./sessions.js";
+import { heapTelemetry } from "../services/heapTelemetry.js";
 import { recordMcpAuthenticationFailure } from "./authDiagnostics.js";
 import { getConnectedProfile } from "./profile.js";
 import { retryCapitalReductionAnnouncementGeneration, regenerateCapitalReductionAnnouncement, confirmCapitalReductionAnnouncement, previewCapitalReductionAnnouncement, confirmCapitalReduction, previewCapitalReduction, listCapitalReductions, retryCapitalReductionGeneration } from "../services/capitalReduction.js";
 import type { CapitalReductionInputDto, CapitalReductionConfirmDto, CapitalReductionAnnouncementInputDto } from "@vakwen/shared-types";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import {
   buildToolAuthChallengeResult,
@@ -334,7 +335,11 @@ export async function registerMcpRoutes(
   const policyService = options.policyService ?? new DefaultMcpPolicyService(
     Object.fromEntries(listMcpToolDefinitions().map((tool) => [tool.name, tool.scope])),
   );
-  const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const sessions = new McpSessions(Env.MCP_SESSION_MAX, Env.MCP_SESSION_IDLE_MINUTES * 60_000,
+    () => app.log.warn("mcp_session_close_failed"));
+  const toolNames = new Set<string>(listMcpToolDefinitions().map(tool => tool.name));
+  const methods = new Set(["initialize", "notifications/initialized", "tools/list", "tools/call", "resources/list", "resources/read", "ping"]);
+  let inFlight = 0;
 
   if (!app.hasContentTypeParser("application/x-www-form-urlencoded")) {
     app.addContentTypeParser(
@@ -1180,67 +1185,76 @@ export async function registerMcpRoutes(
 
     const sessionIdHeader = req.headers["mcp-session-id"];
     const sessionId = typeof sessionIdHeader === "string" ? sessionIdHeader : undefined;
-    let transport = sessionId ? sessions.get(sessionId) : undefined;
-    if (!transport) {
-      const initializeBody = req.body;
-      if (!initializeBody || !isInitializeRequest(initializeBody)) {
-        return reply.code(400).send({
-          jsonrpc: "2.0",
-          error: { code: -32000, message: "Bad Request: No valid MCP session ID provided" },
-          id: null,
-        });
-      }
-      const server = createServer();
-      transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-        enableJsonResponse: true,
-        onsessioninitialized: (newSessionId) => {
-          sessions.set(newSessionId, transport!);
-        },
+    const existing = sessionId ? sessions.resume(sessionId) : undefined;
+    if (!existing && !isInitializeRequest(req.body)) {
+      return reply.code(sessionId ? 404 : 400).send({
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "No valid MCP session. Initialize a new session." },
+        id: null,
       });
-      transport.onclose = () => {
-        const currentSessionId = transport?.sessionId;
-        if (currentSessionId) {
-          sessions.delete(currentSessionId);
-        }
-      };
-      await server.connect(transport);
     }
-
-    if (tokenContext || isToolCall) {
-      (req.raw as typeof req.raw & { auth?: { token: string; clientId: string; scopes: string[]; extra: Record<string, unknown> } }).auth = {
-        token: tokenContext?.token ?? "",
-        clientId: tokenContext?.clientId ?? "anonymous",
-        scopes: [...(tokenContext?.scopes ?? [])],
-        extra: {
-          pendingContext: {
-            auth: tokenContext ?? null,
-            authError: tokenAuthError,
-            quotaExceeded,
-            requestId: getRequestId(req),
-            sourceIp: req.ip ?? null,
-            userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null,
-            req,
-          } satisfies PendingToolRequestContext,
-        },
-      };
+    const lease = existing ?? sessions.reserve();
+    if (!lease) return reply.code(429).send({ error: "mcp_session_capacity" });
+    const { transport } = lease;
+    // Never log an arbitrary method, tool name, session identifier or payload.
+    const operation = method && methods.has(method) ? method : req.method;
+    const tool = isToolCall && typeof name === "string" && toolNames.has(name) ? name : undefined;
+    const started = performance.now();
+    inFlight++;
+    const metrics = () => ({ operation, tool, inFlight, sessions: sessions.size, ...heapTelemetry(app.persistence) });
+    req.log.info(metrics(), "mcp_request_start");
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      inFlight--;
+      lease.release();
+      req.log.info({ ...metrics(), durationMs: Math.round(performance.now() - started),
+        statusCode: reply.raw.statusCode, completed: reply.raw.writableFinished }, "mcp_request_end");
+    };
+    try {
+      if (!existing) await createServer().connect(transport);
+      if (req.method === "GET") {
+        // The SDK may return as soon as the SSE stream is attached.
+        reply.raw.once("finish", finish);
+        reply.raw.once("close", finish);
+      }
+      if (tokenContext || isToolCall) {
+        (req.raw as typeof req.raw & { auth?: { token: string; clientId: string; scopes: string[]; extra: Record<string, unknown> } }).auth = {
+          token: tokenContext?.token ?? "",
+          clientId: tokenContext?.clientId ?? "anonymous",
+          scopes: [...(tokenContext?.scopes ?? [])],
+          extra: {
+            pendingContext: {
+              auth: tokenContext ?? null,
+              authError: tokenAuthError,
+              quotaExceeded,
+              requestId: getRequestId(req),
+              sourceIp: req.ip ?? null,
+              userAgent: typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null,
+              req,
+            } satisfies PendingToolRequestContext,
+          },
+        };
+      }
+      const socket = req.raw.socket as typeof req.raw.socket & { destroy?: () => void; destroySoon?: () => void };
+      if (typeof socket.destroySoon !== "function") {
+        socket.destroySoon = () => {
+          if (typeof socket.destroy === "function") socket.destroy();
+        };
+      }
+      setOpenAiAppsMcpTransportCorsHeaders(req, reply);
+      await transport.handleRequest(req.raw, reply.raw, req.body);
+      reply.hijack();
+    } catch (error) {
+      finish();
+      throw error;
+    } finally {
+      if (req.method !== "GET" || reply.raw.destroyed || reply.raw.writableFinished) finish();
     }
-    const socket = req.raw.socket as typeof req.raw.socket & { destroy?: () => void; destroySoon?: () => void };
-    if (typeof socket.destroySoon !== "function") {
-      socket.destroySoon = () => {
-        if (typeof socket.destroy === "function") socket.destroy();
-      };
-    }
-    setOpenAiAppsMcpTransportCorsHeaders(req, reply);
-    await transport.handleRequest(req.raw, reply.raw, req.body);
-    reply.hijack();
   };
 
-  app.addHook("onClose", async () => {
-    const activeTransports = [...new Set(sessions.values())];
-    sessions.clear();
-    await Promise.all(activeTransports.map((transport) => transport.close()));
-  });
+  app.addHook("preClose", () => sessions.close());
 
   app.get("/mcp/health", async (req) => ({
     status: "ok",

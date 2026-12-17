@@ -38,6 +38,8 @@ export const dockerCloudSchema = envSchema.extend({
 // Uses a standalone z.object() instead of extending envSchema because the local
 // compose target passes ports as strings and only needs a narrow set of vars.
 export const dockerLocalSchema = z.object({
+  MCP_SESSION_IDLE_MINUTES: envSchema.shape.MCP_SESSION_IDLE_MINUTES,
+  MCP_SESSION_MAX: envSchema.shape.MCP_SESSION_MAX,
   MCP_OAUTH_NEW_AUTHORIZATIONS_ENABLED: envSchema.shape.MCP_OAUTH_NEW_AUTHORIZATIONS_ENABLED,
   // Database
   POSTGRES_USER: z.string().default("vakwen"),

@@ -65,7 +65,7 @@ async function buildQuoteInputs(
 async function loadStoreAndPrefs(deps: McpReadServiceDeps) {
   const { portfolioContextUserId } = deps.requestContext.resolvedContext;
   const [store, prefs] = await Promise.all([
-    deps.app.persistence.loadStore(portfolioContextUserId),
+    deps.app.persistence.loadOverviewReadStore(portfolioContextUserId),
     deps.app.persistence.getUserPreferences(portfolioContextUserId),
   ]);
   return { store, prefs, portfolioContextUserId };
@@ -255,7 +255,8 @@ export async function getRecentTransactions(
     accountNames?: string[];
   },
 ) {
-  const { store, portfolioContextUserId } = await loadStoreAndPrefs(deps);
+  const { portfolioContextUserId } = deps.requestContext.resolvedContext;
+  const store = await deps.app.persistence.loadStore(portfolioContextUserId, { marketDataTickers: [] });
   const defaults = defaultRecentWindow();
   const fromDate = input.fromDate ?? defaults.fromDate;
   const toDate = input.toDate ?? defaults.toDate;
@@ -357,7 +358,8 @@ export async function getCashBalanceSummary(
   deps: McpReadServiceDeps,
   input: ReadOverrides & { accountIds?: string[]; accountNames?: string[] },
 ) {
-  const { store, portfolioContextUserId } = await loadStoreAndPrefs(deps);
+  const { portfolioContextUserId } = deps.requestContext.resolvedContext;
+  const store = await deps.app.persistence.loadStore(portfolioContextUserId, { marketDataTickers: [] });
   const allowedAccounts = resolveAccountFilterIds(store, input);
   const accountById = new Map(store.accounts.map((account) => [account.id, account]));
   const grouped = new Map<string, { accountId: string; currency: string; balanceAmount: number }>();

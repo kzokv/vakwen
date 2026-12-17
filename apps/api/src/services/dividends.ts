@@ -1273,7 +1273,7 @@ export function resolveDividendTickerName(
  */
 export async function runDividendLedgerBackfill(persistence: {
   listDividendLedgerScopes: () => Promise<Array<{ userId: string; accountId: string; ticker: string }>>;
-  loadStore: (userId: string) => Promise<Store>;
+  loadStore: (userId: string, options?: { marketDataTickers: readonly string[] }) => Promise<Store>;
   applyDividendLedgerRecompute: (
     userId: string,
     changes: DividendLedgerRecomputeChange[],
@@ -1292,7 +1292,9 @@ export async function runDividendLedgerBackfill(persistence: {
 
   let totalApplied = 0;
   for (const [userId, userScopes] of byUser) {
-    const store = await persistence.loadStore(userId);
+    const store = await persistence.loadStore(userId, {
+      marketDataTickers: userScopes.map(scope => scope.ticker),
+    });
     for (const { accountId, ticker } of userScopes) {
       const changes = planDividendLedgerRecompute(store, accountId, ticker, {
         resetReconciliation: false,

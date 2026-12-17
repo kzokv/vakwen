@@ -3173,7 +3173,9 @@ export interface Persistence {
     feeProfileId: string;
     profile: Store["feeProfiles"][number] | null;
   } | null>;
-  loadStore(userId: string): Promise<Store>;
+  /** A scoped read omits unrelated market data. Never publish it as a full store. */
+  loadStore(userId: string, options?: { marketDataTickers: readonly string[] }): Promise<Store>;
+  poolStats?(): { total: number; idle: number; waiting: number };
   /**
    * Load the narrow store shape required by first-paint portfolio/dashboard
    * primary routes. Implementations should include user settings, active
@@ -3268,6 +3270,7 @@ export interface Persistence {
       })
     | null
   >;
+  findDividendReviewRow(userId: string, rowId: string): Promise<DividendReviewResponseRowWithDetails | null>;
   getDividendReviewRowDetail(
     userId: string,
     dividendLedgerEntryId: string,
@@ -3325,6 +3328,8 @@ export interface Persistence {
     userId: string,
     opts: DividendLedgerListOptions,
   ): Promise<DividendLedgerListResult>;
+  listDividendReviewPage(userId: string, opts: DividendReviewListOptions):
+    Promise<Pick<DividendReviewListResult, "rows" | "total">>;
   listDividendReviewRows(
     userId: string,
     opts: DividendReviewListOptions,

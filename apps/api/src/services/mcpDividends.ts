@@ -101,7 +101,7 @@ interface ConfirmReconciliationInput extends ReconciliationInput {
 
 interface ResolvedReviewRow {
   row: DividendReviewResponseRowWithDetails;
-  store: Store;
+  store: Pick<Store, "accounts">;
   userId: string;
 }
 
@@ -111,7 +111,7 @@ function contextUserId(deps: McpToolHandlerContext): string {
   return deps.requestContext.resolvedContext.portfolioContextUserId;
 }
 
-function accountNameById(store: Store): Map<string, string> {
+function accountNameById(store: Pick<Store, "accounts">): Map<string, string> {
   return new Map(store.accounts.map((account) => [account.id, account.name || account.id]));
 }
 
@@ -201,7 +201,7 @@ function assertPreviewSourceReconciliation(
   );
 }
 
-function rowSummary(row: DividendReviewResponseRowWithDetails, store: Store) {
+function rowSummary(row: DividendReviewResponseRowWithDetails, store: Pick<Store, "accounts">) {
   const names = accountNameById(store);
   const deductions = row.deductions ?? [];
   const deductionAmount = deductionTotal(deductions);
@@ -250,9 +250,8 @@ function rowSummary(row: DividendReviewResponseRowWithDetails, store: Store) {
 
 async function resolveRow(deps: McpToolHandlerContext, rowId: string): Promise<ResolvedReviewRow> {
   const userId = contextUserId(deps);
-  const store = await deps.app.persistence.loadStore(userId);
-  const rows = await fetchAllDividendReviewRows(deps, userId, { fromPaymentDate: "0001-01-01" });
-  const row = rows.find((candidate) => candidate.id === rowId);
+  const store = await deps.app.persistence.loadTradeAccountContext(userId);
+  const row = await deps.app.persistence.findDividendReviewRow(userId, rowId);
   if (!row) throw routeError(404, "mcp_dividend_review_row_not_found", "Dividend review row not found");
   return { row, store, userId };
 }
@@ -266,31 +265,31 @@ function compareDividendReviewRows(left: DividendReviewResponseRowWithDetails, r
   return left.id.localeCompare(right.id);
 }
 
-async function fetchAllDividendReviewRows(
+async function collectReviewPage(
   deps: McpToolHandlerContext,
   userId: string,
   opts: DividendReviewFetchOptions,
-): Promise<DividendReviewResponseRowWithDetails[]> {
-  const rows: DividendReviewResponseRowWithDetails[] = [];
+  collected: Map<string, DividendReviewResponseRowWithDetails>,
+  keep: number,
+): Promise<void> {
   const limit = 100;
-  let page = 1;
-  let total = Number.POSITIVE_INFINITY;
-
-  while (rows.length < total) {
-    const result = await deps.app.persistence.listDividendReviewRows(userId, {
-      ...opts,
-      page,
-      limit,
-      sortBy: "paymentDate",
-      sortOrder: "desc",
+  for (let page = 1; ; page++) {
+    const { rows, total } = await deps.app.persistence.listDividendReviewPage(userId, {
+      ...opts, page, limit, sortBy: "paymentDate", sortOrder: "desc",
     });
-    total = result.total;
-    rows.push(...result.rows);
-    if (result.rows.length === 0) break;
-    page += 1;
+    if (!rows.length) return;
+    for (const row of rows) collected.set(row.id, row);
+    if (collected.size > keep) {
+      const ordered = [...collected.values()].sort(compareDividendReviewRows);
+      for (const row of ordered.slice(keep)) collected.delete(row.id);
+      // Storage breaks payment-date ties differently. Read through the boundary
+      // date before skipping older pages, including across overlapping filters.
+      const cutoff = ordered[keep - 1]!.paymentDate;
+      const last = rows[rows.length - 1]!.paymentDate;
+      if (cutoff && (!last || last < cutoff)) return;
+    }
+    if (page * limit >= total) return;
   }
-
-  return rows;
 }
 
 function receiptPreviewPayload(resolved: ResolvedReviewRow, input: DividendReceiptInput) {
@@ -369,7 +368,7 @@ function withoutDigestPayload<T extends { digestPayload: Record<string, unknown>
   return sanitized;
 }
 
-function resolveAccountFilterIds(store: Store, userId: string, input: GetDividendReviewInput): Set<string> | null {
+function resolveAccountFilterIds(store: Pick<Store, "accounts">, userId: string, input: GetDividendReviewInput): Set<string> | null {
   const idsFromIds = input.accountIds && input.accountIds.length > 0 ? new Set(input.accountIds) : null;
   if (!input.accountNames || input.accountNames.length === 0) return idsFromIds;
 
@@ -402,7 +401,7 @@ function resolveAccountFilterIds(store: Store, userId: string, input: GetDividen
 
 export async function getDividendReview(deps: McpToolHandlerContext, input: GetDividendReviewInput = {}) {
   const userId = contextUserId(deps);
-  const store = await deps.app.persistence.loadStore(userId);
+  const store = await deps.app.persistence.loadTradeAccountContext(userId);
   const names = accountNameById(store);
   const accountIds = resolveAccountFilterIds(store, userId, input);
   const tickerMarkets = input.tickerMarkets ?? [];
@@ -413,7 +412,7 @@ export async function getDividendReview(deps: McpToolHandlerContext, input: GetD
   const filters = tickerMarkets.length > 0 ? tickerMarkets : [undefined];
   for (const tickerMarket of filters) {
     for (const accountId of accountIds && accountIds.size > 0 ? Array.from(accountIds) : [undefined]) {
-      const rows = await fetchAllDividendReviewRows(deps, userId, {
+      await collectReviewPage(deps, userId, {
         accountId,
         fromPaymentDate: input.fromPaymentDate,
         toPaymentDate: input.toPaymentDate,
@@ -421,8 +420,7 @@ export async function getDividendReview(deps: McpToolHandlerContext, input: GetD
         marketCode: tickerMarket?.marketCode,
         postingStatus: input.postingStatus,
         reconciliationStatus: input.reconciliationStatus,
-      });
-      for (const row of rows) collected.set(row.id, row);
+      }, collected, offset + pageSize + 1);
     }
   }
 
@@ -449,6 +447,7 @@ function receiptSourceInput(input:DividendReceiptInput):DividendReceiptInput {
 function receiptSourceDescriptor(resolved:ResolvedReviewRow,input:DividendReceiptInput,amend:boolean,deps:McpToolHandlerContext):SourceMutationDescriptor<ReceiptSourceResult> {
   const kind=amend ? "DIVIDEND_UPDATE" as const : "DIVIDEND_POST" as const;
   return {kind,input:receiptSourceInput(input),affectedAccountIds:[resolved.row.accountId],
+    dividendReplay: { eventId: resolved.row.dividendEventId, ledgerEntryId: amend ? resolved.row.id : undefined },
     audit:{ipAddress:deps.requestContext.sourceIp ?? undefined,metadata:result=>({tool:amend?"amend_dividend_receipt":"post_dividend_receipt",dividendLedgerEntryId:result.dividendLedgerEntry.id})},
     confirmationSummary:staged=>{const summary=`${amend?"Amend":"Post"} dividend receipt for ${staged.result.dividendEvent.ticker} ${resolveDividendEventMarketCode(staged.result.dividendEvent)} in ${accountNameById(resolved.store).get(staged.result.dividendLedgerEntry.accountId) ?? staged.result.dividendLedgerEntry.accountId}: cash ${staged.result.dividendLedgerEntry.receivedCashAmount} ${staged.result.dividendEvent.cashDividendCurrency}, stock ${staged.result.dividendLedgerEntry.receivedStockQuantity}.`;return staged.dependentCapitalReductions.length ? `${summary} Related capital reductions ${staged.dependentCapitalReductions.length}; digest ${staged.capitalReductionDependencyDigest}.` : summary;},
     stage:async(fresh,reservation)=>{const staged=await stageCapitalReductionSourceMutation<PostDividendResult>(fresh,{kind,reservation,sourceIdentity:result=>result.dividendLedgerEntry.id,
@@ -482,13 +481,13 @@ async function confirmReceiptSource(deps:McpToolHandlerContext,input:ConfirmDivi
   const normalized=receiptSourceInput(input);
   const claimed=await deps.app.persistence.claimIdempotencyKey(owner,input.idempotencyKey);
   try {
-    const initial=await deps.app.persistence.loadStore(owner);
+    const initial=await deps.app.persistence.loadStore(owner, { marketDataTickers: [] });
     const consumed=initial.accounting.facts.capitalReductions?.sourceMutationPreviews?.find(record=>record.kind===kind&&record.actorId===context.actorId&&record.inputDigest===capitalReductionDigest(normalized)&&record.preview.confirmationDigest===input.confirmationDigest&&record.preview.confirmationSummary===input.confirmationSummary&&record.result!==undefined);
     let committed;
     if(consumed){
       const descriptor:SourceMutationDescriptor<ReceiptSourceResult>={kind,input:normalized,affectedAccountIds:consumed.affectedAccountIds,stage:async()=>{throw new Error("Consumed source preview must not restage");}};
       committed=await deps.app.persistence.withTransactionWriteLock(owner,async writer=>{
-        const fresh=await writer.loadStore(owner);
+        const fresh=await writer.loadStore(owner, { marketDataTickers: [] });
         const proof=getIssuedSourceMutationProof(fresh,context.actorId,kind,normalized,input.confirmationDigest,input.confirmationSummary);
         return commitSourceMutation(writer,context,descriptor,proof,!claimed);
       });
@@ -496,7 +495,7 @@ async function confirmReceiptSource(deps:McpToolHandlerContext,input:ConfirmDivi
       if(!claimed) throw routeError(409,"duplicate_idempotency_key","duplicate idempotency key");
       const resolved=await resolveRow(deps,input.rowId),descriptor=receiptSourceDescriptor(resolved,input,amend,deps);
       committed=await deps.app.persistence.withTransactionWriteLock(owner,async writer=>{
-        const fresh=await writer.loadStore(owner);
+        const fresh=await writer.loadStore(owner, { marketDataTickers: [] });
         let proof;
         try {proof=getIssuedSourceMutationProof(fresh,context.actorId,kind,normalized,input.confirmationDigest,input.confirmationSummary);}
         catch(error){
@@ -510,7 +509,7 @@ async function confirmReceiptSource(deps:McpToolHandlerContext,input:ConfirmDivi
     }
     const result=committed.result;
     if(!committed.reusedResult) await deps.app.eventBus.publishEvent(owner,amend?"dividend_updated":"dividend_posted",{dividendLedgerEntryId:result.dividendLedgerEntry.id,dividendEventId:result.dividendEvent.id,accountId:result.dividendLedgerEntry.accountId,version:result.dividendLedgerEntry.version});
-    if(!committed.reusedResult) for(const summary of committed.replaySummaries) scheduleCommittedReplayFollowUp(deps.app.persistence,deps.app.eventBus,owner,summary,{snapshotFromDate:result.positionAction?.actionDate ?? result.dividendEvent.paymentDate ?? "1970-01-01",marketCode:result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent)});
+    if(!committed.reusedResult) for(const summary of committed.replaySummaries) scheduleCommittedReplayFollowUp(deps.app.persistence,deps.app.eventBus,owner,summary,{logger:deps.requestContext.logger,snapshotFromDate:result.positionAction?.actionDate ?? result.dividendEvent.paymentDate ?? "1970-01-01",marketCode:result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent)});
     const ledgerEntry=result.responseLedgerEntry ?? result.dividendLedgerEntry;
     const response={dividendLedgerEntryId:result.dividendLedgerEntry.id,ledgerEntry,confirmationSummary:input.confirmationSummary,confirmationDigest:input.confirmationDigest};
     return amend ? {...response,amended:true} : {...response,posted:true};
@@ -643,7 +642,7 @@ export async function updateDividendReconciliation(deps: McpToolHandlerContext, 
     resolved.row.version,
   );
   const detailed = await deps.app.persistence.getDividendLedgerEntryWithDetails(resolved.userId, resolved.row.id);
-  const latestStore = await deps.app.persistence.loadStore(resolved.userId);
+  const latestStore = await deps.app.persistence.loadStore(resolved.userId, { marketDataTickers: [resolved.row.ticker] });
   const ledgerEntry = detailed ? buildDividendLedgerEntryDetails(latestStore, [detailed])[0] : null;
   if (ledgerEntry) {
     await deps.app.eventBus.publishEvent(resolved.userId, "dividend_reconciliation_changed", {

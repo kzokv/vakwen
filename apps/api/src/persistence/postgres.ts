@@ -7119,9 +7119,15 @@ export class PostgresPersistence implements Persistence {
     };
   }
 
-  async loadStore(userId: string): Promise<Store> {
+  poolStats() {
+    return { total: this.pool.totalCount, idle: this.pool.idleCount, waiting: this.pool.waitingCount };
+  }
+
+  async loadStore(userId: string, options?: { marketDataTickers: readonly string[] }): Promise<Store> {
     await this.ensureDefaultPortfolioData(userId);
-    return this.loadStoreWithClient(userId, this.pool);
+    return this.loadStoreWithClient(userId, this.pool, options
+      ? { kind: "allMarkets", tickers: options.marketDataTickers }
+      : { kind: "all" });
   }
 
   private async loadMarketCatalog(
@@ -14553,6 +14559,19 @@ export class PostgresPersistence implements Persistence {
     });
   }
 
+  async findDividendReviewRow(userId: string, rowId: string): Promise<DividendReviewResponseRowWithDetails | null> {
+    await this.ensureDefaultPortfolioData(userId);
+    // The normalized relation authorizes both ledger and synthetic expected rows.
+    // Do not parse a caller-supplied composite ID or fetch unrelated page details.
+    const result = await this.pool.query(
+      `WITH ${this.dividendReviewNormalizedSql()}
+       SELECT * FROM normalized WHERE id = $11 LIMIT 2`,
+      [...this.dividendReviewSqlParams(userId, { fromPaymentDate: "0001-01-01" }), rowId],
+    );
+    if (result.rows.length !== 1) return null;
+    return (await this.hydrateDividendReviewPage(userId, [this.mapDividendReviewSummaryRow(result.rows[0])]))[0] ?? null;
+  }
+
   async getDividendReviewRowDetail(
     userId: string,
     dividendLedgerEntryId: string,
@@ -14563,6 +14582,12 @@ export class PostgresPersistence implements Persistence {
     const [summary] = await this.overlayDividendReviewSummaries(userId, [baseSummary]);
     if (!summary) return null;
     return (await this.hydrateDividendReviewPage(userId, [summary]))[0] ?? null;
+  }
+
+  async listDividendReviewPage(userId: string, opts: DividendReviewListOptions) {
+    await this.ensureDefaultPortfolioData(userId);
+    const { rows, total } = await this.listDividendReviewPrimarySql(userId, opts);
+    return { rows: await this.hydrateDividendReviewPage(userId, rows), total };
   }
 
   async listDividendReviewRows(
