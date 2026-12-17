@@ -7549,8 +7549,12 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       input: body, affectedAccountIds: [body.accountId],
       dividendReplay: { eventId: body.dividendEventId, ledgerEntryId: body.dividendLedgerEntryId },
       childCount: body.deductions.length + body.sourceLines.length + 1,
-      stagedResult: staged => staged.store.accounting.facts.dividendCalculationVersions.filter(version =>
-        version.accountId === body.accountId && version.dividendEventId === body.dividendEventId),
+      resultForConfirmation: ({ result, store }) => ({
+        // createdAt is the provider ingestion time, which changes on routine backfills.
+        result: { ...result, dividendEvent: { ...result.dividendEvent, createdAt: undefined } },
+        additional: store.accounting.facts.dividendCalculationVersions.filter(version =>
+          version.accountId === body.accountId && version.dividendEventId === body.dividendEventId),
+      }),
       stage: async (store, reservation, writer) => {
         const calculationPreview = body.calculation && !body.dividendLedgerEntryId
           ? await buildDividendCalculationPreview(context.ownerUserId, {
