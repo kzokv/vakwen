@@ -66,6 +66,8 @@ export function useDividendPosting({
       return result;
     } catch (error) {
       const rejected = error instanceof ApiError && error.status >= 400 && error.status < 500;
+      const stalePreview = rejected &&
+        (error.code === "capital_reduction_preview_stale" || error.code === "capital_reduction_preview_expired");
       if (issued && !rejected && reviewScopeRef.current === reviewScopeKey) setReview({ scopeKey: reviewScopeKey, payloadKey, preview: issued });
       else setReview(null);
       if (rejected && issued?.dependentCapitalReductions.length && reviewScopeRef.current === reviewScopeKey) {
@@ -74,10 +76,15 @@ export function useDividendPosting({
           if (reviewScopeRef.current === reviewScopeKey) {
             setReview({ scopeKey: reviewScopeKey, payloadKey, preview: refreshed });
             setMessage(copy.postingPreviewRefreshed);
+            if (stalePreview) return null;
           }
         } catch { /* Keep the original rejected write visible; refreshing never posts. */ }
       }
       if (error instanceof ApiError) {
+        if (stalePreview) {
+          setErrorMessage(copy.dividendPreviewStale);
+          return null;
+        }
         if (error.code === "dividend_version_conflict") {
           setErrorMessage(versionConflictMessage);
           return null;
@@ -94,7 +101,7 @@ export function useDividendPosting({
     } finally {
       setIsSubmitting(false);
     }
-  }, [copy.dependentPreviewReady, copy.postingPreviewRefreshed, isSubmitting, review, reviewScopeKey, stockEditNotAllowedMessage, versionConflictMessage]);
+  }, [copy.dependentPreviewReady, copy.dividendPreviewStale, copy.postingPreviewRefreshed, isSubmitting, review, reviewScopeKey, stockEditNotAllowedMessage, versionConflictMessage]);
 
   return {
     isSubmitting,

@@ -1,3 +1,5 @@
+import type { FastifyBaseLogger } from "fastify";
+import { heapTelemetry } from "./heapTelemetry.js";
 import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import { applyCapitalReductionReplay, evaluateCapitalReduction, replayActionSource, replayTradeSource, type CapitalReductionReplayResult } from "./capitalReductionReplay.js";
 import { calculateCashCapitalReduction } from "@vakwen/domain";
@@ -60,7 +62,7 @@ export async function commitPositionReplay(
   options: ReplayPositionHistoryOptions = {},
 ): Promise<ReplaySummary> {
   return persistence.withTransactionWriteLock(userId, async (writer) => {
-    const authoritativeStore = structuredClone(await writer.loadStore(userId));
+    const authoritativeStore = structuredClone(await writer.loadStore(userId, { marketDataTickers: [ticker] }));
     const simulation = MemoryPersistence.forAccountingReplay();
     await simulation.saveStore(structuredClone(authoritativeStore));
     const summary = await replayPositionHistory(simulation, userId, accountId, ticker, options);
@@ -639,11 +641,14 @@ export function scheduleCommittedReplayFollowUp(
   eventBus: EventBus,
   userId: string,
   summary: ReplaySummary,
-  options: Pick<ScheduleReplayOptions, "snapshotFromDate" | "marketCode"> = {},
+  options: Pick<ScheduleReplayOptions, "snapshotFromDate" | "marketCode"> & { logger?: FastifyBaseLogger } = {},
 ): void {
   const fromDate = options.snapshotFromDate ?? "1970-01-01";
   void emitDividendLedgerChangeEvents(eventBus, userId, summary.dividendLedgerChanges);
   setImmediate(async () => {
+    const started = performance.now();
+    options.logger?.info(heapTelemetry(persistence), "replay_follow_up_start");
+    let published = false;
     try {
       await recomputeSnapshotsIfExists(
         persistence,
@@ -661,8 +666,12 @@ export function scheduleCommittedReplayFollowUp(
         lotsRecalculated: summary.lotsRecalculated,
         affectedTradeCount: summary.affectedTradeCount,
       });
+      published = true;
     } catch {
       // Persistence is already committed; clients will observe it on their next poll.
+    } finally {
+      options.logger?.info({ ...heapTelemetry(persistence), published,
+        durationMs: Math.round(performance.now() - started) }, "replay_follow_up_end");
     }
   });
 }

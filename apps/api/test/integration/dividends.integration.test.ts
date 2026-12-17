@@ -210,6 +210,31 @@ describe("dividends", () => {
     );
   });
 
+  it("[dividend posting]: unrelated instrument sync after preview → posts the reviewed dividend", async () => {
+    await seedBuy();
+    const event = await seedDividendEvent({ ticker: "2330", cashDividendPerShare: 12 });
+    const url = "/portfolio/dividends/postings";
+    const payload = dividendPostingPayload({ dividendEventId: event.id, receivedCashAmount: 108 });
+    const preview = await app.inject({ method: "POST", url: url + "/preview", payload });
+    expect(preview.statusCode, preview.body).toBe(200);
+    const proof = preview.json();
+    const store = await app.persistence.loadStore("user-1");
+    const other = store.instruments.find(row => row.ticker === "0050")!;
+    await app.persistence.upsertInstruments("user-1", [{ ...other, lastSyncedAt: "2026-12-17T08:43:37.000Z" }]);
+
+    const post = await app.inject({
+      method: "POST", url, headers: { "idempotency-key": proof.previewId },
+      payload: {
+        ...payload,
+        capitalReductionPreviewId: proof.previewId,
+        capitalReductionDependencyDigest: proof.capitalReductionDependencyDigest,
+        capitalReductionConfirmationDigest: proof.confirmationDigest,
+      },
+    });
+    expect(post.statusCode, post.body).toBe(200);
+    expect(post.json().dividendLedgerEntry.dividendEventId).toBe(event.id);
+  });
+
   it("[dividend posting]: duplicate active posting → remains blocked with a different idempotency key", async () => {
     await seedBuy();
     const dividendEvent = await seedDividendEvent({

@@ -84,7 +84,7 @@ function buildLiveBalancesByAccount(store: Store): Map<string, Array<{ currency:
 
 async function loadAccountStore(deps: McpDraftServiceDeps) {
   const contextUserId = deps.requestContext.resolvedContext.portfolioContextUserId;
-  const store = await deps.app.persistence.loadStore(contextUserId);
+  const store = await deps.app.persistence.loadStore(contextUserId, { marketDataTickers: [] });
   syncAccountingPolicy(store);
   return { store, contextUserId };
 }

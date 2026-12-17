@@ -187,3 +187,14 @@ describe("OAuth authorization freeze", () => {
     expect(envSchema.safeParse({ MCP_OAUTH_NEW_AUTHORIZATIONS_ENABLED: "off" }).success).toBe(false);
   });
 });
+
+describe("MCP session limits", () => {
+  it("defaults to 30 minutes and 128 sessions and accepts positive overrides", () => {
+    expect(envSchema.parse({})).toMatchObject({ MCP_SESSION_IDLE_MINUTES: 30, MCP_SESSION_MAX: 128 });
+    expect(envSchema.parse({ MCP_SESSION_IDLE_MINUTES: "5", MCP_SESSION_MAX: "16" }))
+      .toMatchObject({ MCP_SESSION_IDLE_MINUTES: 5, MCP_SESSION_MAX: 16 });
+    for (const key of ["MCP_SESSION_IDLE_MINUTES", "MCP_SESSION_MAX"]) {
+      for (const value of ["0", "-1", "0.5", "invalid"]) expect(envSchema.safeParse({ [key]: value }).success).toBe(false);
+    }
+  });
+});

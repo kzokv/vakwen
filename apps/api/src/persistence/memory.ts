@@ -4852,6 +4852,17 @@ export class MemoryPersistence implements Persistence {
     return { rows, aggregates, store, accountById };
   }
 
+  async findDividendReviewRow(userId: string, rowId: string) {
+    const { rows, store } = await this.buildDividendReviewRows(userId, { fromPaymentDate: "0001-01-01" });
+    const matches = rows.filter(row => row.id === rowId);
+    return matches.length === 1 ? this.hydrateReviewRows(store, matches)[0] ?? null : null;
+  }
+
+  async listDividendReviewPage(userId: string, opts: DividendReviewListOptions) {
+    const { rows, total } = await this.listDividendReviewRows(userId, opts);
+    return { rows, total };
+  }
+
   async listDividendReviewRows(
     userId: string,
     opts: DividendReviewListOptions,
@@ -4865,6 +4876,10 @@ export class MemoryPersistence implements Persistence {
     const total = sorted.length;
     const startIndex = (opts.page - 1) * opts.limit;
     const pageRows = sorted.slice(startIndex, startIndex + opts.limit);
+    return { rows: this.hydrateReviewRows(store, pageRows), total, aggregates };
+  }
+
+  private hydrateReviewRows(store: Store, pageRows: DividendReviewRowWithDetails[]) {
     const enrichedRowsById = new Map(
       enrichDividendReviewRows(store, pageRows).map((row) => [row.id, row]),
     );
@@ -4893,11 +4908,7 @@ export class MemoryPersistence implements Persistence {
             : null,
       };
     });
-    return {
-      rows: enrichedRows,
-      total,
-      aggregates,
-    };
+    return enrichedRows;
   }
 
   async listDividendReviewPrimary(

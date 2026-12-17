@@ -77,7 +77,7 @@ postgres("capital reduction private proof and complete writer real Postgres", ()
         capitalReductionConfirmationDigest: proof.confirmationDigest } });
   }
 
-  it("dividend posting: full-store proof → catalog drift rejected, failed commit rolled back, retry succeeds once", async () => {
+  it("dividend posting: relevant drift blocks posting → unrelated drift and sync timestamps allow rollback and retry", async () => {
     const server = await openDividendApp();
     const accountId = (await persistence.loadStore("user-1")).accounts[0]!.id;
     await persistence.upsertInstruments("user-1", ["SYNTH", "OTHER"].map(ticker => ({ ticker, marketCode: "TW", type: "STOCK" })));
@@ -94,11 +94,12 @@ postgres("capital reduction private proof and complete writer real Postgres", ()
     const post = () => postWithProof(payload, proof);
     const before = (await persistence.loadStore("user-1")).accounting;
     await pool.query("UPDATE market_data.dividend_events SET cash_dividend_per_share=2 WHERE id='OTHER'");
+    await pool.query("UPDATE market_data.dividend_events SET cash_dividend_per_share=2 WHERE id='SYNTH'");
     const stale = await post();
     expect(stale.statusCode, stale.body).toBe(409);
     expect(stale.body).toContain("capital_reduction_preview_stale");
     expect((await persistence.loadStore("user-1")).accounting).toEqual(before);
-    await pool.query("UPDATE market_data.dividend_events SET cash_dividend_per_share=1 WHERE id='OTHER'");
+    await pool.query("UPDATE market_data.dividend_events SET cash_dividend_per_share=1, ingested_at=now() WHERE id='SYNTH'");
     await pool.query(`CREATE FUNCTION reject_source_proof() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN RAISE EXCEPTION 'synthetic proof failure'; END $$;
       CREATE TRIGGER reject_source_proof BEFORE UPDATE ON capital_reduction_state

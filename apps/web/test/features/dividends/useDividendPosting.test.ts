@@ -102,6 +102,16 @@ describe("useDividendPosting", () => {
     expect(result.isSubmitting).toBe(false);
   });
 
+  it("[dividend posting]: stale preview → explains recovery and waits for explicit resubmission", async () => {
+    submitDividendPostingMock.mockRejectedValueOnce(new ApiError("changed", 409, "capital_reduction_preview_stale"))
+      .mockResolvedValueOnce(successfulPosting());
+    await act(async () => { expect(await result.submit(payload)).toBeNull(); });
+    expect(result.errorMessage).toContain("Review the dividend");
+    expect(submitDividendPostingMock).toHaveBeenCalledTimes(1);
+    await act(async () => { expect(await result.submit(payload)).toEqual(successfulPosting()); });
+    expect(previewDividendPostingMock).toHaveBeenCalledTimes(2);
+  });
+
   it("maps version conflicts to the dedicated message", async () => {
     submitDividendPostingMock.mockRejectedValue(
       new ApiError("conflict", 409, "dividend_version_conflict"),
@@ -147,6 +157,8 @@ describe("useDividendPosting", () => {
     previewDividendPostingMock.mockResolvedValueOnce(first).mockResolvedValueOnce(refreshed); submitDividendPostingMock.mockRejectedValueOnce(new ApiError("changed", 409, "capital_reduction_preview_stale")).mockResolvedValueOnce(successfulPosting());
     await act(async () => { await result.submit(payload); }); await act(async () => { await result.submit(payload); });
     expect(submitDividendPostingMock).toHaveBeenCalledTimes(1); expect(result.capitalReductionPreview).toEqual(refreshed);
+    expect(result.message).toContain("refreshed");
+    expect(result.errorMessage).toBe("");
     await act(async () => { await result.submit(payload); }); expect(submitDividendPostingMock).toHaveBeenLastCalledWith(payload, { capitalReductionPreviewId: refreshed.previewId, capitalReductionDependencyDigest: refreshed.capitalReductionDependencyDigest, capitalReductionConfirmationDigest: refreshed.confirmationDigest });
   });
 

@@ -3003,6 +3003,8 @@ describe("mcp routes", () => {
     expect(previewBody.result.isError).not.toBe(true);
 
 
+    const published = vi.spyOn(app.eventBus, "publishEvent");
+    const lock = vi.spyOn(app.persistence, "withTransactionWriteLock");
     const posted = await callMcpTool(headers, sessionId, "post_transaction_draft_rows_by_name", {
       portfolio: { label: selfPortfolio!.label },
       batchLabel,
@@ -3035,6 +3037,13 @@ describe("mcp routes", () => {
     }>(posted.body);
     expect(postedBody.result.isError).not.toBe(true);
     expect(postedBody.result.structuredContent.outcome).toBe("posted");
+    const locksAtResponse = lock.mock.calls.length;
+    await vi.waitFor(() => expect(published).toHaveBeenCalledWith("user-1", "recompute_complete",
+      expect.objectContaining({ accountId: "acc-1", ticker: "2330", affectedTradeCount: 1 })));
+    expect(lock.mock.calls).toHaveLength(locksAtResponse);
+    const savedStore = await app.persistence.loadStore("user-1");
+    expect(savedStore.accounting.facts.tradeEvents).toHaveLength(1);
+    expect(savedStore.accounting.projections.lots).toEqual([expect.objectContaining({ ticker: "2330", openQuantity: 1 })]);
     expect(postedBody.result.structuredContent.deepLinkUrl).toBeUndefined();
     expect(postedBody.result.structuredContent.webFallback).toMatchObject({
       requiresAuthenticatedSession: true,
