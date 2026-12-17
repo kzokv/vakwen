@@ -355,6 +355,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<AppInstan
     }
 
     if (typeof error.statusCode === "number") {
+      const route = req.routeOptions.url;
+      if (error.statusCode === 409 && req.method === "POST" &&
+        (route === "/portfolio/dividends/postings" || route === "/portfolio/dividends/postings/preview")) {
+        req.log.warn({ route, errorCode: error.code ?? "request_error" }, "dividend_posting_conflict");
+      }
       return reply.code(error.statusCode).send({
         error: error.code ?? "request_error",
         message: error.message,

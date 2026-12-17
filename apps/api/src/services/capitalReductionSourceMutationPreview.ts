@@ -20,7 +20,7 @@ export interface SourceMutationDescriptor<T extends object> {
   dividendReplay?: { eventId: string; ledgerEntryId?: string };
   stageContextDigest?: string;
   stage: (freshStore: Store, reservation: CapitalReductionSourceReservation, writer: TransactionWriteContext) => Promise<SourceMutationStageResult<T>>;
-  stagedResult?: (staged: SourceMutationStageResult<T>) => unknown;
+  resultForConfirmation?: (staged: SourceMutationStageResult<T>) => unknown;
   confirmationSummary?: (staged: SourceMutationStageResult<T>) => string;
   positionActionPreview?: (staged: SourceMutationStageResult<T>) => CapitalReductionSourceMutationPreviewDto["positionActionPreview"];
   audit?: { ipAddress?: string; metadata: (result: T) => Record<string, unknown> };
@@ -40,15 +40,14 @@ async function loadSourceStore(writer: TransactionWriteContext, owner: string, d
   const { dividendReplay, affectedAccountIds } = descriptor;
   const loadCatalog = writer.loadDividendProofCatalog?.bind(writer);
   // Choose once. Memory writers publish the entire store, and cached retries need no proof read.
-  if (!dividendReplay || !loadCatalog) {
+  if (!dividendReplay) {
     const store = await writer.loadStore(owner);
     return { store, prepareAccounting: () => accountingDigest(writer, store, descriptor, store) };
   }
 
-  const store = await writer.loadStore(owner, { marketDataTickers: [] });
+  const store = await writer.loadStore(owner, loadCatalog ? { marketDataTickers: [] } : undefined);
   const prepareAccounting = async () => {
-    // Use one ordered catalog for the full proof and the smaller replay snapshot.
-    const catalog = await loadCatalog();
+    const catalog = loadCatalog ? await loadCatalog() : store;
     const tickers = new Set<string>();
     for (const action of store.accounting.facts.capitalReductions?.actions ?? []) {
       if (affectedAccountIds.includes(action.accountId)) tickers.add(action.ticker);
@@ -61,12 +60,15 @@ async function loadSourceStore(writer: TransactionWriteContext, owner: string, d
     for (const event of catalog.marketData.dividendEvents) {
       if (event.id === dividendReplay.eventId || event.id === original?.dividendEventId) tickers.add(event.ticker);
     }
-    store.instruments = catalog.instruments.filter(row => tickers.has(row.ticker));
-    store.marketData = {
-      instruments: catalog.marketData.instruments.filter(row => tickers.has(row.ticker)),
-      dividendEvents: catalog.marketData.dividendEvents.filter(row => tickers.has(row.ticker)),
+    const replayCatalog = {
+      instruments: catalog.instruments.filter(row => tickers.has(row.ticker)),
+      marketData: {
+        instruments: catalog.marketData.instruments.filter(row => tickers.has(row.ticker)),
+        dividendEvents: catalog.marketData.dividendEvents.filter(row => tickers.has(row.ticker)),
+      },
     };
-    return accountingDigest(writer, store, descriptor, catalog);
+    if (loadCatalog) Object.assign(store, replayCatalog);
+    return accountingDigest(writer, store, descriptor, replayCatalog);
   };
   return { store, prepareAccounting };
 }
@@ -81,14 +83,24 @@ async function accountingDigest(writer: TransactionWriteContext, store: Store, d
     accounts: store.accounts,
     profiles: store.feeProfiles,
     bindings: store.feeProfileBindings,
-    instruments: catalog.instruments,
-    dividendEvents: catalog.marketData.dividendEvents,
+    // Dividend backfills refresh these timestamps even when the economic terms are unchanged.
+    instruments: descriptor.dividendReplay
+      ? catalog.instruments.map(row => ({ ...row, lastSyncedAt: undefined }))
+      : catalog.instruments,
+    dividendEvents: descriptor.dividendReplay
+      ? catalog.marketData.dividendEvents.map(row => ({ ...row, createdAt: undefined }))
+      : catalog.marketData.dividendEvents,
     facts,
     stageContext: descriptor.stageContextDigest,
     actions: (capitalReductions?.actions ?? []).map(a => ({ id: a.id, revision: a.revision, status: a.status, calculation: a.calculation, reconciliation: a.reconciliation,
       derivation: a.derivation ? { revision: a.derivation.revision, sourceDigest: a.derivation.sourceDigest, projectionDigest: a.derivation.projectionDigest } : undefined })),
   });
 }
+
+function confirmationResultDigest<T extends object>(descriptor: SourceMutationDescriptor<T>, staged: SourceMutationStageResult<T>) {
+  return capitalReductionDigest(descriptor.resultForConfirmation?.(staged) ?? { result: staged.result });
+}
+
 export async function previewSourceMutation<T extends object>(persistence: Persistence, context: CapitalReductionContext, descriptor: SourceMutationDescriptor<T>): Promise<CapitalReductionSourceMutationPreviewDto> {
   return persistence.withTransactionWriteLock(context.ownerUserId, async writer => {
     const accessDigest = await context.authorize(writer);
@@ -100,7 +112,7 @@ export async function previewSourceMutation<T extends object>(persistence: Persi
       childIds: Array.from({ length: descriptor.childCount ?? 0 }, () => randomUUID()),
     };
     const staged = await descriptor.stage(store, reservation, writer);
-    const stagedResultDigest = capitalReductionDigest({ result: staged.result, additional: descriptor.stagedResult?.(staged) });
+    const stagedResultDigest = confirmationResultDigest(descriptor, staged);
     const confirmationSummary = descriptor.confirmationSummary?.(staged);
     const positionActionPreview = descriptor.positionActionPreview?.(staged);
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
@@ -149,7 +161,7 @@ export async function commitSourceMutation<T extends object>(writer: Transaction
   const reservation = record?.reservation ?? { operationId: randomUUID(), sourceId: descriptor.sourceId ?? randomUUID(), bookedAt: new Date().toISOString(), childIds: Array.from({ length: descriptor.childCount ?? 0 }, () => randomUUID()) };
   const staged = await descriptor.stage(store, reservation, writer);
   if (record ? staged.capitalReductionDependencyDigest !== record.preview.capitalReductionDependencyDigest : staged.dependentCapitalReductions.length > 0) throw routeError(409, record ? "capital_reduction_preview_stale" : "capital_reduction_preview_required", "Review dependent capital reductions before posting");
-  if (record && (record.stagedResultDigest !== capitalReductionDigest({ result: staged.result, additional: descriptor.stagedResult?.(staged) })
+  if (record && (record.stagedResultDigest !== confirmationResultDigest(descriptor, staged)
     || record.preview.confirmationSummary !== descriptor.confirmationSummary?.(staged)
     || capitalReductionDigest(record.preview.positionActionPreview ?? null) !== capitalReductionDigest(descriptor.positionActionPreview?.(staged) ?? null))) throw routeError(409, "capital_reduction_preview_stale", "The staged source result changed; request another preview");
   if (record) state(staged.store).sourceMutationPreviews!.find(r => r.preview.previewId === record.preview.previewId)!.result = structuredClone({ version: 1, result: staged.result, replaySummaries: staged.replaySummaries });
