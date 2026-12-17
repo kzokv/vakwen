@@ -237,6 +237,16 @@ https://<public-api-host>/mcp
 
 Use the deployed API hostname or put an HTTPS tunnel in front of the API. Production ChatGPT OAuth should use the configured public API issuer/origin; request-header inference is only a local/dev fallback because reverse proxies and internal hostnames can otherwise produce the wrong issuer, token audience, or resource URL.
 
+#### MCP heap and session recovery
+
+Each API process reads `MCP_SESSION_IDLE_MINUTES` (default 30) and `MCP_SESSION_MAX` (default 128) at startup. The idle clock starts when the last call or SSE connection ends. An open GET can legitimately lack a completion record. Compare request IDs, the session count on `/mcp/health`, and in-flight counts before attributing memory growth to abandoned sessions.
+
+Initialization removes expired sessions first, then evicts the least recently used inactive session if needed. Active calls and open streams keep their slots. If every slot is busy, initialization returns HTTP 429. Back off before retrying. On HTTP 404 for a stale session, initialize again. After an interrupted write, check the batch or receipt state and reuse the original idempotency key where supported. Never blindly resubmit a write.
+
+Correlate `mcp_request_start` and `mcp_request_end` with `replay_follow_up_start` and `replay_follow_up_end` by request ID. Compare heap and RSS in bytes with pool counts and duration in milliseconds. These samples can miss transient peaks. Keep inputs, results, credentials and session IDs out of diagnostics. A posted draft has committed its accounting changes. If follow-up publication fails, refresh the authoritative data and check snapshots separately. Follow-up runs in process without durable retries.
+
+When upgrading the MCP SDK, run `npm run test --prefix apps/api -- test/integration/mcp-sessions.integration.test.ts`. Check whether the SDK now releases completed JSON response streams itself before retaining the compatibility code in `sessions.ts`. To roll back, restore the previous API build and environment values. Process restarts require clients to initialize again. No schema change is involved.
+
 #### Current AI connector status
 
 The MCP implementation supports Streamable HTTP at `/mcp`, OAuth protected-resource and authorization-server metadata, authorization-code + PKCE consent, refresh-token rotation, connector policy enforcement, connector access logs, and local dev-token bearer authentication for controlled smoke tests. ChatGPT / OpenAI Apps use the shipped OAuth connector path. Claude Code, Codex CLI/IDE, Gemini CLI, VS Code / Copilot MCP, and generic MCP clients use user-generated bearer fallback connector instances when admin policy allows it. Dev tokens are only for local diagnostics and must not be exposed as an end-user credential flow.

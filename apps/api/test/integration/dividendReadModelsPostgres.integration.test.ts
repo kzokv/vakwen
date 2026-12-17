@@ -492,6 +492,8 @@ describePostgres("dividend read model parity", () => {
     expect(detail).toHaveProperty("deductions");
     expect(detail).toHaveProperty("sourceLines");
     expect(await persistence.getDividendReviewRowDetail("user-2", "ledger-01")).toBeNull();
+    expect(await persistence.findDividendReviewRow("user-1", "ledger-01")).toMatchObject({ id: "ledger-01", rowKind: "ledger" });
+    expect(await persistence.findDividendReviewRow("user-2", "ledger-01")).toBeNull();
     expect(fullStoreRead).not.toHaveBeenCalled();
     expect(fullReviewRead).not.toHaveBeenCalled();
     fullStoreRead.mockRestore();
@@ -901,6 +903,9 @@ describePostgres("dividend read model parity", () => {
     fullReviewRead.mockRestore();
 
     const generatedRow = review.rows.find((row) => row.id === `expected:${accountId}:event-expected-generated`);
+    expect(await persistence.findDividendReviewRow("user-1", generatedRow!.id)).toEqual(generatedRow);
+    expect(await persistence.findDividendReviewRow("user-2", generatedRow!.id)).toBeNull();
+    expect(await persistence.findDividendReviewRow("user-1", "expected:missing")).toBeNull();
     expect(generatedRow).toMatchObject({
       id: `expected:${accountId}:event-expected-generated`,
       rowKind: "expected",

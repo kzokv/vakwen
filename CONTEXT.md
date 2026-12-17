@@ -47,3 +47,9 @@ _Avoid_: Tradable fractional share, received cash in lieu
 **Fractional-Share Fee Offset**:
 The application of fractional-share settlement proceeds against a processing fee instead of depositing those proceeds as cash. The proceeds, fee, and amount offset remain distinct amounts.
 _Avoid_: Missing cash, capital repayment deduction
+
+## Transaction Drafts
+
+**Posted Draft Row**:
+A confirmed draft row whose trade and accounting effects have been recorded together. A posted row remains posted while historical portfolio snapshots are refreshed and notifications are delivered.
+_Avoid_: Pending trade, completed snapshot refresh

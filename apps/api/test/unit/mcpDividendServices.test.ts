@@ -272,6 +272,15 @@ describe("MCP dividend services", () => {
     expect(await app.persistence.loadStore(USER_ID)).toEqual(before);
   });
 
+  it("receipt preview: resolve one expected row → skip paginated review and aggregate reads", async () => {
+    const rowId = await seedExpectedDividendRow();
+    const page = vi.spyOn(app.persistence, "listDividendReviewPage");
+    const exact = vi.spyOn(app.persistence, "findDividendReviewRow");
+    await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId });
+    expect(exact).toHaveBeenCalledWith(USER_ID, rowId);
+    expect(page).not.toHaveBeenCalled();
+  });
+
   it("[server authorization]: write policy revoked after preview → rejects confirm without financial changes", async () => {
     const rowId = await seedExpectedDividendRow();
     const preview = await previewPostDividendReceipt(serviceContext("preview_post_dividend_receipt"), { rowId });
@@ -393,6 +402,18 @@ describe("MCP dividend services", () => {
       confirmationDigest: preview.confirmationDigest,
       idempotencyKey: "mcp-dividend-usd-deduction-default",
     })).resolves.toEqual(expect.objectContaining({ posted: true }));
+  });
+
+  it("review pagination: read through payment-date ties → return the first IDs without scanning older pages", async () => {
+    const id = await seedExpectedDividendRow({ materializeLedgerEntry: true });
+    const row = (await app.persistence.findDividendReviewRow(USER_ID, id))!;
+    const page = vi.spyOn(app.persistence, "listDividendReviewPage")
+      .mockResolvedValueOnce({ rows: Array.from({ length: 100 }, (_, i) => ({ ...row, id: "z" + i })), total: 300 })
+      .mockResolvedValueOnce({ rows: [{ ...row, id: "a" }, { ...row, id: "b", paymentDate: "1990-01-01" }], total: 300 });
+    const review = await getDividendReview(serviceContext("get_dividend_review"), { limit: 1 });
+    expect(review.rows.map(item => item.rowId)).toEqual(["a"]);
+    expect(review.hasMore).toBe(true);
+    expect(page).toHaveBeenCalledTimes(2);
   });
 
   it("posts persisted expected ledger rows returned by dividend review", async () => {

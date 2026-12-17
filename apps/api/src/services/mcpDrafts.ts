@@ -36,7 +36,7 @@ import { connectorGroupForScope } from "./mcpConnectorLifecycle.js";
 import { resolveAccountDisplayName, toMcpAccountDisplayDto } from "./mcpAccountHelpers.js";
 import { appendTradeEvent, syncAccountingPolicy } from "./accountingStore.js";
 import { buildTransactionRecord } from "./portfolio.js";
-import { replayPositionHistory, scheduleReplayWithRetry } from "./replayPositionHistory.js";
+import { replayPositionHistory, scheduleCommittedReplayFollowUp, type ReplaySummary } from "./replayPositionHistory.js";
 import {
   BACKFILL_QUEUE,
   getBackfillSingletonKey,
@@ -226,9 +226,11 @@ function ensureMetadataCaps(input: DraftBatchMetadataInput): void {
   assertBatchProvenanceCaps(input.provenance);
 }
 
-async function loadDraftStore(deps: McpDraftServiceDeps) {
+async function loadDraftStore(deps: McpDraftServiceDeps, candidates: DraftCandidateInput[]) {
   const contextUserId = deps.requestContext.resolvedContext.portfolioContextUserId;
-  const store = await deps.app.persistence.loadStore(contextUserId);
+  const store = await deps.app.persistence.loadStore(contextUserId, {
+    marketDataTickers: candidates.flatMap(row => row.ticker ? [row.ticker.trim().toUpperCase()] : []),
+  });
   syncAccountingPolicy(store);
   return { store, contextUserId };
 }
@@ -272,7 +274,7 @@ async function runPreflight(
   if (candidates.length === 0 || candidates.length > 200) {
     throw routeError(400, "mcp_invalid_candidate_count", "Draft candidate batches must contain 1 to 200 rows");
   }
-  const { store } = await loadDraftStore(deps);
+  const { store } = await loadDraftStore(deps, candidates);
   const accountsById = new Map(store.accounts.map((account) => [account.id, account]));
   const accountsByName = new Map<string, typeof store.accounts>();
   for (const account of store.accounts) {
@@ -1152,21 +1154,28 @@ async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTr
       marketDataTickers: selectedRows.map(row => row.ticker!),
     }));
     const draft = structuredClone(issue ? tradePreviewReplayInput(before) : before);
-    const scopes = new Map<string, { accountId: string; ticker: string; marketCode: MarketCode }>();
+    const scopes = new Map<string, { accountId: string; ticker: string; marketCode: MarketCode; snapshotFromDate: string }>();
     const ids=selectedRows.map(reservedDraftTradeId);
     for (const row of [...selectedRows].sort((a,b)=>a.rowNumber-b.rowNumber || a.id.localeCompare(b.id))) {
       const trade=buildTransactionRecord(draft,owner,{id:reservedDraftTradeId(row),accountId:row.accountId!,ticker:row.ticker!,marketCode:row.marketCode as MarketCode,quantity:row.quantity!,unitPrice:row.unitPrice!,priceCurrency:row.priceCurrency!,tradeDate:row.tradeDate!,tradeTimestamp:draftTimestampForBooking(row),bookingSequence:row.bookingSequence ?? undefined,commissionAmount:row.commissionAmount ?? undefined,taxAmount:row.taxAmount ?? undefined,feesSource:effectiveDraftFeesSource(row) as "CALCULATED"|"MANUAL"|"SOURCE_PROVIDED",type:row.tradeType!,isDayTrade:row.isDayTrade ?? false});
       trade.bookedAt=normalizeExecutableAccountingTimestamp(row.createdAt);
       appendTradeEvent(draft,trade);
-      scopes.set(`${trade.accountId}:${trade.ticker}:${trade.marketCode}`,{accountId:trade.accountId,ticker:trade.ticker,marketCode:row.marketCode as MarketCode});
+      const key = JSON.stringify([trade.accountId, trade.ticker, trade.marketCode]);
+      const prior = scopes.get(key);
+      if (!prior || trade.tradeDate < prior.snapshotFromDate) {
+        scopes.set(key, { accountId: trade.accountId, ticker: trade.ticker,
+          marketCode: row.marketCode as MarketCode, snapshotFromDate: trade.tradeDate });
+      }
     }
     const expectedAccountRevisions=Object.fromEntries(await Promise.all([...new Set([...scopes.values()].map(s=>s.accountId))].map(async id=>[id,await writer.getAccountAccountingRevision(owner,id)])));
     const simulation=MemoryPersistence.forAccountingReplay();
     await simulation.saveStore(draft);
     const changes:import("@vakwen/shared-types").CapitalReductionDependentChangeDto[]=[];
+    const followUps: { summary: ReplaySummary; marketCode: MarketCode; snapshotFromDate: string }[] = [];
     const operationId=`draft-post-${aggregate.batch.id}-${aggregate.batch.version}-${capitalReductionDigest([...ids].sort())}`;
     for (const scope of scopes.values()) {
       const replay=await replayPositionHistory(simulation,owner,scope.accountId,scope.ticker,{marketCode:scope.marketCode,capitalReductionOrigin:{kind:"TRADE_POST",operationId,tradeEventIds:ids}});
+      followUps.push({ summary: replay, marketCode: scope.marketCode, snapshotFromDate: scope.snapshotFromDate });
       changes.push(...(replay.capitalReductionChanges ?? []));
     }
     const capitalReductionDependencyDigest=capitalReductionDigest({batchId:aggregate.batch.id,batchVersion:aggregate.batch.version,rows:selectedRows.map(row=>({id:row.id,version:row.version})),ids,before:[...scopes.values()].map(scope=>capitalReductionScopeDigest(before.accounting,scope.accountId,scope.ticker)),expectedAccountRevisions,changes});
@@ -1179,7 +1188,7 @@ async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTr
       if(!existing) records.push({batchId:aggregate.batch.id,batchVersion:aggregate.batch.version,rowIds:selectedRows.map(row=>row.id),rowVersions:selectedRows.map(row=>({rowId:row.id,expectedVersion:row.version})),affectedAccountIds:Object.keys(expectedAccountRevisions),actorId:deps.requestContext.auth.sessionUserId,accessDigest,digest:capitalReductionDependencyDigest,expiresAt:new Date(Date.now()+15*60_000).toISOString()});
       await writer.saveCapitalReductionStore(owner,before);
     }
-    return {store:await simulation.loadStore(owner),ids,preview,expectedAccountRevisions,accessDigest,requiresBinding:changes.length>0};
+    return {store:await simulation.loadStore(owner),followUps,ids,preview,expectedAccountRevisions,accessDigest,requiresBinding:changes.length>0};
   });
 }
 
@@ -1374,8 +1383,10 @@ export async function postTransactionDraftRows(
 ): Promise<McpPostTransactionDraftRowsResultDto> {
   const aggregate = requireOwnedBatch(deps, await deps.app.persistence.getAiTransactionDraftBatch(input.batchId), input.batchId);
   const accessDigest=await draftPostingAccessDigest(deps);
-  const proofStore=await deps.app.persistence.loadStore(aggregate.batch.ownerUserId);
-  const issued=input.capitalReductionDependencyDigest ? proofStore.accounting.facts.capitalReductions?.draftPostingPreviews?.find(record=>record.batchId===input.batchId && record.digest===input.capitalReductionDependencyDigest && record.actorId===deps.requestContext.auth.sessionUserId && record.accessDigest===accessDigest) : undefined;
+  const proofStore = input.capitalReductionDependencyDigest
+    ? await deps.app.persistence.loadStore(aggregate.batch.ownerUserId, { marketDataTickers: [] })
+    : undefined;
+  const issued=input.capitalReductionDependencyDigest ? proofStore?.accounting.facts.capitalReductions?.draftPostingPreviews?.find(record=>record.batchId===input.batchId && record.digest===input.capitalReductionDependencyDigest && record.actorId===deps.requestContext.auth.sessionUserId && record.accessDigest===accessDigest) : undefined;
   if(input.capitalReductionDependencyDigest && (!issued || issued.batchVersion!==input.expectedBatchVersion || capitalReductionDigest(issued.rowIds)!==capitalReductionDigest(input.rowIds) || capitalReductionDigest(issued.rowVersions)!==capitalReductionDigest(input.expectedRowVersions))) throw routeError(409,"capital_reduction_confirmation_mismatch","Confirm the exact issued draft preview");
   if(issued?.result) return structuredClone(issued.result);
   if(issued && Date.parse(issued.expiresAt)<=Date.now()) throw routeError(409,"capital_reduction_preview_stale","Draft preview expired");
@@ -1564,20 +1575,10 @@ export async function postTransactionDraftRows(
     );
   }
 
-  const earliestByAccountTicker = new Map<string, { accountId: string; ticker: string; marketCode: MarketCode; fromDate: string }>();
-  for (const row of selectedRows) {
-    if (!row.marketCode) continue;
-    const key = `${row.accountId}:${row.ticker}:${row.marketCode}`;
-    const current = earliestByAccountTicker.get(key);
-    if (!current || row.tradeDate! < current.fromDate) {
-      earliestByAccountTicker.set(key, { accountId: row.accountId!, ticker: row.ticker!, marketCode: row.marketCode as MarketCode, fromDate: row.tradeDate! });
-    }
-  }
-  for (const item of earliestByAccountTicker.values()) {
-    scheduleReplayWithRetry(deps.app.persistence, deps.app.eventBus, contextUserId, item.accountId, item.ticker, {
-      snapshotFromDate: item.fromDate,
-      marketCode: item.marketCode,
-    });
+  // Confirmation persisted the replayed accounting in the same transaction as the rows.
+  // Only snapshots and notifications remain. Replaying again can overwrite newer work.
+  for (const { summary, ...options } of planned.followUps) {
+    scheduleCommittedReplayFollowUp(deps.app.persistence, deps.app.eventBus, contextUserId, summary, { ...options, logger: deps.requestContext.logger });
   }
   await deps.app.eventBus.publishEvent(contextUserId, "ai_transaction_draft_confirmed", {
     batchId: aggregate.batch.id,
