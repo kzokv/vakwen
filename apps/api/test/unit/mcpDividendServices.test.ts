@@ -1,3 +1,5 @@
+import { seedCapitalReductionHolding, postCapitalReduction, ownerContext } from "../helpers/capitalReductionFixtures.js";
+import { retryCapitalReductionGeneration } from "../../src/services/capitalReduction.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyRequest } from "fastify";
 import { routeError } from "../../src/lib/routeError.js";
@@ -261,6 +263,41 @@ describe("MCP dividend services", () => {
 
   afterEach(async () => {
     await app.close();
+  });
+
+  it("[cash receipt generation]: post on another ticker → account snapshots become current again", async () => {
+    const rowId = await seedExpectedDividendRow({ eventType: "CASH", paymentDate: "2026-03-08" });
+    const { input } = await seedCapitalReductionHolding(app.persistence);
+    const action = await postCapitalReduction(app.persistence, input);
+    const current = await retryCapitalReductionGeneration(app.persistence, ownerContext(), action.id);
+    expect(current.generation.status).toBe("current");
+
+    const waitForRefresh = (previousDigest?: string) => vi.waitFor(async () => {
+      const store = await app.persistence.loadStore(USER_ID);
+      const generation = store.accounting.facts.capitalReductions!.actions.find(row => row.id === action.id)!.generation;
+      expect(generation.status).toBe("current");
+      expect(generation.completedSourceDigest).toBe(generation.sourceDigest);
+      expect(generation.completedSourceDigest).not.toBe(previousDigest);
+      return generation.completedSourceDigest;
+    }, { timeout: 5000 });
+
+    const posted = await postSeededReceipt(rowId);
+    const postedDigest = await waitForRefresh(current.generation.completedSourceDigest);
+    const amendment = {
+      rowId: posted.dividendLedgerEntryId,
+      receivedCashAmount: 2990,
+      receivedStockQuantity: 0,
+      sourceCompositionStatus: "unknown_pending_disclosure" as const,
+      deductions: [{ deductionType: "BANK_FEE" as const, amount: 10, currencyCode: "TWD" as const, withheldAtSource: true }],
+    };
+    const preview = await previewAmendDividendReceipt(serviceContext("preview_amend_dividend_receipt"), amendment);
+    await amendDividendReceipt(serviceContext("amend_dividend_receipt"), {
+      ...amendment,
+      confirmationSummary: preview.confirmationSummary,
+      confirmationDigest: preview.confirmationDigest,
+      idempotencyKey: "refresh-amended-receipt",
+    });
+    await waitForRefresh(postedDigest);
   });
 
   it("[server authorization]: missing callback → rejects receipt preview without financial changes", async () => {

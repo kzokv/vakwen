@@ -16,6 +16,7 @@ import type {
 import { buildConfirmationDigest } from "./mcpNameResolution.js";
 import {
   buildDividendLedgerEntryDetails,
+  dividendReplayScopes,
   postDividend,
   preparePostedCashDividendUpdate,
   resolveDividendEventMarketCode,
@@ -451,7 +452,7 @@ function receiptSourceDescriptor(resolved:ResolvedReviewRow,input:DividendReceip
     audit:{ipAddress:deps.requestContext.sourceIp ?? undefined,metadata:result=>({tool:amend?"amend_dividend_receipt":"post_dividend_receipt",dividendLedgerEntryId:result.dividendLedgerEntry.id})},
     confirmationSummary:staged=>{const summary=`${amend?"Amend":"Post"} dividend receipt for ${staged.result.dividendEvent.ticker} ${resolveDividendEventMarketCode(staged.result.dividendEvent)} in ${accountNameById(resolved.store).get(staged.result.dividendLedgerEntry.accountId) ?? staged.result.dividendLedgerEntry.accountId}: cash ${staged.result.dividendLedgerEntry.receivedCashAmount} ${staged.result.dividendEvent.cashDividendCurrency}, stock ${staged.result.dividendLedgerEntry.receivedStockQuantity}.`;return staged.dependentCapitalReductions.length ? `${summary} Related capital reductions ${staged.dependentCapitalReductions.length}; digest ${staged.capitalReductionDependencyDigest}.` : summary;},
     stage:async(fresh,reservation)=>{const staged=await stageCapitalReductionSourceMutation<PostDividendResult>(fresh,{kind,reservation,sourceIdentity:result=>result.dividendLedgerEntry.id,
-      scopes:result=>result.positionAction || result.dividendEvent.eventType!=="CASH" ? [{accountId:result.dividendLedgerEntry.accountId,ticker:result.dividendEvent.ticker,marketCode:resolveDividendEventMarketCode(result.dividendEvent)}] : [],
+      scopes: dividendReplayScopes,
       applySource:draft=>{
         const current=draft.accounting.facts.dividendLedgerEntries.find(row=>row.id===resolved.row.id);
         if(current && current.version!==resolved.row.version) throw routeError(409,"dividend_version_conflict","Dividend changed while preparing the review");
@@ -509,7 +510,7 @@ async function confirmReceiptSource(deps:McpToolHandlerContext,input:ConfirmDivi
     }
     const result=committed.result;
     if(!committed.reusedResult) await deps.app.eventBus.publishEvent(owner,amend?"dividend_updated":"dividend_posted",{dividendLedgerEntryId:result.dividendLedgerEntry.id,dividendEventId:result.dividendEvent.id,accountId:result.dividendLedgerEntry.accountId,version:result.dividendLedgerEntry.version});
-    if(!committed.reusedResult) for(const summary of committed.replaySummaries) scheduleCommittedReplayFollowUp(deps.app.persistence,deps.app.eventBus,owner,summary,{logger:deps.requestContext.logger,snapshotFromDate:result.positionAction?.actionDate ?? result.dividendEvent.paymentDate ?? "1970-01-01",marketCode:result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent)});
+    if(!committed.reusedResult) for(const summary of committed.replaySummaries) scheduleCommittedReplayFollowUp(deps.app.persistence,deps.app.eventBus,owner,summary,{logger:deps.requestContext.logger,snapshotFromDate:result.positionAction?.actionDate ?? result.dividendEvent.paymentDate ?? "1970-01-01",marketCode:summary.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent)});
     const ledgerEntry=result.responseLedgerEntry ?? result.dividendLedgerEntry;
     const response={dividendLedgerEntryId:result.dividendLedgerEntry.id,ledgerEntry,confirmationSummary:input.confirmationSummary,confirmationDigest:input.confirmationDigest};
     return amend ? {...response,amended:true} : {...response,posted:true};
