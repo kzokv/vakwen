@@ -3,6 +3,7 @@ import { roundToDecimal, type CurrencyCode, type MarketCode } from "@vakwen/doma
 import {
   ACCOUNT_DEFAULT_CURRENCIES,
   MARKET_CODES,
+  marketCodeFor,
   type AccountDefaultCurrency,
   type DashboardPerformanceRange,
 } from "@vakwen/shared-types";
@@ -202,20 +203,17 @@ export async function getPerformance(
   if (!ranges.includes(range)) {
     throw routeError(400, "mcp_invalid_range", `Unsupported performance range ${range}`);
   }
-  const symbols = [...new Set(
-    store.accounting.facts.tradeEvents
-      .map((trade) => trade.ticker)
-      .filter((ticker) => isInstrumentQuoteable(store.instruments.find((instrument) => instrument.ticker === ticker))),
-  )];
-  const { pairs, settledByMarket } = await buildQuoteInputs(deps, store, symbols);
-  const snapshotMap = await resolveQuoteSnapshots(pairs, deps.app.persistence, settledByMarket, {
-    mode: "displayed",
-    now: new Date(),
-    tradingCalendar: deps.tradingCalendar,
-  });
-  const quotes = Object.values(snapshotMap).filter((quote): quote is ResolvedQuoteSnapshot => quote !== null);
+  // Historical trades include closed instruments whose last quote can predate
+  // the portfolio by months. Check snapshot freshness against active sessions.
+  const now = new Date();
+  const markets = new Set(store.accounting.projections.holdings
+    .filter((holding) => holding.quantity > 0)
+    .map((holding) => marketCodeFor(holding.currency)));
+  const settledDates = await Promise.all([...markets].map((market) =>
+    deps.tradingCalendar.latestSettledTradingDay(market, now),
+  ));
+  const asOf = settledDates.sort().at(-1) ?? now.toISOString();
   const reportingCurrency = resolveRequestedReportingCurrency(input.reportingCurrency, resolveReportingCurrency(prefs));
-  const asOf = quotes[0]?.asOf ?? new Date().toISOString();
   const performance = await translatePerformancePoints(
     portfolioContextUserId,
     range as DashboardPerformanceRange,
@@ -223,7 +221,6 @@ export async function getPerformance(
     reportingCurrency,
     deps.app.persistence,
     store,
-    quotes,
   );
   return {
     locale: input.locale ?? "default",
