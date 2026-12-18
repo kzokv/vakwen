@@ -14,6 +14,7 @@ import { reconcileDividendEntitlementsForScope, type DividendLedgerRecomputeChan
 import { recomputeSnapshotsForTicker } from "./snapshotGeneration.js";
 
 export interface ReplaySummary {
+  marketCode?: MarketCode;
   capitalReductionChanges?: import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
   accountId: string;
   ticker: string;
@@ -313,6 +314,7 @@ export async function replayPositionHistory(
   return {
     accountId,
     ticker,
+    marketCode: options.marketCode,
     updatedHoldings: {
       openQuantity,
       averageCost,

@@ -1,3 +1,4 @@
+import type { CapitalReductionReplayScope } from "./capitalReductionReplayStage.js";
 import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
 import { deriveEligibleQuantityFromReplayStream } from "./replayPositionHistory.js";
 import { randomUUID } from "node:crypto";
@@ -134,6 +135,23 @@ export interface PostDividendResult {
   dividendSourceLines: DividendSourceLine[];
   linkedCashLedgerEntries: CashLedgerEntry[];
   comparison: DividendPostingComparison;
+}
+
+/** Capital reduction snapshots include wallet cash across the entire account. */
+export function dividendReplayScopes(result: PostDividendResult, draft: Store) {
+  const accountId = result.dividendLedgerEntry.accountId;
+  const scopes: CapitalReductionReplayScope[] =
+    draft.accounting.facts.capitalReductions?.actions
+      .filter((action) => action.accountId === accountId)
+      .map((action) => ({ accountId, ticker: action.ticker, marketCode: "TW" as const })) ?? [];
+  if (result.positionAction || result.dividendEvent.eventType !== "CASH") {
+    scopes.push({
+      accountId,
+      ticker: result.dividendEvent.ticker,
+      marketCode: result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent),
+    });
+  }
+  return scopes;
 }
 
 export interface PreparedDividendUpdate {
@@ -308,6 +326,7 @@ export function postDividend(store: Store, userId: string, input: PostDividendIn
     receivedStockQuantity: input.receivedStockQuantity,
     postingStatus: "posted",
     reconciliationStatus: "open",
+    cashReconciliationStatus: "open",
     version: expectedEntry.version > 0 ? expectedEntry.version : 1,
     sourceCompositionStatus: sourceComposition.status,
     reconciliationNote: undefined,
@@ -439,6 +458,7 @@ export function preparePostedCashDividendUpdate(
     receivedStockQuantity: input.receivedStockQuantity,
     postingStatus: currentEntry.postingStatus,
     reconciliationStatus: "open",
+    cashReconciliationStatus: "open",
     version: currentEntry.version + 1,
     sourceCompositionStatus: sourceComposition.status,
     reconciliationNote: undefined,
@@ -530,6 +550,7 @@ function prepareStockDividendReversalReplacementUpdate(input: {
     id: reversalLedgerEntryId,
     postingStatus: "posted",
     reconciliationStatus: "resolved",
+    cashReconciliationStatus: "resolved",
     version: 1,
     reconciliationNote: "Reversal row for stock dividend correction after blocking sell",
     reversalOfDividendLedgerEntryId: currentEntry.id,
@@ -543,6 +564,7 @@ function prepareStockDividendReversalReplacementUpdate(input: {
     receivedStockQuantity: input.input.receivedStockQuantity,
     postingStatus: "adjusted",
     reconciliationStatus: "open",
+    cashReconciliationStatus: "open",
     version: 1,
     sourceCompositionStatus,
     reconciliationNote: undefined,
@@ -698,6 +720,7 @@ export function updateDividendReconciliationStatus(
   const updatedEntry: DividendLedgerEntry = {
     ...currentEntry,
     reconciliationStatus: status,
+    cashReconciliationStatus: status,
     reconciliationNote: normalizedNote || currentEntry.reconciliationNote,
     version: currentEntry.version + 1,
   };
@@ -881,6 +904,7 @@ function materializeExpectedDividendEntry(
     receivedStockQuantity: 0,
     postingStatus: "expected",
     reconciliationStatus: "open",
+    cashReconciliationStatus: "open",
     version: 1,
     sourceCompositionStatus: "unknown_pending_disclosure",
     reconciliationNote: undefined,
@@ -1046,6 +1070,7 @@ function buildDividendCashLedgerEntries(
       throw routeError(400, "currency_mismatch", "Dividend deduction currency must match dividend cash currency");
     }
 
+    if (deduction.withheldAtSource) continue;
     const deductionEntry: CashLedgerEntry = {
       id: `${dividendLedgerEntry.id}:deduction:${deduction.id}`,
       userId,
@@ -1204,19 +1229,11 @@ export function deriveEligibleQuantity(
   exDividendDate: string,
   marketCode: MarketCode,
 ): number {
-  const actions = store.accounting.facts.positionActions.filter((action) => action.accountId === accountId && action.ticker === ticker && action.marketCode === marketCode && action.actionDate < exDividendDate);
-  if (actions.some((action) => action.actionType === "CASH_CAPITAL_REDUCTION")) return deriveEligibleQuantityFromReplayStream(
-    store.accounting.facts.tradeEvents.filter((trade) => trade.accountId === accountId && trade.ticker === ticker && trade.marketCode === marketCode), actions,
+  const { tradeEvents, positionActions } = store.accounting.facts;
+  return deriveEligibleQuantityFromReplayStream(
+    tradeEvents.filter((trade) => trade.accountId === accountId && trade.ticker === ticker && trade.marketCode === marketCode),
+    positionActions.filter((action) => action.accountId === accountId && action.ticker === ticker && action.marketCode === marketCode),
     accountId, ticker, marketCode, { exDividendDate },
-  );
-  return Math.max(
-    0,
-    store.accounting.facts.tradeEvents
-      .filter((entry) => entry.accountId === accountId
-        && entry.ticker === ticker
-        && entry.marketCode === marketCode
-        && entry.tradeDate < exDividendDate)
-      .reduce((sum, entry) => sum + (entry.type === "BUY" ? entry.quantity : -entry.quantity), 0),
   );
 }
 
@@ -1425,6 +1442,7 @@ export function reconcileDividendEntitlementsForScope(
       ...nextExpected,
       eligibleQuantity,
       reconciliationStatus: shouldReopen ? "open" : activeEntry.reconciliationStatus,
+      cashReconciliationStatus: shouldReopen ? "open" : activeEntry.reconciliationStatus,
       version: activeEntry.version + 1,
     };
     upsertDividendLedgerEntry(store, updatedEntry);
@@ -1514,6 +1532,7 @@ export function planDividendLedgerRecompute(
       ...nextExpected,
       eligibleQuantity: nextEligibleQuantity,
       reconciliationStatus: nextStatus,
+      cashReconciliationStatus: nextStatus,
       version: entry.version + 1,
     };
     changes.push({

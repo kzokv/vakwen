@@ -4036,6 +4036,7 @@ export class MemoryPersistence implements Persistence {
     }
 
     entry.reconciliationStatus = status;
+    entry.cashReconciliationStatus = status;
     entry.version += 1;
     entry.reconciliationNote = normalizedNote || entry.reconciliationNote;
 
@@ -4133,6 +4134,7 @@ export class MemoryPersistence implements Persistence {
       ...input.dividendLedgerEntry,
       version: input.expectedVersion + 1,
       reconciliationStatus: "open" as const,
+      cashReconciliationStatus: "open" as const,
       reconciliationNote: undefined,
     }];
     const nextEntryIds = new Set(nextEntries.map((entry) => entry.id));

@@ -11944,6 +11944,7 @@ export class PostgresPersistence implements Persistence {
       return {
         ...mapDividendLedgerEntryRow(current),
         reconciliationStatus: status,
+        cashReconciliationStatus: status,
         reconciliationNote: nextNote ?? undefined,
         version: nextVersion,
       };
@@ -12117,14 +12118,14 @@ export class PostgresPersistence implements Persistence {
              expected_cash_amount, expected_stock_quantity,
              expected_stock_calc_state, expected_stock_distribution_ratio, expected_stock_par_value_amount,
              received_stock_quantity,
-             posting_status, reconciliation_status, version,
+             posting_status, reconciliation_status, cash_reconciliation_status, version,
              source_composition_status, reconciliation_note, booked_at,
              reversal_of_dividend_ledger_entry_id, superseded_at
            ) VALUES (
              $1, $2, $3, $4,
              $5, $6, $7, $8, $9,
              $10,
-             $11, $12, $13,
+             $11, $12, $12, $13,
              $14, $15, $16,
              $17, $18
            )
@@ -12140,6 +12141,7 @@ export class PostgresPersistence implements Persistence {
              received_stock_quantity = EXCLUDED.received_stock_quantity,
              posting_status = EXCLUDED.posting_status,
              reconciliation_status = EXCLUDED.reconciliation_status,
+             cash_reconciliation_status = EXCLUDED.cash_reconciliation_status,
              version = EXCLUDED.version,
              source_composition_status = EXCLUDED.source_composition_status,
              reconciliation_note = EXCLUDED.reconciliation_note,
