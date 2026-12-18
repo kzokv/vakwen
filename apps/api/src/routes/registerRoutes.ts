@@ -4,7 +4,7 @@ import { capitalReductionAsOfDate, loadCapitalReductionValuations } from "../ser
 import { capitalReductionRequestContext, registerCapitalReductionRoutes } from "./capitalReduction.js";
 import { commitCapitalReductionTrades, previewCapitalReductionTrades } from "../services/capitalReductionTradePreview.js";
 import { commitSourceMutation, previewSourceMutation, type SourceMutationDescriptor } from "../services/capitalReductionSourceMutationPreview.js";
-import { stageCapitalReductionSourceMutation, type CapitalReductionReplayScope } from "../services/capitalReductionReplayStage.js";
+import { stageCapitalReductionSourceMutation } from "../services/capitalReductionReplayStage.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -127,6 +127,7 @@ import {
   deriveEligibleQuantity,
   postDividend,
   preparePostedCashDividendUpdate,
+  dividendReplayScopes,
   resolveDividendEventMarketCode,
   resolveDividendPostingDate,
 } from "../services/dividends.js";
@@ -7592,13 +7593,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
           return result;
         },
         sourceIdentity: result => result.dividendLedgerEntry.id,
-        scopes: (result, draft) => {
-          const scopes: CapitalReductionReplayScope[] = draft.accounting.facts.capitalReductions?.actions.filter(action => action.accountId === body.accountId)
-            .map(action => ({ accountId: action.accountId, ticker: action.ticker, marketCode: "TW" as const })) ?? [];
-          if (result.positionAction || result.dividendEvent.eventType !== "CASH") scopes.push({ accountId: body.accountId,
-            ticker: result.dividendEvent.ticker, marketCode: result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent) });
-          return scopes;
-        },
+        scopes: dividendReplayScopes,
         });
       },
       audit: { ipAddress: req.ip, metadata: result => ({ mutation: body.dividendLedgerEntryId ? "dividend_posting_updated" : "dividend_posted",
@@ -7628,7 +7623,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         });
         for (const summary of committed.replaySummaries) scheduleCommittedReplayFollowUp(app.persistence, app.eventBus, context.ownerUserId, summary, {
           snapshotFromDate: result.positionAction?.actionDate ?? resolveDividendPostingDate(result.dividendEvent.paymentDate, result.dividendLedgerEntry.bookedAt),
-          marketCode: result.positionAction?.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent),
+          marketCode: summary.marketCode ?? resolveDividendEventMarketCode(result.dividendEvent),
         });
       }
       return result;

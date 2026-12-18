@@ -1,3 +1,5 @@
+import type { McpRequestContext } from "../../src/mcp/types.js";
+import { getCashBalanceSummary } from "../../src/services/mcpPortfolioRead.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
@@ -86,6 +88,79 @@ describe("dividends", () => {
 
   afterEach(async () => {
     if (app) await app.close();
+  });
+
+  it.each([
+    { label: "withheld", fees: [10, 15, 10], separate: 0 },
+    { label: "separate", fees: [0], separate: 10 },
+    { label: "mixed", fees: [6], separate: 4 },
+    { label: "zero", fees: [0], separate: 0 },
+  ])("[dividend cash]: $label fees → only separate charges debit cash", async ({ fees, separate }) => {
+    await seedBuy();
+    const event = await seedDividendEvent({ cashDividendPerShare: 69 });
+    const deps = {
+      app,
+      tradingCalendar: app.tradingCalendarCache,
+      requestContext: { resolvedContext: { portfolioContextUserId: "user-1" } } as McpRequestContext,
+    };
+    async function balance() {
+      const summary = await getCashBalanceSummary(deps, { accountIds: ["acc-1"] });
+      return summary.balances.find((row) => row.currency === "TWD")!.balanceAmount;
+    }
+
+    let previous = await balance();
+    let contribution = 0;
+    let id: string | undefined;
+    let version = 0;
+    for (const withheld of fees) {
+      const received = 690 - withheld;
+      const deductions = [
+        { deductionType: "BANK_FEE", amount: withheld, withheldAtSource: true },
+        { deductionType: "NHI_SUPPLEMENTAL_PREMIUM", amount: separate, withheldAtSource: false },
+      ].filter((fee) => fee.amount > 0).map((fee) => ({
+        ...fee, currencyCode: "TWD", source: "broker_statement",
+      }));
+      const payload = dividendPostingPayload({
+        dividendEventId: event.id,
+        ...(id ? { dividendLedgerEntryId: id, expectedVersion: version } : {}),
+        receivedCashAmount: received,
+        sourceCompositionStatus: "unknown_pending_disclosure",
+        sourceLines: [],
+        deductions,
+      });
+      const key = "dividend-fee-" + version;
+      const post = () => app.inject({
+        method: "POST", url: "/portfolio/dividends/postings", headers: { "idempotency-key": key }, payload,
+      });
+      const result = await post();
+      expect(result.statusCode, result.body).toBe(200);
+      const entry = result.json().dividendLedgerEntry;
+      if (id) expect(entry.id).toBe(id);
+      id = entry.id;
+      version = entry.version;
+      const current = await balance();
+      expect.soft(current - previous).toBe(received - separate - contribution);
+      previous = current;
+      contribution = received - separate;
+
+      const { facts } = (await app.persistence.loadStore("user-1")).accounting;
+      const linked = facts.cashLedgerEntries.filter((row) => row.relatedDividendLedgerEntryId === id);
+      expect.soft(linked.reduce((sum, row) => sum + row.amount, 0)).toBe(contribution);
+      const feesSaved = facts.dividendDeductionEntries.filter((row) => row.dividendLedgerEntryId === id);
+      expect(feesSaved).toHaveLength(deductions.length);
+      for (const fee of deductions) expect(feesSaved).toContainEqual(expect.objectContaining(fee));
+
+      const replay = await post();
+      expect(replay.statusCode).toBe(409);
+      expect(replay.json().error).toBe("duplicate_idempotency_key");
+      expect(await balance()).toBe(current);
+    }
+    const match = await app.inject({
+      method: "PATCH", url: "/portfolio/dividends/postings/" + id + "/reconciliation",
+      payload: dividendReconciliationPayload(),
+    });
+    expect(match.statusCode, match.body).toBe(200);
+    expect(await balance()).toBe(previous);
   });
 
   it("declares a dividend event and posts cash receipt with linked deductions and source lines", async () => {
@@ -194,20 +269,10 @@ describe("dividends", () => {
         amount: 120,
       }),
     ]);
-    expect(store.accounting.facts.cashLedgerEntries).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          relatedDividendLedgerEntryId: posting.dividendLedgerEntry.id,
-          entryType: "DIVIDEND_RECEIPT",
-          amount: 108,
-        }),
-        expect.objectContaining({
-          relatedDividendLedgerEntryId: posting.dividendLedgerEntry.id,
-          entryType: "DIVIDEND_DEDUCTION",
-          amount: -12,
-        }),
-      ]),
+    const cash = store.accounting.facts.cashLedgerEntries.filter(
+      (entry) => entry.relatedDividendLedgerEntryId === posting.dividendLedgerEntry.id,
     );
+    expect(cash).toEqual([expect.objectContaining({ entryType: "DIVIDEND_RECEIPT", amount: 108 })]);
   });
 
   it("[dividend posting]: unrelated instrument sync after preview → posts the reviewed dividend", async () => {

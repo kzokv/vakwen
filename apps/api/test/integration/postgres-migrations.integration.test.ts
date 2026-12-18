@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Pool } from "pg";
-import { createDividendEvent, postDividend } from "../../src/services/dividends.js";
+import { createDividendEvent, postDividend, preparePostedCashDividendUpdate } from "../../src/services/dividends.js";
 import { loadMigrationManifest } from "../../src/persistence/migrationManifest.js";
 import { createTransaction } from "../../src/services/portfolio.js";
 import { PostgresPersistence } from "../../src/persistence/postgres.js";
@@ -2657,6 +2657,117 @@ describePostgres("postgres migrations", () => {
     );
   });
 
+  it("[dividends]: post after a stock award and amend a matched receipt → preserve entitlement and reopen cash review", async () => {
+    persistence = new PostgresPersistence({
+      databaseUrl: databaseUrl!,
+      redisUrl: redisUrl!,
+    });
+    await persistence.init();
+
+    const store = await persistence.loadStore("user-1");
+    const seededBuy = createTransaction(store, "user-1", {
+      id: "trade-kzo36-buy",
+      accountId: "user-1-acc-1",
+      ticker: "2330",
+      marketCode: "TW",
+      quantity: 3000,
+      unitPrice: 100,
+      priceCurrency: "TWD",
+      tradeDate: "2026-01-15",
+      tradeTimestamp: "2026-01-15T09:00:00.000Z",
+      commissionAmount: 0,
+      taxAmount: 0,
+      type: "BUY",
+      isDayTrade: false,
+    });
+    await persistence.savePostedTrade("user-1", store.accounting, seededBuy.id);
+
+    const dividendEvent = createDividendEvent(store, {
+      id: "dividend-event-kzo36",
+      ticker: "2330",
+      eventType: "CASH_AND_STOCK",
+      exDividendDate: "2026-02-01",
+      paymentDate: "2026-02-20",
+      cashDividendPerShare: 0.04,
+      cashDividendCurrency: "TWD",
+      stockDividendPerShare: 0.01666667,
+      stockDistributionAmountRaw: 0.01666667,
+      stockDistributionRatio: 0.01666667,
+      stockDistributionRatioState: "authoritative",
+      stockParValueAmount: 10,
+      stockParValueCurrency: "TWD",
+      source: "manual_dividend_event",
+      sourceReference: "dividend-event-kzo36",
+    });
+
+    const posting = postDividend(store, "user-1", {
+      id: "dividend-ledger-kzo36",
+      accountId: "user-1-acc-1",
+      dividendEventId: dividendEvent.id,
+      receivedCashAmount: 108,
+      receivedStockQuantity: 50,
+      deductions: [
+        {
+          id: "dividend-deduction-kzo36",
+          deductionType: "NHI_SUPPLEMENTAL_PREMIUM",
+          amount: 12,
+          currencyCode: "TWD",
+          withheldAtSource: true,
+          source: "dividend_posting",
+          sourceReference: "dividend-deduction-kzo36",
+        },
+      ],
+    });
+    await persistence.savePostedDividend("user-1", store.accounting, store.marketData, posting.dividendLedgerEntry.id);
+
+    const reloaded = await persistence.loadStore("user-1");
+    const user = "user-1";
+    const accountId = "user-1-acc-1";
+    const event = createDividendEvent(reloaded, {
+      id: "subsequent-cash", ticker: "2330", eventType: "CASH",
+      exDividendDate: "2026-08-01", paymentDate: "2026-09-04",
+      cashDividendPerShare: 1.75, cashDividendCurrency: "TWD",
+      stockDividendPerShare: 0, source: "manual_dividend_event",
+    });
+    await persistence.saveStore(reloaded);
+    const review = await persistence.listDividendReviewPage(user, {
+      page: 1, limit: 10, sortBy: "paymentDate", sortOrder: "desc", fromPaymentDate: "2026-01-01",
+    });
+    const row = review.rows.find(r => r.dividendEventId === event.id)!;
+    const fresh = await persistence.loadStore(user);
+    const receipt = (amount: number) => ({
+      accountId, dividendEventId: event.id, receivedCashAmount: 5338 - amount, receivedStockQuantity: 0,
+      sourceCompositionStatus: "unknown_pending_disclosure" as const, sourceLines: [],
+      deductions: [{id: "fee" + amount, amount, deductionType: "BANK_FEE" as const, currencyCode: "TWD" as const, withheldAtSource: true, source: "broker_statement"}],
+    });
+    const posted = postDividend(fresh, user, {id: "cash-test", ...receipt(10)});
+    const id = posted.dividendLedgerEntry.id;
+    await persistence.savePostedDividend(user, fresh.accounting, fresh.marketData, id);
+    const contribution = (entries: typeof fresh.accounting.facts.cashLedgerEntries) => entries
+      .filter((entry) => entry.relatedDividendLedgerEntryId === id)
+      .reduce((total, entry) => total + entry.amount, 0);
+    expect(contribution((await persistence.loadStore(user)).accounting.facts.cashLedgerEntries)).toBe(5328);
+    expect(row.eligibleQuantity).toBe(3050);
+    expect(row.expectedCashAmount).toBe(5338);
+    expect(posted.dividendLedgerEntry.eligibleQuantity).toBe(row.eligibleQuantity);
+    expect(posted.dividendLedgerEntry.expectedCashAmount).toBe(row.expectedCashAmount);
+
+    const matched = await persistence.updateDividendReconciliationStatus(user, id, "matched");
+    expect(matched.cashReconciliationStatus).toBe("matched");
+    const amended = preparePostedCashDividendUpdate(await persistence.loadStore(user), user, {
+      ...receipt(15), dividendLedgerEntryId: id, expectedVersion: matched.version,
+    });
+    await persistence.updatePostedCashDividend(user, amended.persistenceInput);
+    const { facts } = (await persistence.loadStore(user)).accounting;
+    expect(contribution(facts.cashLedgerEntries)).toBe(5323);
+    expect(facts.dividendLedgerEntries.find((entry) => entry.id === id)).toMatchObject({
+      expectedCashAmount: row.expectedCashAmount,
+      eligibleQuantity: row.eligibleQuantity,
+      reconciliationStatus: "open",
+      cashReconciliationStatus: "open",
+    });
+  }, 30000);
+
   it("persists a posted dividend with typed deductions and linked cash effects", async () => {
     persistence = new PostgresPersistence({
       databaseUrl: databaseUrl!,
@@ -2794,11 +2905,6 @@ describePostgres("postgres migrations", () => {
       {
         entry_type: "DIVIDEND_RECEIPT",
         amount: 108,
-        related_dividend_ledger_entry_id: "dividend-ledger-kzo36",
-      },
-      {
-        entry_type: "DIVIDEND_DEDUCTION",
-        amount: -12,
         related_dividend_ledger_entry_id: "dividend-ledger-kzo36",
       },
     ]);
