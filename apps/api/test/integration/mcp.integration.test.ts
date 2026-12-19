@@ -1,3 +1,5 @@
+import { DEFAULT_DASHBOARD_PERFORMANCE_RANGES } from "@vakwen/shared-types";
+import type { MemoryPersistence } from "../../src/persistence/memory.js";
 import { Buffer } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
@@ -263,6 +265,71 @@ describe("mcp routes", () => {
 
   afterEach(async () => {
     await app.close();
+  });
+
+  it("MCP performance dates: closed ticker has an old quote → settled session anchors every range and exposes snapshot lag", async ({ onTestFinished }) => {
+    const latest = "2026-12-18";
+    const prior = "2026-12-17";
+    await createTrade(app, { ticker: "2330" });
+    await createTrade(app, { ticker: "2330", type: "SELL", tradeDate: "2026-02-02" });
+    await createTrade(app, { ticker: "0050", tradeDate: "2026-02-03" });
+    (app.persistence as MemoryPersistence)._seedDailyBars([
+      { ticker: "2330", barDate: "2026-09-18" },
+      { ticker: "0050", barDate: latest },
+    ].map(({ ticker, barDate }) => ({
+      ticker, barDate, marketCode: "TW", open: 100, high: 100, low: 100, close: 100,
+      volume: 1000, source: "test", ingestedAt: barDate + "T10:00:00.000Z",
+    })));
+    const seedSnapshot = (snapshotDate: string) => app.persistence.bulkUpsertHoldingSnapshots("user-1", [{
+      id: "snapshot-" + snapshotDate, userId: "user-1", accountId: "acc-1", ticker: "0050", marketCode: "TW",
+      snapshotDate, quantity: 10, closePrice: 100, marketValue: 1000, costBasis: 1000,
+      unrealizedPnl: 0, cumulativeRealizedPnl: 0, cumulativeDividends: 0, isProvisional: false,
+      currency: "TWD", valueNative: 1000, costBasisNative: 1000, unrealizedPnlNative: 0,
+      providerSource: "test", generatedAt: snapshotDate + "T10:05:00.000Z", generationRunId: "test",
+    }]);
+    // Saturday in Taipei, still Friday in UTC.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(latest + "T23:59:59Z") });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const connection = await createAiConnectorConnection(
+      app,
+      { userId: "user-1", provider: "chatgpt", displayName: "ChatGPT", scopes: ["portfolio:mcp_read"] },
+      { actorUserId: "user-1", ipAddress: "127.0.0.1" },
+    );
+    const headers = {
+      authorization: `Bearer ${devToken({ userId: "user-1", connectionId: connection.id, clientId: "chatgpt" })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const sessionId = await initializeMcpSession(headers);
+    const read = async (range: string) => {
+      const response = await callMcpTool(headers, sessionId, "get_performance", { range });
+      expect(response.statusCode, response.body).toBe(200);
+      return parseMcpJson<{ result: { structuredContent: unknown } }>(response.body).result.structuredContent;
+    };
+    await seedSnapshot("2026-09-18");
+    await seedSnapshot(prior);
+    const before = (await app.persistence.loadStore("user-1")).accounting;
+    expect(await read("1M")).toMatchObject({ performance: {
+      rangeEndDate: latest, lastReliableDate: prior, marketDataStaleSince: prior,
+      diagnostics: { expectedLatestValuationDate: latest, knownGapReasons: ["stale_snapshot"] },
+    } });
+    await seedSnapshot(latest);
+    for (const range of DEFAULT_DASHBOARD_PERFORMANCE_RANGES) {
+      expect(await read(range)).toMatchObject({ performance: {
+        range, rangeEndDate: latest, requestedAsOf: latest, lastReliableDate: latest,
+        marketDataStaleSince: null, diagnostics: { latestSnapshotDate: latest, knownGapReasons: [] },
+      } });
+    }
+    expect(await read("MAX")).toMatchObject({ code: "mcp_invalid_range" });
+    const report = await callMcpTool(headers, sessionId, "get_portfolio_report", { range: "1M", limit: 1 });
+    expect(parseMcpJson(report.body)).toMatchObject({
+      result: { structuredContent: { query: { rangeEndDate: latest } } },
+    });
+    // Crossing UTC midnight must not advance performance into the weekend.
+    vi.setSystemTime(Date.now() + 2000);
+    expect(await read("1M")).toMatchObject({ performance: {
+      rangeStartDate: "2026-11-18", rangeEndDate: latest, lastReliableDate: latest, marketDataStaleSince: null,
+    } });
+    expect((await app.persistence.loadStore("user-1")).accounting).toEqual(before);
   });
 
   it("exposes MCP health and protected-resource metadata without cookie auth", async () => {
