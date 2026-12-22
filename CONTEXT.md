@@ -1,6 +1,6 @@
 # Vakwen Domain Language
 
-Domain terms for portfolio accounting.
+Domain terms for portfolio accounting and Vakwen releases.
 
 ## Capital Reduction
 
@@ -53,3 +53,21 @@ _Avoid_: Missing cash, capital repayment deduction
 **Posted Draft Row**:
 A confirmed draft row whose trade and accounting effects have been recorded together. A posted row remains posted while historical portfolio snapshots are refreshed and notifications are delivered.
 _Avoid_: Pending trade, completed snapshot refresh
+
+## Product Releases
+
+**Vakwen Release**:
+A single product version shared by the web app, API, MCP tools, shared libraries, and database migrations. Each distinct revision receives its version on its first successful production deployment and keeps it on redeployment.
+_Avoid_: Component version, deployment attempt, feature milestone
+
+**Vakwen Breaking Change**:
+A change that breaks an existing public API, MCP tool contract, supported data format, or agreed accounting or financial rule. A correction that restores an agreed rule remains a bug fix even when historical results change.
+_Avoid_: Any change to calculated results
+
+**Vakwen Release Manifest**:
+The authoritative record of an approved Vakwen version, its exact revision, release notes, and associated tickets. It remains available even while publication is pending.
+_Avoid_: Published release notes
+
+**Vakwen Release Ticket**:
+The single tracking issue for one Vakwen release, including a hotfix. It links the work included in that release and tracks scope, approval, deployment, and publication.
+_Avoid_: Feature ticket, bug ticket, release manifest
