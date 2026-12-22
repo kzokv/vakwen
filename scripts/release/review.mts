@@ -20,7 +20,13 @@ type Input = {
   candidate: string;
   history: { complete: boolean; confirmed: Deployment[] };
   changes?: Change[];
-  operations?: Record<string, string>;
+  operations?: {
+    tests?: { sha: string; conclusion: string; run: string };
+    configuration?: string;
+    migrations?: string;
+    recalculation?: string;
+    recovery?: string;
+  };
   blockers?: string[];
 };
 
@@ -72,7 +78,10 @@ function inventory(base: string, candidate: string) {
   if (!shaPattern.test(candidate) || git("rev-parse", "--is-shallow-repository") !== "false") {
     throw Error("Need full candidate SHA and complete Git history");
   }
-  const divergent = git("merge-base", base, candidate) !== base;
+  // A promotion merge on main can have the exact tree of its dev parent.
+  const shared = git("merge-base", base, candidate);
+  const divergent = shared !== base &&
+    git("rev-parse", shared + "^{tree}") !== git("rev-parse", base + "^{tree}");
   const files = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, candidate, "--")
     .split("\0").filter(Boolean);
   const log = git("log", "--reverse", "--topo-order", "--format=%H %s", base + ".." + candidate, "--");
@@ -117,8 +126,12 @@ function review({ history, candidate, changes = [], operations = {}, blockers = 
   if (!files.length) return { ...scope, status: "no changes", recommendation: null };
   if (divergent) blockers.push("Candidate lacks deployed ancestry. Verify the proposed merge result.");
   const recommendation = assess(changes, commits.map(c => c.sha), baseline.version, blockers);
-  if (operations.testedSha !== candidate) blockers.push("Missing exact-candidate CI evidence");
-  for (const key of ["tests", "configuration", "migrations", "recalculation", "recovery"]) {
+  const ci = operations.tests;
+  if (ci?.sha !== candidate || ci.conclusion !== "success" ||
+      !/^https:\/\/github\.com\/kzokv\/vakwen\/actions\/runs\/[1-9]\d*(?:\/attempts\/\d+)?$/.test(ci.run)) {
+    blockers.push("Missing successful exact-candidate CI run for tests");
+  }
+  for (const key of ["configuration", "migrations", "recalculation", "recovery"] as const) {
     if (!known(operations[key])) blockers.push("Missing or unresolved evidence for " + key);
   }
   return { ...scope, status: blockers.length ? "blocked" : "ready", changes, operations, blockers, recommendation };

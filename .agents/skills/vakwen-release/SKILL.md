@@ -27,7 +27,7 @@ Return the report in chat. Never fetch, check out, update refs, write files, run
 }
 ```
 
-The first pass inventories commits and files. Missing assessments are expected at this stage. Stop on missing baseline, incomplete Git history or no changes. For diverged branches report the tree difference, flag production-only changes and obtain an existing reviewed merge candidate that includes production, never create one during review.
+The first pass inventories commits and files. Missing assessments are expected at this stage. Stop on missing baseline, incomplete Git history or no changes. A production merge with the same tree as the shared ancestor is covered. For other diverged branches report the tree difference, flag production-only changes and obtain an existing reviewed merge candidate that includes production, never create one during review.
 
 ## Assess the complete change set
 
@@ -43,7 +43,7 @@ Run the same command again with these additional top-level fields populated from
     "action":"<required user steps or None>"
   }],
   "operations": {
-    "testedSha":"<exact tested SHA>", "tests":"<passed checks and run URLs>",
+    "tests":{"sha":"<exact tested SHA>", "conclusion":"success", "run":"https://github.com/kzokv/vakwen/actions/runs/123"},
     "configuration":"<keys and rollout order>", "migrations":"<schema and data effects>",
     "recalculation":"<affected history and rebuild steps>", "recovery":"<backup, restore and verification constraints>"
   },
@@ -51,7 +51,7 @@ Run the same command again with these additional top-level fields populated from
 }
 ```
 
-Use `None` with justification where inapplicable and `unknown` for evidence gaps. A code revert cannot be assumed to reverse schema or financial data changes.
+Copy the actual CI conclusion and run URL. Summarize the checks and their coverage in the final report. Use `None` with justification where inapplicable and `unknown` for evidence gaps. A code revert cannot be assumed to reverse schema or financial data changes.
 
 Apply [ADR-0004](../../../docs/003-adr/0004-production-release-approval.md) across web, API, MCP, libraries and migrations together. Classify migrations by effect.
 

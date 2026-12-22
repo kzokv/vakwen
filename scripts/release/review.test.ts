@@ -69,11 +69,13 @@ function review(input: object) {
   return JSON.parse(output);
 }
 
+const operations = () => ({
+  tests: { sha: candidate, conclusion: "success", run: "https://github.com/kzokv/vakwen/actions/runs/3" },
+  configuration: "None", migrations: "None", recalculation: "Refresh totals", recovery: "Rebuild from ledger",
+});
+
 it("pending publication: review merge → only unreleased work and a patch", () => {
-  const report = review({ history: history(), changes: [evidence()], operations: {
-    testedSha: candidate, tests: "CI passed run/3", configuration: "None", migrations: "None",
-    recalculation: "Refresh totals", recovery: "Rebuild from ledger",
-  } });
+  const report = review({ history: history(), changes: [evidence()], operations: operations() });
   expect(report).toMatchObject({ status: "ready", recommendation: "v1.2.1",
     baseline: { sha: base }, changes: [evidence()], operations: { recalculation: "Refresh totals" } });
   expect(report.commits.map((c: { sha: string }) => c.sha)).toEqual(evidence().commits);
@@ -106,7 +108,7 @@ it("missing candidate: review → block", () => {
   expect(review({ history: history(), candidate: "0".repeat(40) }).status).toBe("blocked");
 });
 
-it("unclear rules and unsupported claims → withhold recommendation", () => {
+it("unclear rules: review unsupported claims → withhold recommendation", () => {
   const result = review({ history: history(), changes: [{ ...evidence(), impact: "unclear", tickets: [] }] });
   expect(result.status).toBe("blocked");
   expect(result.recommendation).toBeNull();
@@ -120,7 +122,7 @@ it("conflicting tag: pending deployment → stop without changing the tag", () =
 });
 
 it("partial evidence: stale CI and untraced commits → surface both gaps", () => {
-  const report = review({ history: history(), operations: { testedSha: base, tests: "passed" } });
+  const report = review({ history: history(), operations: { tests: { ...operations().tests, sha: base } } });
   expect(report.blockers.join()).toContain(candidate);
   expect(report.blockers.join()).toContain("CI");
   expect(report.recommendation).toBeNull();
@@ -134,4 +136,20 @@ it("divergent production: review → show tree delta and flag missing ancestry",
   expect(result.files).toEqual(["product"]);
   expect(result.blockers.join()).toContain("ancestry");
   expect(result.status).toBe("blocked");
+});
+
+it.each(["failure", "cancelled", "pending", ""])("CI: %s on exact SHA → blocked", conclusion => {
+  const tests = { ...operations().tests, conclusion };
+  const result = review({ history: history(), changes: [evidence()], operations: { ...operations(), tests } });
+  expect(result.status).toBe("blocked");
+});
+
+it("promotion merge: deployed tree matches shared ancestor → review subsequent dev changes", () => {
+  git("restore", "product");
+  git("switch", "-qc", "main", base + "^");
+  git("merge", "--no-ff", "-qm", "promotion", base);
+  base = git("rev-parse", "HEAD");
+  const result = review({ history: history(), changes: [evidence()], operations: operations() });
+  expect(result.status).toBe("ready");
+  expect(result.recommendation).toBe("v1.2.1");
 });
