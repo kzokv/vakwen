@@ -883,9 +883,9 @@ Expected promotion flow:
 
 1. Merge feature work into `dev`
 2. `CI` runs on `dev`
-3. Run the dev deploy workflow manually from GitHub Actions
+3. Successful CI triggers the dev deploy workflow automatically
 4. Validate the dev environment
-5. Merge `dev` into `main`
+5. The maintainer personally merges the promotion PR from `dev` into `main`
 6. `CI` runs on `main`
 7. Successful `CI` triggers the production deploy workflow automatically
 
@@ -1283,7 +1283,7 @@ Both deploy workflows use the same hardened pattern:
 
 Current workflow triggers:
 
-- Dev deploys are manual-only via `workflow_dispatch` in [`.github/workflows/deploy-dev.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy-dev.yml).
+- Successful CI on `dev` triggers deployment of the tested SHA. Operators can also use `workflow_dispatch` in [`.github/workflows/deploy-dev.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy-dev.yml).
 - Production deploys run automatically after a successful `CI` run on `main` via [`.github/workflows/deploy.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy.yml).
 
 Why the workflow passes both branch and SHA:
@@ -1327,7 +1327,7 @@ Deploys use the shared `infra/scripts/deploy.sh` entrypoint with an explicit `--
 When a change is merged into `dev`:
 
 1. GitHub runs `CI` on `dev`
-2. an operator manually runs [`.github/workflows/deploy-dev.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy-dev.yml)
+2. successful CI triggers [`.github/workflows/deploy-dev.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy-dev.yml)
 3. the runner deploys the selected `dev` commit SHA to the `dev` environment
 4. the remote deploy script builds images tagged `latest`
 
