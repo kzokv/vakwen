@@ -11,7 +11,7 @@ Return the report in chat. Never fetch, check out, update refs, write files, run
 ## Pin the comparison
 
 1. Resolve the requested revision to its full commit SHA. Default to GitHub's current `dev` tip. Verify the object exists locally. Use a supplied pinned snapshot for offline rehearsals and label it as such.
-2. Read the protected `release-history` branch at one pinned SHA via GitHub. Use the KZO-274 reader when available. Until then inspect the manifests directly or use a supplied normalized snapshot. Verify each confirmation against successful production evidence for the same SHA. Include confirmed but unpublished releases, even without a tag. Exclude reservations, unconfirmed proposals, failed attempts and repeat deployments of an existing release. Compare remote version tags with local tags and manifests. Stop on conflicting, inaccessible, stale or truncated sources. Never infer production from a branch tip, latest GitHub Release or tag alone.
+2. Read the protected `release-history` branch at one pinned SHA via GitHub. Read the full `history.json` at that SHA and pass it on stdin to `node scripts/release/history.mts review`. Use its output as `history` below. Never use the operator-only `store` mode during review. See [history operations](../../../scripts/release/README.md). For offline rehearsals a supplied normalized snapshot is sufficient. Verify each confirmation against successful production evidence for the same SHA. Include confirmed but unpublished releases, even without a GitHub Release. Exclude reservations, unconfirmed proposals, failed attempts and repeat deployments of an existing release. Compare remote version tags with local tags and manifests. Stop on conflicting, inaccessible, stale or truncated sources. Never infer production from a branch tip, latest GitHub Release or tag alone.
 3. Supply the following projection to `node scripts/release/review.mts` as JSON on stdin, without creating a file. Use a quoted here-document with a unique delimiter. This is the review input contract, independent of manifest storage. Order confirmations by increasing version. Set `complete` only after checking all pages. A verified empty history or confirmed absence of the branch with no release tags means **missing baseline**. Report that baseline preparation requires separate approval. An outage means **blocked**.
 
 ```json
@@ -62,7 +62,7 @@ Apply [ADR-0004](../../../docs/003-adr/0004-production-release-approval.md) acro
 
 ## Isolated verification
 
-From the repository root run `npx vitest run scripts/release/review.test.ts` during development only. The fixture uses disposable Git repositories and simulated service evidence. Typecheck with `npx tsc --strict --noEmit --target es2022 --module nodenext --skipLibCheck scripts/release/*ts`.
+From the repository root run `npx vitest run scripts/release` during development only. The fixture uses disposable Git repositories and simulated service evidence. Typecheck with `npx tsc --strict --noEmit --allowImportingTsExtensions --target es2022 --module nodenext --skipLibCheck scripts/release/*ts`.
 
 ## Report
 

@@ -65,6 +65,8 @@ jobs:
       - run: npm ci
       - run: npm run build -w @vakwen/config
       - run: npm run build -w @vakwen/test-framework
+      - run: npx tsc --strict --noEmit --allowImportingTsExtensions --target es2022 --module nodenext --skipLibCheck scripts/release/*ts
+      - run: npx vitest run scripts/release
       - run: npm run test:unit
 
   integration-tests:
