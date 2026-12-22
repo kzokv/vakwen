@@ -15,20 +15,20 @@ Before rollout, restrict updates to `release-history` and creation of `v*` tags 
 Example requests for a rehearsed post-baseline release follow. Replace placeholders with exact evidence and full 40-character object IDs. Send each request separately.
 
 ```json
-{"op":"reserve","ticket":"KZO-500","base":"v1.2.0","tree":"<reviewed tree>","notes":"Restore the agreed rounding rule.","work":["KZO-499"],"impacts":["correction"]}
-{"op":"approve","ticket":"KZO-500","base":"v1.2.0","version":"v1.2.1","sha":"<merged commit>","approval":"<verified approval reference>"}
-{"op":"confirm","sha":"<merged commit>","outcome":"success","deployment":"<verified deployment reference>"}
+{"op":"reserve","ticket":"KZO-500","revision":1,"base":"v1.2.0","tree":"<reviewed tree>","notes":"Restore the agreed rounding rule.","work":["KZO-499"],"impacts":["correction"]}
+{"op":"approve","ticket":"KZO-500","revision":1,"base":"v1.2.0","version":"v1.2.1","sha":"<merged commit>","approval":"<verified approval reference>"}
+{"op":"confirm","ticket":"KZO-500","revision":1,"sha":"<merged commit>","outcome":"success","deployment":"<verified deployment reference>"}
 {"op":"lookup","sha":"<merged commit>"}
 {"op":"publish","sha":"<merged commit>"}
 ```
 
 1. **Reserve.** Supply all impacts from the review and the last confirmed version, including pending publication. Only the baseline uses `base: null`, empty impacts and optionally empty work tickets. It reserves v1.0.0. The highest impact sets the minimum bump. Skip held versions within that class. A held minor leaves the patch line available. An optional `override` must be canonical, unoccupied, higher than the base and at least as strong as the classification, with lower components reset. Include the selected version in human review.
-2. **Approve.** After approval and before deployment, bind the exact commit to the reserved ticket, base and version. The commit tree must match. Reservation contents are immutable for that base. If a hotfix advances the base, recompute and reserve again on the same ticket and obtain fresh approval. Serialize production deployments and recheck the approved record against the current base before deploying.
+2. **Approve.** After approval and before deployment, bind the exact commit to the reserved ticket, base and version. The commit tree must match. Start with revision 1. To correct any unconfirmed proposal or refresh after a hotfix, first reconcile outstanding deployment evidence, then submit the full reservation on the same ticket with the current base and next revision number. This supersedes the previous approval. Obtain fresh approval for the new revision and include that revision in confirmation. Confirmed manifests are immutable apart from publication status. Serialize production deployments and recheck the approved record against the current base before deploying.
 3. **Confirm.** A failed attempt (`outcome: "failure"`) leaves the approval available for retry. Only verified success records the deployment and creates the tag, atomically. A redeployment returns the original manifest. Never repeat a deployment to repair a bookkeeping failure.
 4. **Lookup.** Select by exact SHA. Check `status` to distinguish an approved proposal from a confirmed release. Reservations have no final SHA yet. Unknown revisions fail.
 5. **Publish.** Acknowledge only after independently verifying the matching GitHub Release. This changes publication from pending to published. It cannot reorder deployment history.
 
-Each accepted transition appends a request and its assigned version to the journal. A competing write cannot fast-forward the same parent twice. The losing writer reloads history and retries up to five attempts. If interrupted, inspect the exact revision and retry the identical request. Matching requests reuse existing records. Investigate conflicting tags, changed proposals and corrupt history before continuing. Never reset the branch or move tags to force reconciliation.
+The writer rejects journals over 16 MiB before changing refs. Each accepted transition appends a request and its assigned version to the journal. A competing write cannot fast-forward the same parent twice. The losing writer reloads history and retries up to five attempts. If interrupted, inspect the exact revision and retry the identical request. Matching requests reuse existing records. Investigate conflicting tags, changed proposals and corrupt history before continuing. Never reset the branch or move tags to force reconciliation.
 
 ## Rehearsal
 

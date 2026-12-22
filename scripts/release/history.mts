@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { command, Ledger } from "./ledger.mts";
 import { versionPattern } from "./versions.mts";
 
+const maxBytes = 16 * 1024 * 1024;
 const branch = "refs/heads/release-history";
 function git(args: string[], input?: string) {
   return execFileSync("git", args, {
-    input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024,
+    input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: maxBytes,
     env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" },
   }).trimEnd();
 }
@@ -44,9 +45,8 @@ function store(name: string, json: string) {
 
   for (let attempt = 0; attempt < 5; attempt++) {
     const { head, ledger } = snapshot(remote);
-    const count = ledger.entries.length;
-    const record = ledger.apply(request);
-    if (ledger.entries.length === count) return record;
+    const { record, changed } = ledger.apply(request);
+    if (!changed) return record;
     if (request.op === "reserve" && git(["cat-file", "-t", request.tree]) !== "tree") {
       throw Error("Invalid reviewed tree");
     }
@@ -56,7 +56,9 @@ function store(name: string, json: string) {
     }
 
     // Build a separate root history without touching the index or application branches.
-    const blob = git(["hash-object", "-w", "--stdin"], JSON.stringify(ledger.entries, null, 2) + "\n");
+    const journal = JSON.stringify(ledger.entries, null, 2) + "\n";
+    if (Buffer.byteLength(journal) > maxBytes) throw Error("Release history exceeds the reader limit");
+    const blob = git(["hash-object", "-w", "--stdin"], journal);
     const tree = git(["mktree"], "100644 blob " + blob + "\thistory.json\n");
     const commit = git(["commit-tree", tree, ...(head ? ["-p", head] : []),
       "-m", request.op + " " + record.version + " " + record.ticket]);
