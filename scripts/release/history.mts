@@ -5,14 +5,14 @@ import { versionPattern } from "./versions.mts";
 
 const maxBytes = 16 * 1024 * 1024;
 const branch = "refs/heads/release-history";
-function git(args: string[], input?: string) {
+function runGit(args: string[], input?: string, cwd?: string) {
   return execFileSync("git", args, {
-    input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: maxBytes,
+    cwd, input, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], maxBuffer: maxBytes,
     env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" },
   }).trimEnd();
 }
 
-function snapshot(remote: string) {
+function snapshot(remote: string, git: typeof runGit) {
   const tags = new Map<string, string>();
   let head: string | undefined;
   const refs = git(["ls-remote", remote, branch, "refs/tags/v*"]);
@@ -37,16 +37,29 @@ function snapshot(remote: string) {
   return { head, ledger };
 }
 
-function store(name: string, json: string) {
+type BaselineCheck = (evidence: unknown) => Promise<void>;
+
+export function openHistory(name: string, cwd?: string, beforeTag?: BaselineCheck) {
   if (!/^[a-zA-Z0-9][\w.-]*$/.test(name)) throw Error("Specify one configured Git remote");
-  const request = command.parse(JSON.parse(json));
+  const git = (args: string[], input?: string) => runGit(args, input, cwd);
   const remote = git(["remote", "get-url", "--push", "--all", name]);
   if (!remote || remote.startsWith("-") || remote.includes("\n")) throw Error("Need a single push URL");
+  return {
+    remote,
+    read: () => snapshot(remote, git).ledger,
+    tree: (sha: string) => git(["rev-parse", sha + "^{tree}"]),
+    write: (value: unknown) => store(remote, git, command.parse(value), beforeTag),
+  };
+}
 
+async function store(remote: string, git: typeof runGit, request: ReturnType<typeof command.parse>, beforeTag?: BaselineCheck) {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const { head, ledger } = snapshot(remote);
+    const { head, ledger } = snapshot(remote, git);
     const { record, changed } = ledger.apply(request);
     if (!changed) return record;
+    if (record.version === "v1.0.0" && !beforeTag) {
+      throw Error("Use the baseline command for v1.0.0 writes");
+    }
     if (request.op === "reserve" && git(["cat-file", "-t", request.tree]) !== "tree") {
       throw Error("Invalid reviewed tree");
     }
@@ -64,12 +77,13 @@ function store(name: string, json: string) {
       "-m", request.op + " " + record.version + " " + record.ticket]);
     const refs = [commit + ":" + branch];
     if (request.op === "confirm") refs.push(request.sha + ":refs/tags/" + record.version);
+    if (request.op === "confirm" && record.version === "v1.0.0") await beforeTag?.(record.baseline);
     try {
       // Concurrent proposals share a parent. Only one can fast-forward the remote.
       git(["push", "--atomic", "--no-follow-tags", remote, ...refs]);
       return record;
     } catch {
-      if (snapshot(remote).head === head) throw Error("Atomic history write rejected. Check permissions and retry.");
+      if (snapshot(remote, git).head === head) throw Error("Atomic history write rejected. Check permissions and retry.");
       // Another writer won, or the push succeeded and its acknowledgement was lost.
     }
   }
@@ -80,12 +94,12 @@ function main() {
   const [mode, name] = process.argv.slice(2);
   const json = readFileSync(0, "utf8");
   if (mode === "review") return Ledger.read(json).projection();
-  if (mode === "store" && name) return store(name, json);
+  if (mode === "store" && name) return openHistory(name).write(JSON.parse(json));
   throw Error("Use review or store <remote> with JSON on stdin");
 }
 
-try {
-  console.log(JSON.stringify(main(), null, 2));
+if (import.meta.main) try {
+  console.log(JSON.stringify(await main(), null, 2));
 } catch (error) {
   console.error(error instanceof Error && !("status" in error) ? error.message : "Git history operation failed");
   process.exitCode = 1;

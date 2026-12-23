@@ -21,7 +21,15 @@ function commit(text: string) {
   return git("rev-parse", "HEAD");
 }
 function run(command: object, dir = cwd) {
-  const child = promisify(execFile)(process.execPath, [cli, "store", "origin"], { cwd: dir });
+  // Rehearse the underlying store with simulated approval and evidence.
+  // The public store CLI deliberately refuses all baseline writes.
+  const client = `
+    import { readFileSync } from "node:fs";
+    const { openHistory } = await import(process.argv[1]);
+    const value = JSON.parse(readFileSync(0, "utf8"));
+    console.log(JSON.stringify(await openHistory("origin", undefined, async () => {}).write(value)));
+  `;
+  const child = promisify(execFile)(process.execPath, ["--input-type=module", "-e", client, cli], { cwd: dir });
   child.child.stdin!.end(JSON.stringify(command));
   return child.then(({ stdout }) => JSON.parse(stdout));
 }
