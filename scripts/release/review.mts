@@ -1,5 +1,6 @@
 // Read-only boundary. The skill supplies snapshots from the history and evidence readers.
 import { execFileSync } from "node:child_process";
+import { allocate, impacts, versionPattern } from "./versions.mts";
 import { readFileSync } from "node:fs";
 
 type Deployment = {
@@ -38,7 +39,6 @@ function git(...args: string[]) {
 }
 
 const shaPattern = /^[a-f0-9]{40}$/;
-const versionPattern = /^v([1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const known = (value: unknown) => typeof value === "string" && !!value.trim()
   && !/^(unknown|unverified|unclear|pending|failed)\b/i.test(value.trim());
 
@@ -89,15 +89,8 @@ function inventory(base: string, candidate: string) {
   return { files, commits, divergent };
 }
 
-const impacts = new Map([
-  ["maintenance", 2], ["fix", 2], ["correction", 2],
-  ["feature", 1], ["optional-method", 1],
-  ["breaking-api", 0], ["breaking-mcp", 0], ["breaking-format", 0], ["methodology", 0],
-]);
-
 function assess(changes: Change[], commits: string[], version: string, blockers: string[]) {
   const uncovered = new Set(commits);
-  let bump = 2;
   for (const change of changes) {
     const label = "PR #" + change.pr;
     if (!Number.isSafeInteger(change.pr) || change.pr < 1) blockers.push("Missing PR evidence");
@@ -107,15 +100,11 @@ function assess(changes: Change[], commits: string[], version: string, blockers:
         change.commits.some(sha => !commits.includes(sha))) blockers.push(label + ": unsupported commit claim");
     else change.commits.forEach(sha => uncovered.delete(sha));
     if (!known(change.reason) || !known(change.action)) blockers.push(label + ": unsupported impact or action");
-    const rank = impacts.get(change.impact);
-    if (rank === undefined) blockers.push(label + ": unclear compatibility or accounting rule");
-    else bump = Math.min(bump, rank);
+    if (!impacts.has(change.impact)) blockers.push(label + ": unclear compatibility or accounting rule");
   }
   for (const sha of uncovered) blockers.push("Missing PR and Linear assessment for " + sha);
   if (blockers.length) return null;
-  const parts = version.slice(1).split(".").map(BigInt);
-  parts[bump] += 1n;
-  return "v" + parts.map((part, i) => i > bump ? 0 : part).join(".");
+  return allocate(version, changes.map(change => change.impact), []);
 }
 
 function review({ history, candidate, changes = [], operations = {}, blockers = [] }: Input) {
