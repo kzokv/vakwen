@@ -77,6 +77,7 @@ beforeEach(() => {
       if (query.includes("issueUpdate(")) {
         if (fault === "tracker" && release) throw Error("tracker offline");
         Object.assign(ticket!, variables.input);
+        if (fault === "revoke") approval = "withdrawn";
         return linear({ issueUpdate: { success: true } });
       }
       if (query.includes("comment(")) return linear({ comment: {
@@ -152,6 +153,7 @@ it("deployment evidence: absent, failed, stale or conflicting → no baseline", 
   await expect(run(publish)).rejects.toThrow();
   expect(server("tag")).toBe("");
   expect(ledger().confirmed).toEqual([]);
+  expect(ticket?.description).not.toContain("publication pending");
 });
 
 it.each(["github", "ack", "tracker"])("interruption at %s: retry → one tag, manifest, release and ticket", async failure => {
@@ -191,6 +193,7 @@ it("conflicting publication: recover pending baseline → preserve the existing 
   release!.body = "unexpected notes";
   await expect(run({ op: "recover" })).rejects.toThrow(/conflicting/);
   expect(ledger().confirmed[0].publication).toBe("pending");
+  expect(ticket?.description).toContain("recovery incomplete");
   expect(publications).toBe(1);
 });
 
@@ -222,4 +225,25 @@ it("deployment summary: reject ambiguous or incomplete logs → no inferred SHA"
     summary().replace(sha, sha.slice(0, 8)), summary().replace("main", "dev")]) {
     expect(() => deployedCommit(log)).toThrow();
   }
+});
+
+it("comment withdrawn after initial check: stop at final gate → no tag or pending publication", async () => {
+  approval = (await run(prepare)).approvalText;
+  fault = "revoke";
+  await expect(run(publish)).rejects.toThrow(/approval/);
+  expect(server("tag")).toBe("");
+  expect(ticket?.description).not.toContain("publication pending");
+  expect(release).toBeUndefined();
+});
+
+it("approved baseline: publish twice → immutable release and unchanged history", async () => {
+  approval = (await run(prepare)).approvalText;
+  const result = await run(publish);
+  expect(result).toMatchObject({ status: "published", ticket: "KZO-900", notes, sha, url: release?.html_url });
+  const before = server("show-ref");
+  expect(await run(publish)).toEqual(result);
+  expect(server("show-ref")).toEqual(before);
+  expect(creates).toBe(1);
+  expect(publications).toBe(1);
+  expect(ledger().confirmed).toHaveLength(1);
 });

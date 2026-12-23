@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import { baselineEvidence } from "./ledger.mts";
+import { baselineEvidence, deploymentAttempt } from "./ledger.mts";
 
 // One client-assigned Linear issue ID for this one-time operation, including
 // concurrent preparations and retries after an ambiguous create response.
@@ -71,7 +71,7 @@ function gh(...args: string[]) {
 
 function readEvidence(): unknown {
   const deployment = setting("VAKWEN_DEPLOYMENT_URL");
-  const match = /^https:\/\/github\.com\/kzokv\/vakwen\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)$/.exec(deployment);
+  const match = deploymentAttempt.exec(deployment);
   if (!match) throw Error("Pin the production workflow run and attempt");
   const [, run, attempt] = match;
   const metadata = JSON.parse(gh("api", `repos/kzokv/vakwen/actions/runs/${run}/attempts/${attempt}`));

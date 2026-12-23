@@ -18,7 +18,11 @@ export async function runBaseline(value: unknown, services: ReturnType<typeof ba
       throw Error("Production evidence changed. Prepare a new revision.");
     }
   };
-  const history = openHistory("origin", cwd, recheck);
+  const history = openHistory("origin", cwd, async expected => {
+    if (request.op !== "publish") throw Error("Missing publication approval");
+    await services.verifyApproval(request.commentId, ticket, approvalText);
+    recheck(expected);
+  });
   let record = history.read().baseline();
   const issue = await services.ticket(!record && request.op === "prepare");
   const ticket = issue.identifier;
@@ -28,7 +32,7 @@ export async function runBaseline(value: unknown, services: ReturnType<typeof ba
     const baseline = baselineEvidence.parse(services.readEvidence());
     if (await services.findRelease()) throw Error("GitHub Release exists without confirmed history");
     if (!record || !isDeepStrictEqual(record.baseline, baseline) || record.notes !== request.notes) {
-      record = history.write({
+      record = await history.write({
         op: "reserve", ticket, base: null, revision: (record?.revision ?? 0) + 1,
         tree: history.tree(baseline.deployedSha), baseline, notes: request.notes, impacts: [], work: [],
       });
@@ -48,7 +52,10 @@ export async function runBaseline(value: unknown, services: ReturnType<typeof ba
       `Running API, web and successful production deployment match [${sha}](https://github.com/kzokv/vakwen/commit/${sha}).`,
       deployment, "## Release notes", notes,
     ].join("\n\n");
-    if (description !== issue.description) await services.update(description);
+    if (description !== issue.description) {
+      await services.update(description);
+      issue.description = description;
+    }
   };
   if (request.op === "prepare") {
     if (record.status === "confirmed" && request.notes !== notes) throw Error("Confirmed notes cannot change");
@@ -56,23 +63,36 @@ export async function runBaseline(value: unknown, services: ReturnType<typeof ba
     return { ...report, status: record.status };
   }
 
-  let release = await services.findRelease();
   if (record.status !== "confirmed") {
     if (request.op !== "publish") throw Error("Recovery requires an existing baseline tag");
-    if (release) throw Error("Unconfirmed GitHub Release");
+    if (await services.findRelease()) throw Error("Unconfirmed GitHub Release");
     recheck(baseline);
     await services.verifyApproval(request.commentId, ticket, approvalText);
     const approval = "Linear comment " + request.commentId;
-    history.write({ op: "approve", ticket, revision, base: null, version: "v1.0.0", sha, approval });
-    await update("approved by " + approval + " · publication pending");
-    record = history.write({ op: "confirm", ticket, revision, sha, deployment, outcome: "success" });
+    await history.write({ op: "approve", ticket, revision, base: null, version: "v1.0.0", sha, approval });
+    await update("approval submitted via " + approval + " · awaiting final verification");
+    record = await history.write({ op: "confirm", ticket, revision, sha, deployment, outcome: "success" });
   }
   if (record.status !== "confirmed") throw Error("Missing confirmation");
-  if (!release && record.publication === "pending") release = await services.createRelease(sha, notes);
-  if (!release || release.body !== notes) throw Error("Missing or conflicting GitHub Release");
-  history.write({ op: "publish", sha });
-  await update("approved by " + record.approval + " · published " + release.html_url);
-  return { ...report, status: "published", url: release.html_url };
+  const approved = "approved by " + record.approval;
+  const recovering = request.op === "recover";
+  if (record.publication === "pending") {
+    await update(approved + (recovering ? " · recovering publication" : " · publication pending"));
+  }
+  try {
+    let release = await services.findRelease();
+    if (!release && record.publication === "pending") release = await services.createRelease(sha, notes);
+    if (!release || release.body !== notes) throw Error("Missing or conflicting GitHub Release");
+    await history.write({ op: "publish", sha });
+    await update(approved + " · published " + release.html_url);
+    return { ...report, status: "published", url: release.html_url };
+  } catch (error) {
+    if (recovering) {
+      // A tracker outage must not obscure the original failure.
+      await update(approved + " · recovery incomplete, verify release and ticket").catch(() => {});
+    }
+    throw error;
+  }
 }
 
 if (import.meta.main) {

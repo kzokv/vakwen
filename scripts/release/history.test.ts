@@ -27,7 +27,7 @@ function run(command: object, dir = cwd) {
     import { readFileSync } from "node:fs";
     const { openHistory } = await import(process.argv[1]);
     const value = JSON.parse(readFileSync(0, "utf8"));
-    console.log(JSON.stringify(openHistory("origin", undefined, () => {}).write(value)));
+    console.log(JSON.stringify(await openHistory("origin", undefined, async () => {}).write(value)));
   `;
   const child = promisify(execFile)(process.execPath, ["--input-type=module", "-e", client, cli], { cwd: dir });
   child.child.stdin!.end(JSON.stringify(command));

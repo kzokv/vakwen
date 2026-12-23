@@ -37,7 +37,7 @@ function snapshot(remote: string, git: typeof runGit) {
   return { head, ledger };
 }
 
-type BaselineCheck = (evidence: unknown) => void;
+type BaselineCheck = (evidence: unknown) => Promise<void>;
 
 export function openHistory(name: string, cwd?: string, beforeTag?: BaselineCheck) {
   if (!/^[a-zA-Z0-9][\w.-]*$/.test(name)) throw Error("Specify one configured Git remote");
@@ -52,7 +52,7 @@ export function openHistory(name: string, cwd?: string, beforeTag?: BaselineChec
   };
 }
 
-function store(remote: string, git: typeof runGit, request: ReturnType<typeof command.parse>, beforeTag?: BaselineCheck) {
+async function store(remote: string, git: typeof runGit, request: ReturnType<typeof command.parse>, beforeTag?: BaselineCheck) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const { head, ledger } = snapshot(remote, git);
     const { record, changed } = ledger.apply(request);
@@ -77,7 +77,7 @@ function store(remote: string, git: typeof runGit, request: ReturnType<typeof co
       "-m", request.op + " " + record.version + " " + record.ticket]);
     const refs = [commit + ":" + branch];
     if (request.op === "confirm") refs.push(request.sha + ":refs/tags/" + record.version);
-    if (request.op === "confirm" && record.version === "v1.0.0") beforeTag?.(record.baseline);
+    if (request.op === "confirm" && record.version === "v1.0.0") await beforeTag?.(record.baseline);
     try {
       // Concurrent proposals share a parent. Only one can fast-forward the remote.
       git(["push", "--atomic", "--no-follow-tags", remote, ...refs]);
@@ -99,7 +99,7 @@ function main() {
 }
 
 if (import.meta.main) try {
-  console.log(JSON.stringify(main(), null, 2));
+  console.log(JSON.stringify(await main(), null, 2));
 } catch (error) {
   console.error(error instanceof Error && !("status" in error) ? error.message : "Git history operation failed");
   process.exitCode = 1;

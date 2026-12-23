@@ -7,10 +7,11 @@ const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const version = z.string().regex(versionPattern);
 const text = z.string().refine(value => value.trim().length > 0);
 const revision = z.number().int().positive();
+export const deploymentAttempt = /^https:\/\/github\.com\/kzokv\/vakwen\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)$/;
 export const baselineEvidence = z.strictObject({
   environment: z.literal("production"), conclusion: z.literal("success"),
   apiSha: sha, webSha: sha, deployedSha: sha,
-  deployment: z.string().regex(/^https:\/\/github\.com\/kzokv\/vakwen\/actions\/runs\/[1-9]\d*\/attempts\/[1-9]\d*$/),
+  deployment: z.string().regex(deploymentAttempt),
 }).refine(e => e.apiSha === e.webSha && e.apiSha === e.deployedSha, "Production revision mismatch");
 const reserve = z.strictObject({
   op: z.literal("reserve"), ticket, revision, base: version.nullable(), tree: sha, notes: text,
