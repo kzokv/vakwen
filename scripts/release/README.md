@@ -33,3 +33,23 @@ The writer rejects journals over 16 MiB before changing refs. Each accepted tran
 ## Rehearsal
 
 Run `npx vitest run scripts/release` and `npx tsc --strict --noEmit --allowImportingTsExtensions --target es2022 --module nodenext --skipLibCheck scripts/release/*ts`. The tests use temporary Git repositories, simulated evidence and a rejecting server hook. No live credentials or deployment are required.
+
+## One-time production baseline
+
+[ADR-0004](../../docs/003-adr/0004-production-release-approval.md) requires a separate live decision. Merging implementation code grants no authority to prepare, tag or publish the baseline. No promotion PR, redeployment or historical backfill is involved. Rehearse with `npx vitest run scripts/release/baseline.test.ts` only. It simulates the services and writes solely to disposable repositories.
+
+### Before live preparation
+
+- Use the protected release writer described above, a full checkout of the application commits, GitHub CLI and the canonical `origin` for `kzokv/vakwen`. Serialize this operation with production deployments. Keep the deployment stable through the final check and atomic push.
+- Supply `GITHUB_TOKEN` for Actions reads and release writes, and `LINEAR_RELEASE_TOKEN` for Linear issue reads and writes and comment reads. Set `LINEAR_RELEASE_TEAM_ID` to the KZO team UUID and `LINEAR_MAINTAINER_ID` to the authorized human's Linear user UUID. Keep these settings under operator control. Never use an agent to write the approval even with shared credentials.
+- Pin `VAKWEN_DEPLOYMENT_URL` to `https://github.com/kzokv/vakwen/actions/runs/<run>/attempts/<attempt>`. The command checks the successful production workflow attempt and extracts the final SHA from the remote deploy step. Missing logs, multiple summaries or a failed attempt block the operation. The wrapper workflow SHA and the mutable `latest` tag cannot prove the deployed revision.
+- Configure `VAKWEN_BASELINE_READER` as the absolute path to a trusted read-only executable on the operator host. Each invocation receives a fresh challenge as its sole argument. Inspect both **running** production containers and resolve their immutable image IDs to full Git SHAs using verified build provenance. Print exactly one JSON object such as `{"challenge":"<argument>","apiSha":"<40 hex>","webSha":"<40 hex>"}`. The process receives PATH, HOME and SSH_AUTH_SOCK. It must exit nonzero on ambiguity or missing provenance. Provision this site-specific reader separately. Never echo the expected deployment SHA as runtime evidence. If either running image cannot be verified, stop.
+
+### Approval and recovery
+
+Use `node scripts/release/baseline.mts` with one JSON request on stdin. The generic history CLI cannot write v1.0.0.
+
+1. After an explicit request to start live preparation, send `{"op":"prepare","notes":"<exact release notes>"}`. The command creates or resumes one dedicated Linear issue with a stable client-assigned UUID, verifies the running services and deployment, and reserves the baseline. Its description is machine-managed. Keep human notes in comments. Inspect the returned report and present it to the maintainer. No tag or GitHub Release exists at this step.
+2. **Stop for explicit approval.** The maintainer must personally post the exact returned `approvalText` as a new comment on the specified release ticket. It binds the proposal revision, full commit, deployment attempt and notes. A changed SHA, attempt or notes requires another preparation and fresh approval.
+3. Submit `{"op":"publish","commentId":"<Linear comment UUID>"}`. The command checks the comment author, issue and full text, records approval and rechecks production immediately before writing the confirmation and tag together. A failed check stops tagging. Reconcile any ambiguous result against the protected history and remote tag before retrying. Never override conflicts.
+4. After tagging, `{"op":"recover"}` uses the confirmed manifest to finish publication or repair ticket acknowledgment. It verifies existing release notes before reuse. It cannot create a baseline tag, move one or deploy. If the approved record exists without a tag, retry the publication request with the original valid comment after reconciling production. Keep the original release ticket and investigate missing or conflicting records.
