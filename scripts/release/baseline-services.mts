@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { linear, releaseTicket, setting } from "./linear.mts";
 import { z } from "zod";
 import { baselineEvidence, deploymentAttempt } from "./ledger.mts";
 
@@ -8,29 +9,7 @@ import { baselineEvidence, deploymentAttempt } from "./ledger.mts";
 // concurrent preparations and retries after an ambiguous create response.
 const issueId = "2d7db6d6-f0c9-4126-90b8-258e6e35af99";
 const title = "Vakwen Release v1.0.0";
-const ticketSchema = z.object({
-  id: z.literal(issueId), identifier: z.string().regex(/^KZO-[1-9]\d*$/),
-  description: z.string(), archivedAt: z.null().optional(),
-});
 const releases = "https://api.github.com/repos/kzokv/vakwen/releases";
-
-function setting(name: string) {
-  const value = process.env[name]?.trim();
-  if (!value) throw Error("Missing " + name);
-  return value;
-}
-
-async function linear(query: string, variables: object) {
-  const response = await fetch("https://api.linear.app/graphql", {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
-    headers: { Authorization: setting("LINEAR_RELEASE_TOKEN"), "Content-Type": "application/json" },
-    body: JSON.stringify({ query, variables }),
-  });
-  if (!response.ok) throw Error("Linear request failed " + response.status);
-  const result = await response.json();
-  if (!result.data || result.errors) throw Error("Linear rejected the baseline request");
-  return result.data;
-}
 
 async function github(body?: object) {
   const response = await fetch(body ? releases : releases + "/tags/v1.0.0", {
@@ -100,29 +79,7 @@ export function baselineServices() {
   return {
     readEvidence,
 
-    async ticket(create: boolean) {
-      const team = setting("LINEAR_RELEASE_TEAM_ID");
-      const data = await linear(`query Baseline($team: ID!, $id: ID!) {
-        issues(includeArchived: true, filter: {team: {id: {eq: $team}}, id: {eq: $id}}) {
-          nodes { id identifier description archivedAt }
-        }
-      }`, { team, id: issueId });
-      const [existing] = z.array(ticketSchema).max(1).parse(data.issues.nodes);
-      if (existing) return existing;
-      if (!create) throw Error("Missing baseline ticket");
-      const { issueCreate } = await linear(`mutation Create($input: IssueCreateInput!) {
-        issueCreate(input: $input) { success issue { id identifier description archivedAt } }
-      }`, { input: { teamId: team, id: issueId, title, description: "Awaiting verified production evidence." } });
-      if (!issueCreate.success) throw Error("Baseline ticket creation failed");
-      return ticketSchema.parse(issueCreate.issue);
-    },
-
-    async update(description: string) {
-      const { issueUpdate } = await linear(`mutation Update($id: String!, $input: IssueUpdateInput!) {
-        issueUpdate(id: $id, input: $input) { success }
-      }`, { id: issueId, input: { description } });
-      if (!issueUpdate.success) throw Error("Baseline ticket update failed");
-    },
+    ...releaseTicket(issueId, title, "Awaiting verified production evidence."),
 
     async verifyApproval(id: string, ticket: string, expected: string) {
       const { comment } = await linear(`query Approval($id: String!) {
