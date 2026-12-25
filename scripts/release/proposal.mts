@@ -16,6 +16,13 @@ export function promotionId(previous: string) {
     "8" + id.slice(17, 20), id.slice(20, 32)].join("-");
 }
 
+export const promotionMarker = (id: string) => `<!-- vakwen-promotion:${id} -->`;
+
+export function primaryLabels(review: Review) {
+  return [...new Set(review.changes.map(c =>
+    c.label ?? (["fix", "correction"].includes(c.impact) ? "bug" : "enhancement")))];
+}
+
 export function releaseNotes(changes: Review["changes"]) {
   const groups = ["Breaking changes", "Additions", "Fixes", "Maintenance"];
   return groups.flatMap((heading, index) => {
@@ -34,7 +41,7 @@ export function renderProposal(record: Reservation) {
   const recommended = allocate(record.base, record.impacts, []);
   const choice = review.override ? "Maintainer override" : "Reservation";
   const body = [
-    `<!-- vakwen-promotion:${issueId} -->`,
+    promotionMarker(issueId),
     "## Problem",
     `Promote dev to main for ${issue(ticket)}. Current production version is ${record.base}.`,
     "## Solution",
@@ -60,6 +67,13 @@ export function renderProposal(record: Reservation) {
   ].join("\n");
   const title = `chore(release): ${ticket}: promote Vakwen ${version}`;
   const url = `${repo}/pull/${pull}`;
-  return { title, body, description: `[Promotion PR #${pull}](${url})\n\n${body}`,
+  const description = [
+    `[Promotion PR #${pull}](${url}) · ${version} · revision ${revision}`,
+    ...changes.map(c => `[PR #${c.pr}](${repo}/pull/${c.pr}) · ${c.tickets.map(issue).join(", ")}`),
+    `[CI on dev](${operations.tests.run})`,
+    `Reviewed tree ${tree}`,
+    `Proposal SHA-256 ${snapshot}`,
+  ].join("\n\n");
+  return { title, body, description,
     result: { ticket, revision, version, recommended, snapshot, tree, pull, url } };
 }

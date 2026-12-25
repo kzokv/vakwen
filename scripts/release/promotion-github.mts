@@ -42,14 +42,17 @@ export async function createDraft(title: string, body: string) {
   return pullSchema.parse(await github(repo + "/pulls", "POST", { title, body, head: "dev", base: "main", draft: true }));
 }
 
-export async function syncDraft(pull: Pull, title: string, body: string) {
-  const login = z.string().min(1).parse((await github("/user")).login);
+export async function operator() {
+  return z.string().min(1).parse((await github("/user")).login);
+}
+
+export async function syncDraft(pull: Pull, title: string, body: string, login: string, required: string[]) {
   const labels = pull.labels.map(label => label.name);
   const assignees = pull.assignees.map(user => user.login);
   const patch: Record<string, unknown> = {};
   if (pull.title !== title) patch.title = title;
   if (pull.body !== body) patch.body = body;
-  if (!labels.includes("enhancement")) patch.labels = [...labels, "enhancement"];
+  if (required.some(label => !labels.includes(label))) patch.labels = [...new Set([...labels, ...required])];
   if (!assignees.includes(login)) patch.assignees = [...assignees, login];
   if (!Object.keys(patch).length) return;
   if (!pull.draft) throw Error("Return the promotion to draft before changing it");

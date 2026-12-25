@@ -6,12 +6,14 @@ import { z } from "zod";
 import { openHistory } from "./history.mts";
 import { promotionReview, type Ledger } from "./ledger.mts";
 import { releaseTicket } from "./linear.mts";
-import { createDraft, findPull, syncDraft, verifyCI } from "./promotion-github.mts";
-import { promotionId, releaseNotes, renderProposal, type Review } from "./proposal.mts";
+import { createDraft, findPull, operator, syncDraft, verifyCI } from "./promotion-github.mts";
+import { primaryLabels, promotionMarker, promotionId, releaseNotes, renderProposal, type Review } from "./proposal.mts";
 import { allocate } from "./versions.mts";
 
+const snapshot = z.string().regex(/^[a-f0-9]{64}$/);
 const requestSchema = z.discriminatedUnion("op", [
-  promotionReview.extend({ op: z.literal("prepare") }), z.strictObject({ op: z.literal("check"), snapshot: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
+  promotionReview.extend({ op: z.literal("prepare"), resumeSnapshot: snapshot.optional() }),
+  z.strictObject({ op: z.literal("check"), snapshot: snapshot.optional() }),
 ]);
 const subject = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)\([^)]+\): [A-Z]+-\d+: .+/;
 
@@ -53,20 +55,35 @@ export async function prepare(value: unknown, cwd?: string) {
   const version = allocate(review.base, impacts, held, review.override);
   await verifyCI(review);
 
+  const login = await operator();
+  const labels = primaryLabels(review);
   const previous = ledger.confirmed.filter(r => r.promotion).at(-1) ?? ledger.confirmed[0];
   const issueId = promotionId(previous.sha);
-  const marker = `<!-- vakwen-promotion:${issueId} -->`;
+  const marker = promotionMarker(issueId);
   let pull = await findPull(review, marker);
   if (active && pull?.number !== active.promotion?.pull) throw Error("Expected the original open promotion PR");
   const pending = marker + "\nPreparing a proposal. Do not merge.";
-  if (pull && pull.body !== pending && !ledger.entries.some(({ request, version }) => {
-    if (request.op !== "reserve" || request.promotion?.issueId !== issueId) return false;
-    const saved = renderProposal({ ...request, version });
-    return saved.title === pull?.title && saved.body === pull.body;
-  })) throw Error("Unexpected edits to promotion PR. Reconcile before preparing.");
-  const tracker = releaseTicket(issueId, "Vakwen Release · dev to main", "Preparing release proposal.");
+  const current = active && renderProposal(active);
+  if (pull && pull.body !== pending && (current?.title !== pull.title || current.body !== pull.body)) {
+    if (check || !current || request.resumeSnapshot !== current.result.snapshot) {
+      throw Error("Unexpected edits to promotion PR. Reconcile before preparing. Active snapshot " + current?.result.snapshot);
+    }
+  }
+  const initial = "Preparing release proposal.";
+  const tracker = releaseTicket(issueId, "Vakwen Release · dev to main", initial);
   const ticket = await tracker.ticket(!check && !active);
   if (active && active.ticket !== ticket.identifier) throw Error("Conflicting release ticket");
+
+  // Replace only a known block. Leave operator notes around it intact.
+  const description = ticket.description;
+  const prior = ledger.entries.flatMap(({ request, version }) =>
+    request.op === "reserve" && request.promotion?.issueId === issueId
+      ? [renderProposal({ ...request, version }).description] : []);
+  const block = [...prior.reverse(), initial].flatMap(text => [
+    text, text.replace(/\((https:\/\/[^)]+)\)/g, "(<$1>)"),
+  ]).find(text => description.includes(text));
+  const normalized = block?.replace(/\(<(https:\/\/[^>]+)>\)/g, "($1)");
+  if (!block || (check && normalized !== current?.description)) throw Error("Missing or changed release ticket evidence");
   const work = [...new Set(review.changes.flatMap(change => change.tickets))];
   const notes = releaseNotes(review.changes);
   const unchanged = active && isDeepStrictEqual(active.promotion?.review, review) && active.tree === tree &&
@@ -85,15 +102,14 @@ export async function prepare(value: unknown, cwd?: string) {
   if (record.status !== "reserved" || record.version !== version) throw Error("Reservation changed. Review again.");
   const proposal = renderProposal(record);
   if (check && request.snapshot && request.snapshot !== proposal.result.snapshot) throw Error("Stale proposal snapshot");
-  if (check && (!ticket.description.includes(proposal.result.snapshot) ||
-      !ticket.description.includes(proposal.result.url))) throw Error("Missing release ticket evidence");
   if (!check) {
-    await syncDraft(pull, proposal.title, proposal.body);
-    if (ticket.description !== proposal.description) await tracker.update(proposal.description);
+    await syncDraft(pull, proposal.title, proposal.body, login, labels);
+    if (normalized !== proposal.description) await tracker.update(description.replace(block, () => proposal.description));
     pull = await findPull(review, marker);
   }
   if (pull?.number !== proposal.result.pull || pull.title !== proposal.title || pull.body !== proposal.body ||
-      !pull.assignees.length || !pull.labels.some(label => label.name === "enhancement")) {
+      !pull.assignees.some(user => user.login === login) ||
+      labels.some(name => !pull?.labels.some(label => label.name === name))) {
     throw Error("Missing or changed promotion PR evidence");
   }
   const latest = history.read();

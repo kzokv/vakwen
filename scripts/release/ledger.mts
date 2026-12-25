@@ -6,7 +6,8 @@ const ticket = z.string().regex(/^KZO-[1-9]\d*$/);
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const version = z.string().regex(versionPattern);
 const text = z.string().refine(value => value.trim().length > 0);
-const revision = z.number().int().positive();
+const positiveInteger = z.number().int().positive();
+const revision = positiveInteger;
 export const deploymentAttempt = /^https:\/\/github\.com\/kzokv\/vakwen\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)$/;
 export const baselineEvidence = z.strictObject({
   environment: z.literal("production"), conclusion: z.literal("success"),
@@ -16,7 +17,8 @@ export const baselineEvidence = z.strictObject({
 export const promotionReview = z.strictObject({
   base: version, main: sha, candidate: sha,
   changes: z.array(z.strictObject({
-    pr: revision, tickets: z.array(ticket).min(1), commits: z.array(sha).min(1),
+    pr: positiveInteger, tickets: z.array(ticket).min(1), commits: z.array(sha).min(1),
+    label: z.enum(["bug", "enhancement", "documentation"]).optional(),
     impact: text, summary: text, action: text, reason: text,
   })).min(1),
   operations: z.strictObject({
@@ -25,7 +27,7 @@ export const promotionReview = z.strictObject({
   }),
   blockers: z.array(text).max(0), override: version.optional(),
 });
-const promotion = z.strictObject({ review: promotionReview, pull: revision, issueId: z.uuid() });
+const promotion = z.strictObject({ review: promotionReview, pull: positiveInteger, issueId: z.uuid() });
 const reserve = z.strictObject({
   op: z.literal("reserve"), ticket, revision, base: version.nullable(), tree: sha, notes: text,
   promotion: promotion.optional(),

@@ -141,7 +141,7 @@ it.each(["ticket", "draft", "metadata", "link"])("lost %s response: resume → o
   expect(server("show-ref")).toEqual(refs);
   expect(writes.filter(x => x === "ticket")).toHaveLength(1);
   expect(writes.filter(x => x === "draft")).toHaveLength(1);
-  expect(pr).toMatchObject({ draft: true, assignees: [{ login: "operator" }], labels: [{ name: "enhancement" }] });
+  expect(pr).toMatchObject({ draft: true, assignees: [{ login: "operator" }], labels: [{ name: "bug" }] });
   for (const phrase of ["## Problem", "## Solution", "## Testing", "Evidence:", "## Risk/Rollback",
     change().summary, change().action, change().reason, "Rebuild snapshots", result.tree, result.snapshot]) {
     expect(pr!.body).toContain(phrase);
@@ -207,4 +207,23 @@ it("hotfix: ship while draft is open → reject stale proposal and recompute aft
   const fresh = await run({ ...request(), base: "v1.0.2", changes: [{ ...change(), commits: [previous, candidate] }] });
   expect(fresh).toMatchObject({ ticket: original.ticket, pull: 50, revision: 2, version: "v1.0.3" });
   expect(await check()).toEqual(fresh);
+});
+
+it("ticket reconciliation: preserve operator notes → reject missing work evidence or wrong assignee", async () => {
+  await run(request());
+  const original = { ...pr! };
+  ticket!.description += "\n\nOperator note";
+  const next = { ...request(), changes: [change(), { ...change(), impact: "feature", summary: "A compatible addition." }] };
+  const revised = await run(next);
+  expect(pr!.labels).toEqual([{ name: "bug" }, { name: "enhancement" }]);
+  expect(ticket!.description).toContain("Operator note");
+  Object.assign(pr!, original);
+  await expect(run(next)).rejects.toThrow(/Unexpected edits/);
+  expect(await run({ ...next, resumeSnapshot: revised.snapshot })).toEqual(revised);
+  pr!.assignees = [{ login: "other" }];
+  await expect(check()).rejects.toThrow(/promotion PR evidence/);
+  pr!.assignees = [{ login: "operator" }];
+  ticket!.description = ticket!.description.replace("/issue/KZO-12", "/issue/KZO-13");
+  await expect(check()).rejects.toThrow(/ticket evidence/);
+  await expect(run(next)).rejects.toThrow(/ticket evidence/);
 });
