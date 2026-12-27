@@ -6,15 +6,31 @@ const ticket = z.string().regex(/^KZO-[1-9]\d*$/);
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const version = z.string().regex(versionPattern);
 const text = z.string().refine(value => value.trim().length > 0);
-const revision = z.number().int().positive();
+const positiveInteger = z.number().int().positive();
+const revision = positiveInteger;
 export const deploymentAttempt = /^https:\/\/github\.com\/kzokv\/vakwen\/actions\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)$/;
 export const baselineEvidence = z.strictObject({
   environment: z.literal("production"), conclusion: z.literal("success"),
   apiSha: sha, webSha: sha, deployedSha: sha,
   deployment: z.string().regex(deploymentAttempt),
 }).refine(e => e.apiSha === e.webSha && e.apiSha === e.deployedSha, "Production revision mismatch");
+export const promotionReview = z.strictObject({
+  base: version, main: sha, candidate: sha,
+  changes: z.array(z.strictObject({
+    pr: positiveInteger, tickets: z.array(ticket).min(1), commits: z.array(sha).min(1),
+    label: z.enum(["bug", "enhancement", "documentation"]).optional(),
+    impact: text, summary: text, action: text, reason: text,
+  })).min(1),
+  operations: z.strictObject({
+    tests: z.strictObject({ sha, conclusion: z.literal("success"), run: text }),
+    configuration: text, migrations: text, recalculation: text, recovery: text,
+  }),
+  blockers: z.array(text).max(0), override: version.optional(),
+});
+const promotion = z.strictObject({ review: promotionReview, pull: positiveInteger, issueId: z.uuid() });
 const reserve = z.strictObject({
   op: z.literal("reserve"), ticket, revision, base: version.nullable(), tree: sha, notes: text,
+  promotion: promotion.optional(),
   work: z.array(ticket), impacts: z.array(text), baseline: baselineEvidence.optional(), override: version.optional(),
 });
 const approve = z.strictObject({ op: z.literal("approve"), ticket, revision, version, base: version.nullable(), sha, approval: text });
@@ -27,7 +43,7 @@ export const command = z.discriminatedUnion("op", [
 ]);
 type Command = z.infer<typeof command>;
 const proposal = reserve.omit({ op: true }).strip();
-type Reservation = z.infer<typeof proposal> & { version: string };
+export type Reservation = z.infer<typeof proposal> & { version: string };
 type Approved = Reservation & { sha: string; approval: string };
 type Manifest = Approved & { status: "confirmed"; deployment: string; publication: "pending" | "published" };
 type RecordState = (Reservation & { status: "reserved" }) | (Approved & { status: "approved" }) | Manifest;
@@ -55,6 +71,15 @@ export class Ledger {
 
   baseline() {
     return [...this.records.values()].find(record => record.version === "v1.0.0");
+  }
+
+  activePromotion() {
+    return [...this.records.values()].find(record => record.promotion && record.status !== "confirmed");
+  }
+
+  heldVersions(base: string | null, except?: string) {
+    return [...this.records.values()].filter(record => record.ticket !== except &&
+      record.status !== "confirmed" && record.base === base).map(record => record.version);
   }
 
   projection() {
@@ -90,8 +115,18 @@ export class Ledger {
       if (request.work.includes(request.ticket) || (base && !request.work.length)) {
         throw Error("Provide underlying work tickets separately from the release ticket");
       }
-      const held = records.filter(r => r !== existing && r.status !== "confirmed" && r.base === base);
-      const version = allocate(base, request.impacts, held.map(r => r.version), request.override);
+      if (request.promotion || existing?.promotion) {
+        const active = this.activePromotion();
+        const details = request.promotion;
+        if (!details || (active && active !== existing) || existing?.status === "approved" ||
+            (existing && (existing.promotion?.issueId !== details.issueId || existing.promotion.pull !== details.pull)) ||
+            details.review.base !== base || details.review.override !== request.override ||
+            !isDeepStrictEqual(details.review.changes.map(c => c.impact), request.impacts)) {
+          throw Error("Conflicting promotion reservation");
+        }
+      }
+      const held = this.heldVersions(base, request.ticket);
+      const version = allocate(base, request.impacts, held, request.override);
       result = { ...proposal.parse(request), status: "reserved", version };
     } else if (request.op === "approve") {
       if (!existing || existing.revision !== request.revision || request.base !== base) throw Error("Missing or stale reservation");

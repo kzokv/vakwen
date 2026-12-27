@@ -53,3 +53,32 @@ Use `node scripts/release/baseline.mts` with one JSON request on stdin. The gene
 2. **Stop for explicit approval.** The maintainer must personally post the exact returned `approvalText` as a new comment on the specified release ticket. It binds the proposal revision, full commit, deployment attempt and notes. A changed SHA, attempt or notes requires another preparation and fresh approval.
 3. Submit `{"op":"publish","commentId":"<Linear comment UUID>"}`. The command checks the comment author, issue and full text, records approval and rechecks production immediately before writing the confirmation and tag together. A failed check stops tagging. Reconcile any ambiguous result against the protected history and remote tag before retrying. Never override conflicts.
 4. After tagging, `{"op":"recover"}` uses the confirmed manifest to finish publication or repair ticket acknowledgment. It verifies existing release notes before reuse. It cannot create a baseline tag, move one or deploy. If the approved record exists without a tag, retry the publication request with the original valid comment after reconciling production. Keep the original release ticket and investigate missing or conflicting records.
+
+## Promotion preparation
+
+Use only on explicit request after a [readiness review](../../.agents/skills/vakwen-release/SKILL.md#review). Use the operator checkout and protected history setup above with Vakwen as `origin`, current main and dev objects, and Git supporting `merge-tree --write-tree`. Main must match the latest confirmed production SHA. Verify deployment evidence, linked work and the full diff manually. Resolve naming conflicts before preparation. Nonconforming commits in the production comparison block automated rollout. The helper requires strict commit subjects and cannot grant or apply a waiver. Escalate any historical exceptions to the maintainer under the repository waiver process. Never rewrite shared history to pass this check.
+
+Set `LINEAR_RELEASE_TEAM_ID` for KZO, `LINEAR_RELEASE_TOKEN` with issue read/create/update access and a personal `GITHUB_TOKEN` with Actions read, PR and issue write access. Keep credentials out of the input and logs. Send a single JSON object to `node scripts/release/prepare.mts` on stdin. Replace every example value with verified evidence. Supply all reviewed changes and include each commit at least once.
+
+```json
+{
+  "op": "prepare", "base": "v1.2.0", "main": "<confirmed main SHA>", "candidate": "<dev SHA>",
+  "changes": [{
+    "pr": 42, "tickets": ["KZO-123"], "commits": ["<dev SHA>"], "impact": "correction",
+    "summary": "Portfolio totals now round to the nearest cent.", "action": "Refresh totals.",
+    "reason": "Restores the rounding rule agreed in KZO-123."
+  }],
+  "operations": {
+    "tests": {"sha": "<dev SHA>", "conclusion": "success", "run": "https://github.com/kzokv/vakwen/actions/runs/123"},
+    "configuration": "No settings changed", "migrations": "No schema changes",
+    "recalculation": "Rebuild affected snapshots", "recovery": "Restore and verify prior snapshots"
+  },
+  "blockers": []
+}
+```
+
+The command checks the successful dev push workflow, creates or resumes the Linear Release Ticket and draft, and reserves a revision in release history. The PR body and evidence block in the ticket are generated. Keep operator notes outside that block. The authenticated GitHub operator must remain assigned. Fixes and corrections use the bug label, other changes default to enhancement. Set an explicit `label` on each change as needed, including `documentation` for documentation work. The highest impact determines the recommendation. Reservations may advance the selected version. For an explicit maintainer override include e.g. `"override":"v1.3.0"` at the top level on every retry. The same allocation rules apply as for reserve.
+
+Retry the full input after an interrupted write. A draft marked as preparing is incomplete. Reconcile unexpected edits or a missing PR before retrying. If a revision was reserved but the draft still shows an older revision, inspect both versions and preserve any manual text first. Only after explicit reconciliation, retry the same preparation with `resumeSnapshot` set to the active digest reported by the error to restore the generated draft. The ticket identity persists through hotfixes until the standard promotion is confirmed. After a hotfix synchronize dev and repeat the review against the new baseline. To change notes, scope, evidence or version, return the PR to draft and prepare the revised input. Review the new revision from scratch.
+
+Before personal merge send `{"op":"check","snapshot":"<reviewed SHA-256>"}` to the same command. This reads external state without writing to services or refs. It verifies the current reservation, heads, computed merge tree, evidence links, CI and generated PR against the reviewed digest. Any mismatch blocks handoff. Confirm required PR checks and review comments separately. Only the maintainer may merge in GitHub. Preparation never enables auto-merge, tags, deploys or publishes. Post-merge approval verification is a separate step.
