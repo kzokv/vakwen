@@ -6,6 +6,9 @@ on:
       environment:
         required: true
         type: string
+      ci_run:
+        type: string
+        required: false
       deploy_branch:
         required: true
         type: string
@@ -17,6 +20,8 @@ on:
         required: true
         type: string
     secrets:
+      RELEASE_HISTORY_TOKEN:
+        required: false
       CF_ACCESS_CLIENT_ID:
         required: true
       CF_ACCESS_CLIENT_SECRET:
@@ -43,8 +48,6 @@ on:
       CF_ACCOUNT_ID:
         required: false
 
-permissions: {}
-
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -58,9 +61,22 @@ jobs:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
       DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
       DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
     steps:
+      - name: Check out pinned production revision
+        if: inputs.environment == 'production'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.deploy_sha }}
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_HISTORY_TOKEN }}
+      - uses: actions/setup-node@v6
+        if: inputs.environment == 'production'
+        with:
+          node-version-file: .node-version
+      - name: Install release verifier dependencies
+        if: inputs.environment == 'production'
+        run: npm ci --ignore-scripts --no-audit
       - name: Install WARP
         run: |
           set -euo pipefail
@@ -127,6 +143,8 @@ jobs:
           exit 1
 
       - name: Install SSH materials
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           set -euo pipefail
           install -d -m 700 ~/.ssh
@@ -139,6 +157,8 @@ jobs:
           set -euo pipefail
           case "$DEPLOY_ENVIRONMENT" in
             production)
+              ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+                "grep -q '^verify_production_approval()' '$DEPLOY_PATH/infra/scripts/deploy.sh'"
               remote_env_file="$DEPLOY_PATH/infra/docker/.env.prod"
               remote_compose_file="$DEPLOY_PATH/infra/docker/docker-compose.prod.yml"
               ;;
@@ -196,9 +216,30 @@ jobs:
           echo "Skipping docker system df in workflow diagnostics; it is slow on QNAP Container Station."
           REMOTE
 
-      - name: Run remote deploy
+      # Keep this in the deploy job so "re-run failed jobs" also revalidates.
+      - name: Verify production merge and persist approval
+        id: approval
+        if: inputs.environment == 'production'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_MAINTAINER: ${{ vars.RELEASE_MAINTAINER }}
+          PRODUCTION_CI_RUN: ${{ inputs.ci_run }}
         run: |
           set -euo pipefail
+          test "$DEPLOY_BRANCH" = main
+          test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+          git config user.name "Vakwen Release"
+          git config user.email "release@users.noreply.github.com"
+          node scripts/release/production.mts authorize
+
+      - name: Run remote deploy
+        env:
+          RELEASE_HISTORY: ${{ steps.approval.outputs.history }}
+        run: |
+          set -euo pipefail
+          if [ "$DEPLOY_ENVIRONMENT" = production ]; then
+            [[ "$RELEASE_HISTORY" =~ ^[a-f0-9]{40}$ ]]
+          fi
           ssh -i ~/.ssh/id_ed25519 \
             -o BatchMode=yes \
             -o ConnectTimeout=30 \
@@ -208,7 +249,18 @@ jobs:
             -o ServerAliveCountMax=6 \
             -o StrictHostKeyChecking=yes \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "bash '$DEPLOY_PATH/infra/scripts/deploy.sh' --environment '$DEPLOY_ENVIRONMENT' --branch '$DEPLOY_BRANCH' -t '$DEPLOY_IMAGE_TAG' '$DEPLOY_SHA'"
+            "RELEASE_HISTORY='$RELEASE_HISTORY' bash '$DEPLOY_PATH/infra/scripts/deploy.sh' --environment '$DEPLOY_ENVIRONMENT' --branch '$DEPLOY_BRANCH' -t '$DEPLOY_IMAGE_TAG' '$DEPLOY_SHA'" | tee "$RUNNER_TEMP/deploy.log"
+          if [ "$DEPLOY_ENVIRONMENT" = production ]; then
+            node scripts/release/production.mts record < "$RUNNER_TEMP/deploy.log"
+          fi
+
+      - name: Preserve production deployment evidence
+        if: inputs.environment == 'production'
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-deployment-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deployment.json
+          if-no-files-found: error
 
       - name: Remote Docker disk diagnostics after deploy
         if: success()

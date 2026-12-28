@@ -673,11 +673,11 @@ bash infra/scripts/redeploy-service.sh -e local web
 bash infra/scripts/redeploy-service.sh -e dev api
 
 # Rebuild with dependencies (restarts dependent services too)
-bash infra/scripts/redeploy-service.sh -e production --with-deps web
+bash infra/scripts/redeploy-service.sh -e dev --with-deps web
 ```
 
 **Options:**
-- `-e, --environment ENV` — `local`, `dev`, or `production` (required)
+- `-e, --environment ENV` — `local` or `dev` (required). Production retries must use the whole-product workflow.
 - `--with-deps` — also restart services that depend on the target
 - `SERVICE` — `api` or `web`
 
@@ -797,11 +797,7 @@ For architecture diagrams, topology, port mappings, resource limits, and CI pipe
 
 4. **Set up Google OAuth credentials** (see [Section 4.0 Google OAuth Credentials](#40-google-oauth-credentials) below). Fill in `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `SESSION_SECRET` in the env file.
 
-5. **Deploy**:
-   ```bash
-   cd ~/vakwen
-   bash infra/scripts/deploy.sh --environment production
-   ```
+5. Complete the [production approval prerequisites](#52-automated-production-deploy) before deploying. Never start a deployment to establish the baseline.
 
 ### 4.0 Google OAuth Credentials
 
@@ -1276,10 +1272,7 @@ Both deploy workflows use the same hardened pattern:
 4. Start WARP and connect the runner
 5. Install the SSH private key and pinned `known_hosts` entry
 6. Verify the remote deploy script, compose file, and env file exist on the target host
-7. Run:
-   ```bash
-   bash infra/scripts/deploy.sh --environment "$DEPLOY_ENVIRONMENT" --branch "$DEPLOY_BRANCH" -t "$DEPLOY_IMAGE_TAG" "$DEPLOY_SHA"
-   ```
+7. For production, verify and persist the approval and pass its protected history commit to the host. Run the remote script for the tested SHA and collect the production receipt.
 
 Current workflow triggers:
 
@@ -1333,26 +1326,18 @@ When a change is merged into `dev`:
 
 ### 5.2 Automated Production Deploy
 
-When validated changes are merged into `main`:
+Before activation, verify the running baseline, protect `main`, `dev`, `release-history` and release tags, and rehearse in isolation. The production environment needs the `RELEASE_MAINTAINER` variable (exact GitHub login) and a dedicated `RELEASE_HISTORY_TOKEN` with repository contents read/write. Restrict the writer to history updates through repository rules. Restrict deployment environment access to the trusted workflow refs, including the default branch used by `workflow_run`. Review changes to both the default-branch and main workflows. The runner needs Actions, contents and PR read access. The host needs Python 3 and read access to main and release history.
 
-1. GitHub runs `CI` on `main`
-2. a successful `CI` run triggers [`.github/workflows/deploy.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy.yml)
-3. the runner deploys the exact `main` commit SHA to the `production` environment
-4. the remote deploy script builds images tagged `latest`
+The remote script starts from the existing host checkout. Install the guarded script on the host through a reviewed provisioning change before enabling this workflow. Preserve the running revision and backups. The workflow rejects an older host script before deployment. Coordinate this cutover with baseline preparation. Missing evidence deliberately stops deployment.
+
+1. The maintainer personally merges the reviewed promotion or dedicated hotfix in GitHub. Under shared credentials the recorded GitHub login cannot prove who operated the account. Agents must never merge production PRs or enable auto-merge.
+2. Successful main push CI triggers `deploy.yml`. Both triggers run the [same verifier](../../scripts/release/README.md#production-approval) inside the deploy job, including on failed-job retries.
+3. The host checks the pinned history and main SHA before checkout, then runs the existing backup, migration and service health checks. The running API and web images must both carry the approved Git revision.
+4. Inspect `deployment.json` in the run artifact named `production-deployment-<run>-<attempt>`. Verify the workflow succeeded, the deployed SHA, migration filename, service results and approved snapshot. A missing receipt or artifact after a possible deployment requires investigation. Compare running image IDs and revision labels, the deployment log and schema_migrations before retrying. Approval alone never establishes deployment or authorizes a new tag.
 
 ### 5.3 Manual Deploy
 
-```bash
-ssh ubuntu@192.0.2.10
-cd ~/vakwen
-bash infra/scripts/deploy.sh --environment production
-```
-
-To deploy a specific CI-tested commit:
-
-```bash
-bash infra/scripts/deploy.sh --environment production <commit-sha>
-```
+For a production retry, select **Deploy Production via Cloudflare WARP** in Actions, choose `main`, and provide the numeric run ID of successful push CI for that exact commit as `ci_run`. Alternatively rerun the original deployment job for the same SHA. The workflow refuses a moved main branch, stale proposal, failed CI or edited PR. Refresh the proposal before merging if review inputs change. After merge, reconcile discrepancies with the maintainer before proceeding. Never bypass verification over SSH.
 
 ### 5.4 Deploy Script Reference
 
@@ -1366,21 +1351,13 @@ bash infra/scripts/deploy.sh --environment production <commit-sha>
 | `-s`, `--select-branch` | Interactively choose deploy branch from `git branch -a` (requires a TTY) |
 | `-t`, `--image-tag TAG` | Use **TAG** for all app images in the selected environment (`vakwen-prod-*` or `vakwen-dev-*`). The GitHub Actions deploy workflows pass `latest` here. |
 | `-f`, `--force` | Allow deploy with uncommitted changes (use with care; uncommitted changes may be lost on checkout) |
-| `DEPLOY_SHA` | Optional. Commit SHA to deploy; must be reachable from the target branch. If omitted, script pulls latest from the branch. |
+| `DEPLOY_SHA` | Required in production through the workflow. Only dev may omit the SHA and follow the branch tip. |
 
 Option examples:
 
-- deploy the latest commit from `main`:
-  ```bash
-  bash infra/scripts/deploy.sh --environment production
-  ```
 - deploy the latest commit from `dev`:
   ```bash
   bash infra/scripts/deploy.sh --environment dev --branch dev
-  ```
-- deploy a specific tested commit from `main`:
-  ```bash
-  bash infra/scripts/deploy.sh --environment production <commit-sha>
   ```
 - deploy a specific tested commit from `dev` while keeping the runtime image tag as `latest`:
   ```bash
@@ -1627,12 +1604,11 @@ If the API or web health check fails after deploy, the script automatically roll
 
 ### 9.2 Manual rollback
 
-To redeploy a known-good commit:
+For production, stop further deployments and reconcile database and image state. Prepare a reviewed revert or dedicated hotfix and use the same main approval gate. A historical SHA cannot be dispatched as a substitute. For dev, redeploy a known-good commit:
 
 ```bash
 cd ~/vakwen
 git log --oneline -5          # find the commit to roll back to
-bash infra/scripts/deploy.sh --environment production <commit-sha>
 bash infra/scripts/deploy.sh --environment dev --branch dev <commit-sha>
 ```
 

@@ -2,6 +2,11 @@ name: Deploy Production via Cloudflare WARP
 
 on:
   workflow_dispatch:
+    inputs:
+      ci_run:
+        description: Successful CI push run ID for the selected main commit
+        required: true
+        type: string
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -24,6 +29,8 @@ jobs:
         id: validate
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
           REF_NAME: ${{ github.ref_name }}
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           RUN_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
@@ -36,16 +43,19 @@ jobs:
             deploy_branch="$RUN_HEAD_BRANCH"
             deploy_sha="$RUN_HEAD_SHA"
 
-            if [ "$RUN_CONCLUSION" != "success" ]; then
+            if [ "$RUN_EVENT" != push ] || [ "$RUN_CONCLUSION" != "success" ]; then
               echo "Refusing production deploy because CI concluded with '$RUN_CONCLUSION'." >&2
               exit 1
             fi
-          else
+          elif [ "$EVENT_NAME" = workflow_dispatch ] && [ "$REF" = refs/heads/main ]; then
             deploy_branch="$REF_NAME"
             deploy_sha="$SHA"
+          else
+            echo "Expected a main branch dispatch" >&2
+            exit 1
           fi
 
-          if [ "$deploy_branch" != "main" ]; then
+          if [ "$deploy_branch" != "main" ] || [[ ! "$deploy_sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Refusing production deploy from non-main branch: $deploy_branch" >&2
             exit 1
           fi
@@ -55,9 +65,14 @@ jobs:
 
   deploy:
     needs: validate-branch
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     uses: ./.github/workflows/_deploy-reusable.yml
     with:
       environment: production
+      ci_run: ${{ inputs.ci_run || format('{0}', github.event.workflow_run.id) }}
       deploy_branch: ${{ needs.validate-branch.outputs.deploy_branch }}
       deploy_image_tag: latest
       deploy_sha: ${{ needs.validate-branch.outputs.deploy_sha }}

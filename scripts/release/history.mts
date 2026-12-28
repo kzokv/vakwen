@@ -46,6 +46,7 @@ export function openHistory(name: string, cwd?: string, beforeTag?: BaselineChec
   if (!remote || remote.startsWith("-") || remote.includes("\n")) throw Error("Need a single push URL");
   return {
     remote,
+    inspect: () => snapshot(remote, git),
     read: () => snapshot(remote, git).ledger,
     tree: (sha: string) => git(["rev-parse", sha + "^{tree}"]),
     write: (value: unknown) => store(remote, git, command.parse(value), beforeTag),

@@ -82,6 +82,8 @@ services:
     build:
       context: ../..
       dockerfile: apps/api/Dockerfile
+      labels:
+        org.opencontainers.image.revision: "${CACHE_BUST:-0}"
       args:
         CACHE_BUST: ${CACHE_BUST:-0}
     image: vakwen-prod-api:${IMAGE_TAG:-latest}
@@ -126,6 +128,8 @@ services:
     build:
       context: ../..
       dockerfile: apps/web/Dockerfile
+      labels:
+        org.opencontainers.image.revision: "${CACHE_BUST:-0}"
       args:
         CACHE_BUST: ${CACHE_BUST:-0}
         NEXT_PUBLIC_API_BASE_URL: https://${PUBLIC_DOMAIN_API:-vakwen-api.kzokvdevs.dpdns.org}

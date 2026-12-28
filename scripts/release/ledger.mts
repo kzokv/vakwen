@@ -27,7 +27,9 @@ export const promotionReview = z.strictObject({
   }),
   blockers: z.array(text).max(0), override: version.optional(),
 });
-const promotion = z.strictObject({ review: promotionReview, pull: positiveInteger, issueId: z.uuid() });
+const promotion = z.strictObject({
+  hotfixBranch: z.string().regex(/^hotfix\/[A-Za-z0-9][A-Za-z0-9._/-]*$/).optional(),
+  review: promotionReview, pull: positiveInteger, issueId: z.uuid() });
 const reserve = z.strictObject({
   op: z.literal("reserve"), ticket, revision, base: version.nullable(), tree: sha, notes: text,
   promotion: promotion.optional(),
@@ -73,8 +75,12 @@ export class Ledger {
     return [...this.records.values()].find(record => record.version === "v1.0.0");
   }
 
-  activePromotion() {
-    return [...this.records.values()].find(record => record.promotion && record.status !== "confirmed");
+  proposals() {
+    return [...this.records.values()].filter(record => record.promotion);
+  }
+
+  activePromotion(hotfix = false) {
+    return [...this.records.values()].find(record => record.promotion && !!record.promotion.hotfixBranch === hotfix && record.status !== "confirmed");
   }
 
   heldVersions(base: string | null, except?: string) {
@@ -116,10 +122,10 @@ export class Ledger {
         throw Error("Provide underlying work tickets separately from the release ticket");
       }
       if (request.promotion || existing?.promotion) {
-        const active = this.activePromotion();
+        const active = this.activePromotion(!!request.promotion?.hotfixBranch);
         const details = request.promotion;
         if (!details || (active && active !== existing) || existing?.status === "approved" ||
-            (existing && (existing.promotion?.issueId !== details.issueId || existing.promotion.pull !== details.pull)) ||
+            (existing && (existing.promotion?.issueId !== details.issueId || existing.promotion.hotfixBranch !== details.hotfixBranch || existing.promotion.pull !== details.pull)) ||
             details.review.base !== base || details.review.override !== request.override ||
             !isDeepStrictEqual(details.review.changes.map(c => c.impact), request.impacts)) {
           throw Error("Conflicting promotion reservation");

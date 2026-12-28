@@ -43,7 +43,7 @@ export function renderProposal(record: Reservation) {
   const body = [
     promotionMarker(issueId),
     "## Problem",
-    `Promote dev to main for ${issue(ticket)}. Current production version is ${record.base}.`,
+    `Promote ${record.promotion.hotfixBranch ?? "dev"} to main for ${issue(ticket)}. Current production version is ${record.base}.`,
     "## Solution",
     `Recommended **${recommended}** from the highest impact across all components. ${choice} **${version}**.`,
     notes,
@@ -51,7 +51,7 @@ export function renderProposal(record: Reservation) {
     ...changes.map(c => `- [PR #${c.pr}](${repo}/pull/${c.pr}) · ${c.tickets.map(issue).join(", ")} · ${c.impact} — ${c.reason}`),
     "## Testing",
     "Evidence:",
-    `- Command/check: [CI on dev](${operations.tests.run})`,
+    `- Command/check: [CI on ${record.promotion.hotfixBranch ?? "dev"}](${operations.tests.run})`,
     `- Outcome: passed for \`${candidate}\``,
     "## Risk/Rollback",
     `- Configuration — ${operations.configuration}`,
@@ -70,7 +70,7 @@ export function renderProposal(record: Reservation) {
   const description = [
     `[Promotion PR #${pull}](${url}) · ${version} · revision ${revision}`,
     ...changes.map(c => `[PR #${c.pr}](${repo}/pull/${c.pr}) · ${c.tickets.map(issue).join(", ")}`),
-    `[CI on dev](${operations.tests.run})`,
+    `[CI on ${record.promotion.hotfixBranch ?? "dev"}](${operations.tests.run})`,
     `Reviewed tree ${tree}`,
     `Proposal SHA-256 ${snapshot}`,
   ].join("\n\n");
