@@ -88,13 +88,13 @@ flowchart LR
 
 Both workflows use the same hardened pattern:
 
-1. Pin the deployment SHA from the triggering event
+1. Pin the deployment SHA from the triggering event. For production, use the trusted verifier to check CI and the merged PR and persist approval before installing deployment credentials.
 2. Install Cloudflare WARP client on the GitHub-hosted runner
 3. Enroll runner into Zero Trust using a service token
 4. Install SSH deploy key and pinned `known_hosts`
 5. Verify remote deploy script, compose file, and env file exist
 6. Capture remote Docker disk diagnostics before deploy
-7. For production, verify the merged PR and CI and persist approval. Run `deploy.sh` with the pinned SHA. Collect the migration and health receipt for production.
+7. Run `deploy.sh` with the pinned SHA. Collect the migration and health receipt for production.
 8. Capture remote Docker disk diagnostics after deploy when the deploy succeeds
 9. On failure, collect runner-side WARP status plus remote Docker disk diagnostics when SSH is still available
 
@@ -149,9 +149,9 @@ flowchart TD
 |--------|-------------|
 | `-e`, `--environment ENV` | `production` or `dev` (default: `production`) |
 | `-b`, `--branch BRANCH` | Deploy from this branch (default: `main`) |
-| `-s`, `--select-branch` | Interactively choose branch (requires TTY) |
+| `-s`, `--select-branch` | Dev only. Interactively choose branch (requires TTY) |
 | `-t`, `--image-tag TAG` | Image tag for app images (default: short SHA) |
-| `-f`, `--force` | Allow deploy with uncommitted changes |
+| `-f`, `--force` | Dev only. Allow deploy with uncommitted changes |
 | `DEPLOY_SHA` | Commit SHA to deploy (must be reachable from branch) |
 
 ### Logging
@@ -204,7 +204,7 @@ Production uses only the full deployment workflow. See the [production runbook](
 | `DEPLOY_USER` | Secret/Variable | SSH user for remote deploy |
 | `DEPLOY_PATH` | Secret/Variable | Absolute repo path on deploy host (no `~`) |
 
-Both `dev` and `production` environments use the same secret names with environment-specific values.
+Both environments use separate values for shared deployment secrets. Keep the history writer and verifier settings exclusive to production.
 
 ---
 

@@ -44,6 +44,8 @@ async function setup(hotfix = false) {
   const review = { base, main, candidate, changes, blockers: [], operations: {
     tests: { sha: candidate, conclusion: "success", run: "https://github.com/kzokv/vakwen/actions/runs/100" },
     migrations: "None", configuration: "None", recovery: "Restore", recalculation: "None" } };
+  if (hotfix) await h.write({ op: "reserve", ticket: "KZO-4", revision: 1, base, tree: h.tree(main),
+    notes: "Pending", work: ["KZO-5"], impacts: ["fix"] });
   const record = await h.write({ op: "reserve", ticket: "KZO-3", revision: 1, base, tree,
     notes: releaseNotes(changes), work: ["KZO-2"], impacts: ["fix"],
     promotion: { review, pull: 7, issueId: "118a53a7-cf94-4d8b-925e-64d22ec7919b",
@@ -94,7 +96,7 @@ it.each([false, true])("production merge (hotfix %s): persist before deploying �
 it.each(["workflow_dispatch", "workflow_run"])("%s: missing, stale or changed evidence → zero deployments", async trigger => {
   await setup();
   const original = pull;
-  for (const patch of [{ mergedBy: null }, { mergedBy: { login: "bot" } }, { merged: false },
+  for (const patch of [{ mergedAt: "2000-01-01T00:00:00Z" }, { mergedBy: null }, { mergedBy: { login: "bot" } }, { merged: false },
     { autoMergeRequest: {} }, { headRefOid: main }, { mergeCommit: { oid: candidate } }, { baseRefName: "dev" },
     { title: "v9.0.0" }, { body: String(original.body).replace("Restore rounding.", "Changed") },
     { body: String(original.body).replace("v1.0.1", "v2.0.0") }, { lastEditedAt: "2100-01-01T00:00:00Z" }]) {
@@ -205,4 +207,58 @@ it("squash merge: identical reviewed tree → authorize the actual main SHA", as
   pull.mergeCommit = { oid: sha };
   await run("workflow_run");
   expect(deploy).toHaveBeenCalledWith(expect.objectContaining({ sha, tree }));
+});
+
+it.each(["workflow_run", "workflow_dispatch"])("%s: execute remote step with a fake SSH host → only authorized SHA reaches it", async trigger => {
+  await setup();
+  const workflow = readFileSync(".github/workflows/_deploy-reusable.yml", "utf8");
+  const production = readFileSync(".github/workflows/deploy.yml", "utf8");
+  expect(production).toContain("inputs.ci_run || format('{0}', github.event.workflow_run.id)");
+  expect(workflow).toContain("PRODUCTION_CI_RUN: ${{ inputs.ci_run }}");
+  expect(workflow).toContain("RELEASE_HISTORY: ${{ steps.approval.outputs.history }}");
+  expect(workflow).toContain("ref: ${{ vars.RELEASE_VERIFIER_SHA }}");
+  expect(workflow.indexOf("production.mts authorize")).toBeLessThan(workflow.indexOf("Install SSH materials"));
+  const remote = workflow.split("      - name: Run remote deploy")[1].split("        run: |\n")[1]
+    .split("\n      - name:")[0].replace(/^ {10}/gm, "");
+  const path = join(cwd, "infra/scripts");
+  execFileSync("mkdir", ["-p", path]);
+  writeFileSync(join(path, "deploy.sh"), `set -eu
+    test "$0" = "$DEPLOY_PATH/infra/scripts/deploy.sh"
+    test "$7" = "$DEPLOY_SHA"
+    test "$RELEASE_HISTORY" = "$EXPECTED_HISTORY"
+    echo "$7" >> calls
+    echo "VAKWEN_DEPLOYMENT $7 125_schema.sql api=healthy web=healthy"`);
+  const invoke = (history: string) => execFileSync("bash", ["-c", `
+    ssh() { bash -c "\${!#}"; }
+    node() { command node "$VERIFIER" "$2"; }
+    ${remote}`], {
+    cwd, stdio: "pipe", env: { ...process.env, DEPLOY_USER: "test", DEPLOY_HOST: "fake", DEPLOY_PATH: cwd,
+      DEPLOY_BRANCH: "main", DEPLOY_SHA: sha, DEPLOY_ENVIRONMENT: "production", DEPLOY_IMAGE_TAG: "latest",
+      GITHUB_RUN_ID: "45", GITHUB_RUN_ATTEMPT: "1", RUNNER_TEMP: cwd, RELEASE_HISTORY: history,
+      EXPECTED_HISTORY: git("--git-dir", "remote.git", "rev-parse", "release-history"),
+      VERIFIER: join(process.cwd(), "scripts/release/production.mts") },
+  });
+  expect(() => invoke("")).toThrow();
+  expect(() => readFileSync(join(cwd, "calls"))).toThrow();
+  const approved = await authorize({ trigger, sha, run: "123", maintainer: "owner" }, cwd);
+  writeFileSync(join(cwd, "approval.json"), JSON.stringify(approved));
+  invoke(approved.history);
+  expect(readFileSync(join(cwd, "calls"), "utf8")).toBe(sha + "\n");
+  expect(JSON.parse(readFileSync(join(cwd, "deployment.json"), "utf8"))).toMatchObject({
+    deployedSha: sha, verifiedMigration: "125_schema.sql", api: "healthy", web: "healthy",
+    deployment: "https://github.com/kzokv/vakwen/actions/runs/45/attempts/1",
+  });
+});
+
+it("confirmed hotfix: earlier reservation moves → reuse the deployed version", async () => {
+  await setup(true);
+  await run("workflow_run");
+  const h = history();
+  await h.write({ op: "confirm", ticket: "KZO-3", revision: 1, sha, outcome: "success", deployment: "production" });
+  await h.write({ op: "reserve", ticket: "KZO-4", revision: 2, base: "v1.0.2", tree, notes: "Refreshed",
+    work: ["KZO-5"], impacts: ["fix"] });
+  const refs = git("--git-dir", "remote.git", "show-ref");
+  await run("workflow_dispatch");
+  expect(deploy).toHaveBeenLastCalledWith(expect.objectContaining({ sha, version: "v1.0.2" }));
+  expect(git("--git-dir", "remote.git", "show-ref")).toBe(refs);
 });

@@ -205,9 +205,9 @@ Options:
   -h, --help                   Show this help message and exit (optional)
   -e, --environment ENV        Deploy environment: production or dev (optional, default: production)
   -b, --branch BRANCH          Deploy from this branch; only dev may omit DEPLOY_SHA (optional, default: main)
-  -s, --select-branch          Select deploy branch from numbered local/remote list (optional)
+  -s, --select-branch          Dev only. Select deploy branch from numbered local/remote list (optional)
   -t, --image-tag TAG          Use this tag for all app images in the selected environment (optional, default: short deployed SHA)
-  -f, --force                  Allow deploy with uncommitted changes (optional)
+  -f, --force                  Dev only. Allow deploy with uncommitted changes (optional)
   DEPLOY_SHA                   CI-tested commit SHA (required in production)
 
 Requirements:

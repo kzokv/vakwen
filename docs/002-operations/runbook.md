@@ -1272,7 +1272,7 @@ Both deploy workflows use the same hardened pattern:
 4. Start WARP and connect the runner
 5. Install the SSH private key and pinned `known_hosts` entry
 6. Verify the remote deploy script, compose file, and env file exist on the target host
-7. For production, verify and persist the approval and pass its protected history commit to the host. Run the remote script for the tested SHA and collect the production receipt.
+7. Run the remote script for the tested SHA. Production passes the history commit verified before WARP setup and collects a deployment receipt.
 
 Current workflow triggers:
 
@@ -1326,9 +1326,9 @@ When a change is merged into `dev`:
 
 ### 5.2 Automated Production Deploy
 
-Before activation, verify the running baseline, protect `main`, `dev`, `release-history` and release tags, and rehearse in isolation. The production environment needs the `RELEASE_MAINTAINER` variable (exact GitHub login) and a dedicated `RELEASE_HISTORY_TOKEN` with repository contents read/write. Restrict the writer to history updates through repository rules. Restrict deployment environment access to the trusted workflow refs, including the default branch used by `workflow_run`. Review changes to both the default-branch and main workflows. The runner needs Actions, contents and PR read access. The host needs Python 3 and read access to main and release history.
+Before activation, verify the running baseline, protect `main`, `dev`, `release-history` and release tags, and rehearse in isolation. The production environment needs the `RELEASE_MAINTAINER` variable (exact GitHub login), `RELEASE_VERIFIER_SHA` (full SHA of a separately reviewed, protected verifier revision) and a dedicated `RELEASE_HISTORY_TOKEN` with repository contents read/write. Restrict the writer to history updates through repository rules. Restrict deployment environment access to the trusted workflow refs, including the default branch used by `workflow_run`. Review changes to both the default-branch and main workflows. The runner needs Actions, contents and PR read access. The host needs Python 3 and read access to main and release history.
 
-The remote script starts from the existing host checkout. Install the guarded script on the host through a reviewed provisioning change before enabling this workflow. Preserve the running revision and backups. The workflow rejects an older host script before deployment. Coordinate this cutover with baseline preparation. Missing evidence deliberately stops deployment.
+Provision a dedicated host account and deployment key accessible only to the gated workflow. Restrict write access to the host checkout and Docker socket to that account and trusted administrators. The journal SHA is public evidence. It cannot authenticate callers or prevent replay by a shell administrator. Do not grant operators direct deploy access. The trusted workflow checks out the verifier pin, treats the candidate as Git data and supplies the history token only during approval. It then streams the pinned deploy script over SSH using the existing script path for locating host files. Leave the clean host checkout at the running SHA for rollback. Confirm the host has the required script helpers before activation. Coordinate the verifier pin and workflows with baseline preparation. Missing evidence stops deployment.
 
 1. The maintainer personally merges the reviewed promotion or dedicated hotfix in GitHub. Under shared credentials the recorded GitHub login cannot prove who operated the account. Agents must never merge production PRs or enable auto-merge.
 2. Successful main push CI triggers `deploy.yml`. Both triggers run the [same verifier](../../scripts/release/README.md#production-approval) inside the deploy job, including on failed-job retries.
@@ -1348,9 +1348,9 @@ For a production retry, select **Deploy Production via Cloudflare WARP** in Acti
 | `-h`, `--help` | Show help and exit |
 | `-e`, `--environment ENV` | Deploy `production` or `dev` (default: `production`) |
 | `-b`, `--branch BRANCH` | Deploy from this branch (default: `main`; use `dev` for the dev lane) |
-| `-s`, `--select-branch` | Interactively choose deploy branch from `git branch -a` (requires a TTY) |
+| `-s`, `--select-branch` | Dev only. Interactively choose deploy branch from `git branch -a` (requires a TTY) |
 | `-t`, `--image-tag TAG` | Use **TAG** for all app images in the selected environment (`vakwen-prod-*` or `vakwen-dev-*`). The GitHub Actions deploy workflows pass `latest` here. |
-| `-f`, `--force` | Allow deploy with uncommitted changes (use with care; uncommitted changes may be lost on checkout) |
+| `-f`, `--force` | Dev only. Allow deploy with uncommitted changes (use with care; uncommitted changes may be lost on checkout) |
 | `DEPLOY_SHA` | Required in production through the workflow. Only dev may omit the SHA and follow the branch tip. |
 
 Option examples:

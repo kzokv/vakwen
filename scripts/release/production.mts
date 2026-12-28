@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { openHistory } from "./history.mts";
 import { setting } from "./linear.mts";
@@ -7,6 +8,11 @@ import { releaseNotes, renderProposal } from "./proposal.mts";
 import { allocate } from "./versions.mts";
 
 const oid = z.string().regex(/^[a-f0-9]{40}$/);
+const approvalSchema = z.strictObject({
+  sha: oid, pull: z.number().int().positive(), actor: z.string().min(1), mergedAt: z.iso.datetime(),
+  snapshot: z.string().regex(/^[a-f0-9]{64}$/), run: z.string().regex(/^[1-9]\d*$/),
+  attempt: z.number().int().positive(),
+});
 const input = z.strictObject({
   trigger: z.enum(["workflow_dispatch", "workflow_run"]), sha: oid,
   run: z.string().regex(/^[1-9]\d*$/), maintainer: z.string().trim().min(1),
@@ -76,7 +82,8 @@ export async function authorize(value: unknown, cwd?: string) {
       extra || (second && second !== review.candidate) ||
       git("merge-tree", "--write-tree", parent, review.candidate) !== tree ||
       record.notes !== releaseNotes(review.changes) ||
-      allocate(base, record.impacts, ledger.heldVersions(base, ticket), record.override) !== version) {
+      // Replay already verified the immutable version at confirmation time.
+      (!confirmed && allocate(base, record.impacts, ledger.heldVersions(base, ticket), record.override) !== version)) {
     throw Error("Stale proposal or unexpected merge contents");
   }
   const proposal = renderProposal(record);
@@ -101,9 +108,8 @@ export async function authorize(value: unknown, cwd?: string) {
     await history.write({ op: "approve", ticket, revision, version, base, sha, approval });
   } else {
     // Preserve the first approval when the same commit passes another CI attempt.
-    const prior = JSON.parse(record.approval);
-    if (!/^[1-9]\d*$/.test(prior.run) || !Number.isSafeInteger(prior.attempt) || prior.attempt < 1 ||
-        record.approval !== JSON.stringify({ ...identity, run: prior.run, attempt: prior.attempt })) {
+    const prior = approvalSchema.parse(JSON.parse(record.approval));
+    if (!isDeepStrictEqual(prior, { ...identity, run: prior.run, attempt: prior.attempt })) {
       throw Error("Conflicting approval");
     }
     approval = record.approval;
