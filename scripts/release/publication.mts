@@ -1,5 +1,5 @@
 import { successfulAttempt, verifyDeployment } from "./deployment-evidence.mts";
-import { gh, githubRelease } from "./github-release.mts";
+import { baselineReleaseName, gh, githubRelease } from "./github-release.mts";
 import { openHistory } from "./history.mts";
 import type { Manifest } from "./ledger.mts";
 import { releaseTicket } from "./linear.mts";
@@ -22,7 +22,7 @@ function publication(history: ReturnType<typeof openHistory>, record: Manifest) 
     `[PR #${promotion.pull}](${repo}/pull/${promotion.pull}) · Release ticket ${issue(ticket)}`,
     "Work tickets — " + work.map(issue).join(", "),
   ].join("\n\n") : notes;
-  return { name: "Vakwen " + version, body,
+  return { name: record.baseline ? baselineReleaseName : "Vakwen " + version, body,
     report: { version, sha, ticket, deployment, manifest, url } };
 }
 

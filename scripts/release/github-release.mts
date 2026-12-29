@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { z } from "zod";
 import { setting } from "./linear.mts";
 
+export const baselineReleaseName = "Vakwen Release v1.0.0";
 const releases = "https://api.github.com/repos/kzokv/vakwen/releases";
 
 export async function githubRelease(version: string, body?: object) {

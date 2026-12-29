@@ -1,4 +1,4 @@
-import { deployedCommit, gh, githubRelease } from "./github-release.mts";
+import { baselineReleaseName, deployedCommit, gh, githubRelease } from "./github-release.mts";
 export { deployedCommit } from "./github-release.mts";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -10,7 +10,6 @@ import { baselineEvidence, deploymentAttempt } from "./ledger.mts";
 // One client-assigned Linear issue ID for this one-time operation, including
 // concurrent preparations and retries after an ambiguous create response.
 const issueId = "2d7db6d6-f0c9-4126-90b8-258e6e35af99";
-const title = "Vakwen Release v1.0.0";
 function readEvidence(): unknown {
   const deployment = setting("VAKWEN_DEPLOYMENT_URL");
   const match = deploymentAttempt.exec(deployment);
@@ -42,7 +41,7 @@ export function baselineServices() {
   return {
     readEvidence,
 
-    ...releaseTicket(issueId, title, "Awaiting verified production evidence."),
+    ...releaseTicket(issueId, baselineReleaseName, "Awaiting verified production evidence."),
 
     async verifyApproval(id: string, ticket: string, expected: string) {
       const { comment } = await linear(`query Approval($id: String!) {
@@ -56,7 +55,7 @@ export function baselineServices() {
 
     findRelease: () => githubRelease("v1.0.0"),
     createRelease: (sha: string, notes: string) => githubRelease("v1.0.0", {
-      tag_name: "v1.0.0", target_commitish: sha, name: title, body: notes,
+      tag_name: "v1.0.0", target_commitish: sha, name: baselineReleaseName, body: notes,
       draft: false, prerelease: false, make_latest: "false",
     }),
   };
