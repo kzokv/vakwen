@@ -262,3 +262,23 @@ it("confirmed hotfix: earlier reservation moves → reuse the deployed version",
   expect(deploy).toHaveBeenLastCalledWith(expect.objectContaining({ sha, version: "v1.0.2" }));
   expect(git("--git-dir", "remote.git", "show-ref")).toBe(refs);
 });
+
+it("approved hotfix: earlier patch moves to a feature → retry keeps approval and rechecks CI", async () => {
+  await setup(true);
+  deploy.mockRejectedValueOnce(new Error("Deployment failed"));
+  await expect(run("workflow_run")).rejects.toThrow("Deployment failed");
+  const h = history();
+  const approved = h.read().apply({ op: "lookup", sha }).record;
+  expect(approved).toMatchObject({ status: "approved", version: "v1.0.2" });
+  await h.write({ op: "reserve", ticket: "KZO-4", revision: 2, base: "v1.0.0", tree: h.tree(main),
+    notes: "New feature", work: ["KZO-5"], impacts: ["feature"] });
+  const refs = git("--git-dir", "remote.git", "show-ref");
+
+  await run("workflow_dispatch");
+  expect(deploy).toHaveBeenLastCalledWith(expect.objectContaining({ sha, version: "v1.0.2" }));
+  ci.conclusion = "failure";
+  await expect(run("workflow_dispatch")).rejects.toThrow(/Missing successful main CI/);
+  expect(deploy).toHaveBeenCalledTimes(2);
+  expect(h.read().apply({ op: "lookup", sha }).record).toEqual(approved);
+  expect(git("--git-dir", "remote.git", "show-ref")).toBe(refs);
+});

@@ -82,8 +82,9 @@ export async function authorize(value: unknown, cwd?: string) {
       extra || (second && second !== review.candidate) ||
       git("merge-tree", "--write-tree", parent, review.candidate) !== tree ||
       record.notes !== releaseNotes(review.changes) ||
-      // Replay already verified the immutable version at confirmation time.
-      (!confirmed && allocate(base, record.impacts, ledger.heldVersions(base, ticket), record.override) !== version)) {
+      // Approval pins the version even if another reservation moves before confirmation.
+      (record.status === "reserved" &&
+        allocate(base, record.impacts, ledger.heldVersions(base, ticket), record.override) !== version)) {
     throw Error("Stale proposal or unexpected merge contents");
   }
   const proposal = renderProposal(record);
