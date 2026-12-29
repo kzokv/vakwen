@@ -1,3 +1,4 @@
+import { requestFailure } from "./retry.mts";
 import { execFileSync } from "node:child_process";
 import { z } from "zod";
 import { setting } from "./linear.mts";
@@ -12,7 +13,7 @@ export async function githubRelease(version: string, body?: object) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!body && response.status === 404) return null;
-  if (!response.ok) throw Error("GitHub release request failed " + response.status);
+  if (!response.ok) throw requestFailure("GitHub release", response.status);
   return z.object({
     tag_name: z.literal(version), draft: z.literal(false), prerelease: z.literal(false),
     html_url: z.literal("https://github.com/kzokv/vakwen/releases/tag/" + version), body: z.string(), name: z.string().optional(),

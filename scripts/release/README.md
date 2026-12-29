@@ -111,7 +111,22 @@ Before activation, rehearse with `npx vitest run scripts/release/publication.tes
 1. The publisher checks the completed production workflow, remote deployment summary and unique health receipt against `production-deployment-<run>-<attempt>/deployment.json`. It verifies the exact main push CI attempt, deployed Git tree, latest migration, API and web health, proposal snapshot, work tickets and approved history. An automatic deployment's wrapper SHA can differ from the deployed SHA.
 2. Confirmation appends the deployment attempt and evidence to the journal and creates the exact application tag in one atomic push. The first confirmed deployment fixes the version and links. Replays and redeployments reuse them. Publishing a pending version after a redeployment requires evidence from the original attempt as well. History and tag updates are outside the CI push filters.
 3. The publisher creates or checks the GitHub Release with approved notes and links to the application commit, immutable confirmation, production attempt, PR and Linear tickets. It records publication after reading the release back, then appends links to the existing ticket. A delayed older release is created with `make_latest` disabled.
-4. If publication fails, keep production running. Inspect the workflow attempt and protected journal first. A pending confirmation already has a tag. A published record can still need Linear synchronization. After reconciling the evidence, rerun only the failed publication workflow for the same production attempt. Never redeploy to repair publication, move a tag or overwrite conflicting notes. Stop on ambiguity and escalate to the maintainer.
+4. The publisher makes at most three attempts per run for transient service failures (timeouts, transport errors, HTTP 408, 429 and 5xx). It waits two then four seconds and rechecks the evidence and external state before writing. A conflict stops the run immediately. Keep production running throughout.
+
+## Publication recovery
+
+Before enabling publication, pin a reviewed revision supporting `recover`. Configure the operator to receive failed Actions run notifications for **Publish Vakwen Release** and test delivery. Keep original deployment logs, artifacts and main CI evidence available through the recovery window. A failed job emits an error annotation and a run summary. On retry exhaustion the failed step identifies the stage, attempt URL and, once verified, the ticket, version and SHA.
+
+1. Inspect the original **Deploy Production via Cloudflare WARP** attempt and the protected journal. Copy the successful deployment URL including the numeric attempt, for example `https://github.com/kzokv/vakwen/actions/runs/42/attempts/1`. Do not use a publication or CI run URL. If evidence is missing, expired or conflicting, stop and escalate to the maintainer. Never move a tag, overwrite release notes, delete a release or redeploy to repair publication.
+2. In Actions, select **Publish Vakwen Release** → **Run workflow** on the trusted default branch. Supply that original URL as `deployment`. This runs `node scripts/release/publication.mts recover "<deployment attempt URL>"` under the same environment and queue as automatic publication. Use this workflow to serialize all writers. Do not run a concurrent local writer.
+3. Check the resulting report against the original release ticket and [verify the version](#verify-a-release). Recovery appends links and a recovery note when synchronization is missing. Replaying a synchronized release leaves the ticket alone. The baseline uses its separate recovery procedure.
+
+| Observed state | Recovery action |
+| --- | --- |
+| Approved, healthy deployment without confirmation | Revalidate the deployment, stored approval and receipt before atomically confirming and tagging. |
+| Confirmed, publication pending | Preserve the tag. Reuse an exact matching release or publish the approved notes. Older confirmed versions never request latest. Subsequent promotions can proceed from the confirmed deployment. |
+| Published on GitHub before acknowledgment | Compare the name and body, then acknowledge the existing release. |
+| Acknowledged, Linear unavailable | Once service returns, verify the release and repair the original ticket by its stored ID. No new ticket or release is created. |
 
 ## Verify a release
 
