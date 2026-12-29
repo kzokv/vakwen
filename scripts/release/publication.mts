@@ -22,14 +22,15 @@ function publication(history: ReturnType<typeof openHistory>, record: Manifest) 
     `[PR #${promotion.pull}](${repo}/pull/${promotion.pull}) · Release ticket ${issue(ticket)}`,
     "Work tickets — " + work.map(issue).join(", "),
   ].join("\n\n") : notes;
-  return { name: "Vakwen " + version, body, latest: ledger.confirmed.at(-1)?.sha === sha,
+  return { name: "Vakwen " + version, body,
     report: { version, sha, ticket, deployment, manifest, url } };
 }
 
-async function checkRelease(expected: ReturnType<typeof publication>, create: boolean) {
-  const { name, body, latest, report: { version, sha } } = expected;
+async function ensureRelease(expected: ReturnType<typeof publication>, writer?: ReturnType<typeof openHistory>) {
+  const { name, body, report: { version, sha } } = expected;
   let release = await githubRelease(version);
-  if (!release && create) {
+  if (!release && writer) {
+    const latest = writer.read().confirmed.at(-1)?.sha === sha;
     await githubRelease(version, { name, body, tag_name: version, target_commitish: sha,
       draft: false, prerelease: false, make_latest: latest ? "true" : "false" });
     release = await githubRelease(version);
@@ -46,8 +47,12 @@ export async function publish(deployment: string, cwd?: string, cli = gh) {
     op: "confirm", ticket, revision, sha, deployment, evidence, outcome: "success",
   });
   if (confirmed.status !== "confirmed" || !confirmed.evidence) throw Error("Missing production confirmation");
+  if (confirmed.publication === "pending" && confirmed.deployment !== deployment) {
+    const first = verifyDeployment(history, confirmed.deployment, cli);
+    if (first.record.sha !== sha) throw Error("First deployment differs from retry");
+  }
   const expected = publication(history, confirmed);
-  await checkRelease(expected, confirmed.publication === "pending");
+  await ensureRelease(expected, confirmed.publication === "pending" ? history : undefined);
   await history.write({ op: "publish", sha });
 
   const tracker = releaseTicket(promotion.issueId, "", "");
@@ -75,7 +80,7 @@ export async function verify(version?: string, cwd?: string, cli = gh) {
     if (checked.record.sha !== record.sha) throw Error("Manifest deployment mismatch");
   }
   const expected = publication(history, record);
-  await checkRelease(expected, false);
+  await ensureRelease(expected);
   if (record.publication !== "published") throw Error("Publication acknowledgment pending");
   return expected.report;
 }

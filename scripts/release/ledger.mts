@@ -132,6 +132,7 @@ export class Ledger {
         const details = request.promotion;
         if (!details || (active && active !== existing) || existing?.status === "approved" ||
             (existing && (existing.promotion?.issueId !== details.issueId || existing.promotion.hotfixBranch !== details.hotfixBranch || existing.promotion.pull !== details.pull)) ||
+            !isDeepStrictEqual(new Set(request.work), new Set(details.review.changes.flatMap(c => c.tickets))) ||
             details.review.base !== base || details.review.override !== request.override ||
             !isDeepStrictEqual(details.review.changes.map(c => c.impact), request.impacts)) {
           throw Error("Conflicting promotion reservation");

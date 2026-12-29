@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Ledger } from "./ledger.mts";
 import { openHistory } from "./history.mts";
 import { authorize } from "./production.mts";
 import { releaseNotes, renderProposal } from "./proposal.mts";
@@ -17,13 +18,21 @@ let cwd: string, sha: string, main: string, notes: string, description: string;
 let artifact: Record<string, unknown>, metadata: Record<string, unknown>;
 let release: Record<string, unknown> | null;
 let log: string, failCreate: boolean;
+let onLookup: (() => Promise<void>) | undefined;
 const writes: string[] = [];
 const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const server = (...args: string[]) => git("--git-dir", "remote.git", ...args);
 const history = () => openHistory("origin", cwd, async () => {});
 const deployment = (id = 42) => repo + "/actions/runs/" + id + "/attempts/1";
 function gh(...args: string[]) {
-  if (args[0] === "api") return JSON.stringify(metadata);
+  if (args[0] === "api") {
+    if (args[1].endsWith("/runs/123/attempts/1")) return JSON.stringify({
+      id: 123, run_attempt: 1, head_sha: sha, head_branch: "main", event: "push",
+      status: "completed", conclusion: "success", path: ".github/workflows/ci.yml",
+    });
+    if (!args[1].endsWith("/runs/" + metadata.id + "/attempts/1")) throw Error("No such attempt");
+    return JSON.stringify(metadata);
+  }
   if (args[1] === "view") return log;
   if (args[1] === "download") {
     expect(args).toContain("production-deployment-" + metadata.id + "-1");
@@ -74,6 +83,7 @@ beforeEach(async () => {
   sha = git("rev-parse", "HEAD");
   writes.length = 0;
   failCreate = false;
+  onLookup = undefined;
   release = null;
   vi.stubEnv("GITHUB_TOKEN", "test");
   vi.stubEnv("LINEAR_RELEASE_TEAM_ID", "team");
@@ -88,10 +98,13 @@ beforeEach(async () => {
     } } } });
     if (url.endsWith("/actions/runs/123")) return Response.json({ id: 123, run_attempt: 1, path: ".github/workflows/ci.yml",
       head_branch: "main", head_sha: sha, event: "push", status: "completed", conclusion: "success" });
-    if (url.endsWith("/releases/tags/" + version)) return release ? Response.json(release) : new Response("", { status: 404 });
+    if (url.endsWith("/releases/tags/" + version)) {
+      if (!release) await onLookup?.();
+      return release ? Response.json(release) : new Response("", { status: 404 });
+    }
     if (url.endsWith("/releases") && options.method === "POST") {
       expect(server("rev-parse", version)).toBe(sha);
-      expect(h.read().confirmed.at(-1)).toMatchObject({ sha, publication: "pending" });
+      expect(h.read().confirmed.find(r => r.sha === sha)).toMatchObject({ sha, publication: "pending" });
       if (failCreate) throw Error("GitHub unavailable");
       writes.push("release");
       release = { ...body, html_url: repo + "/releases/tag/" + version };
@@ -201,8 +214,51 @@ it("publication outage: tag survives → retry publishes once and verify reports
 
 it("workflow: only successful production completion starts publication → no deployment trigger", () => {
   const workflow = readFileSync(".github/workflows/publish-release.yml", "utf8");
+  expect(workflow).toContain("queue: max");
   expect(workflow).toContain("workflows: [Deploy Production via Cloudflare WARP]");
   expect(workflow).toContain("github.event.workflow_run.conclusion == 'success'");
   expect(workflow).not.toMatch(/^ {2}push:|deploy\.sh|_deploy-reusable/m);
   expect(readFileSync(".github/workflows/ci.yml", "utf8")).toContain("branches: [main, test/cloudflared-echo, dev]");
+});
+
+it("CI receipt: unrelated successful attempt → no tag or publication", async () => {
+  artifact.ci = { run: "42", attempt: 1 };
+  const refs = server("show-ref");
+  await expect(run()).rejects.toThrow();
+  expect(server("show-ref")).toBe(refs);
+  expect(writes).toEqual([]);
+});
+
+it("journal: work differs from the reviewed tickets → reject the reservation", () => {
+  const entries = history().read().entries;
+  for (const { request } of entries) {
+    if (request.op === "reserve" && request.promotion) request.work = ["KZO-99"];
+  }
+  expect(() => Ledger.read(JSON.stringify(entries))).toThrow();
+});
+
+it("pending publication: redeployment cannot replace unavailable original evidence", async () => {
+  failCreate = true;
+  await expect(run()).rejects.toThrow(/unavailable/);
+  failCreate = false;
+  metadata.id = 43;
+  artifact.deployment = deployment(43);
+  await expect(run(43)).rejects.toThrow(/No such attempt/);
+  expect(writes).toEqual([]);
+  expect(history().read().confirmed.at(-1)).toMatchObject({ publication: "pending", deployment: deployment() });
+});
+
+it("new confirmation during lookup: delayed publication → keep the newer release latest", async () => {
+  onLookup = async () => {
+    const h = history();
+    const next = git("commit-tree", h.tree(sha), "-p", sha, "-m", "next revision");
+    git("push", "-q", "origin", next + ":refs/heads/main");
+    const ticket = "KZO-5";
+    await h.write({ op: "reserve", ticket, revision: 1, base: version, tree: h.tree(next),
+      notes: "Next", work: ["KZO-4"], impacts: ["fix"] });
+    await h.write({ op: "approve", ticket, revision: 1, base: version, version: "v1.0.2", sha: next, approval: "approved" });
+    await h.write({ op: "confirm", ticket, revision: 1, sha: next, deployment: deployment(43), outcome: "success" });
+  };
+  await run();
+  expect(release).toMatchObject({ make_latest: "false", tag_name: version });
 });

@@ -97,7 +97,7 @@ The first authorization records the SHA, PR, merge time, actor, snapshot and CI 
 
 ## Automatic publication
 
-After a successful production workflow, [Publish Vakwen Release](../../.github/workflows/publish-release.yml) runs on the default branch. It uses the exact deployment run ID and attempt from the event. No deployment credentials or host access are needed. Keep the one-time baseline on the separate approval path above.
+After a successful production workflow, [Publish Vakwen Release](../../.github/workflows/publish-release.yml) runs on the default branch. It uses the exact deployment run ID and attempt from the event. No deployment credentials or host access are needed. The shared [GitHub concurrency queue](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency) serializes publication and retains up to 100 pending runs. Monitor for cancelled runs if the queue fills. Keep the one-time baseline on the separate approval path above.
 
 Before activation, rehearse with `npx vitest run scripts/release/publication.test.ts`. Configure the GitHub environment `release-publication` for the trusted default branch only. Protect workflow changes and the verifier revision. Use these environment settings.
 
@@ -108,8 +108,8 @@ Before activation, rehearse with `npx vitest run scripts/release/publication.tes
 | `LINEAR_RELEASE_TEAM_ID`, `LINEAR_RELEASE_TOKEN` | KZO team ID and read/update access to existing release tickets. |
 | Workflow `GITHUB_TOKEN` | Actions read for the pinned attempt, logs and artifact. Contents write for GitHub Releases. |
 
-1. The publisher checks the completed production workflow, remote deployment summary and unique health receipt against `production-deployment-<run>-<attempt>/deployment.json`. It verifies the deployed Git tree, latest migration, API and web health, proposal snapshot and approved history. An automatic deployment's wrapper SHA can differ from the deployed SHA.
-2. Confirmation appends the deployment attempt and evidence to the journal and creates the exact application tag in one atomic push. The first confirmed deployment fixes the version and links. Replays and redeployments reuse them. History and tag updates are outside the CI push filters.
+1. The publisher checks the completed production workflow, remote deployment summary and unique health receipt against `production-deployment-<run>-<attempt>/deployment.json`. It verifies the exact main push CI attempt, deployed Git tree, latest migration, API and web health, proposal snapshot, work tickets and approved history. An automatic deployment's wrapper SHA can differ from the deployed SHA.
+2. Confirmation appends the deployment attempt and evidence to the journal and creates the exact application tag in one atomic push. The first confirmed deployment fixes the version and links. Replays and redeployments reuse them. Publishing a pending version after a redeployment requires evidence from the original attempt as well. History and tag updates are outside the CI push filters.
 3. The publisher creates or checks the GitHub Release with approved notes and links to the application commit, immutable confirmation, production attempt, PR and Linear tickets. It records publication after reading the release back, then appends links to the existing ticket. A delayed older release is created with `make_latest` disabled.
 4. If publication fails, keep production running. Inspect the workflow attempt and protected journal first. A pending confirmation already has a tag. A published record can still need Linear synchronization. After reconciling the evidence, rerun only the failed publication workflow for the same production attempt. Never redeploy to repair publication, move a tag or overwrite conflicting notes. Stop on ambiguity and escalate to the maintainer.
 

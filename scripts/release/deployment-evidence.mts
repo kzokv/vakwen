@@ -2,7 +2,7 @@ import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { deployedCommit, type gh } from "./github-release.mts";
+import { deployedCommit, remoteDeployLines, type gh } from "./github-release.mts";
 import type { openHistory } from "./history.mts";
 import { deploymentAttempt, productionEvidence } from "./ledger.mts";
 import { approvalSchema, receipt } from "./production.mts";
@@ -53,14 +53,20 @@ export function verifyDeployment(history: History, deployment: string, cli: type
   if (approval.sha !== sha || approval.snapshot !== proposal.snapshot || approval.pull !== proposal.pull) {
     throw Error("Approval does not match the deployed proposal");
   }
-  const remoteLog = log.split(/\r?\n/).filter(line => line.includes("\tRun remote deploy\t"))
-    .map(line => line.slice(line.lastIndexOf("\t") + 1).replace(/^\d{4}-\S+ /, "").trim()).join("\n");
+  const remoteLog = remoteDeployLines(log).join("\n");
   const observed = receipt(remoteLog, sha);
   if (observed.verifiedMigration !== history.migration(sha)) throw Error("Deployed migration does not match Git");
   const artifact = download(run, attempt, cli);
   const evidence = productionEvidence.parse({ ...observed, history: artifact.history, ci: artifact.ci });
   const expected = { ...proposal, sha, approval: record.approval, ...evidence, deployment };
   if (!isDeepStrictEqual(artifact, expected)) throw Error("Deployment artifact differs from approved release or remote log");
+
+  // A valid redeployment may have passed a later attempt than the initial approval.
+  const { run: ciRun, attempt: ciAttempt } = evidence.ci;
+  const ci = JSON.parse(cli("api", `repos/${repo}/actions/runs/${ciRun}/attempts/${ciAttempt}`));
+  if (String(ci.id) !== ciRun || ci.run_attempt !== ciAttempt || ci.status !== "completed" ||
+      ci.conclusion !== "success" || ci.path !== ".github/workflows/ci.yml" || ci.head_sha !== sha ||
+      ci.head_branch !== "main" || ci.event !== "push") throw Error("Receipt CI attempt does not verify this commit");
 
   const commits = history.commits(head);
   const approvedAt = ledger.entries.findIndex(({ request }) => request.op === "approve" && request.sha === sha);

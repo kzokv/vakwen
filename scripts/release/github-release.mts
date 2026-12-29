@@ -18,11 +18,15 @@ export async function githubRelease(version: string, body?: object) {
   }).parse(await response.json());
 }
 
-// A workflow_run wrapper's own SHA can differ from the SHA passed to deploy.sh.
-// Use the successful remote step's final summary, never its input or the latest tag.
+export function remoteDeployLines(log: string) {
+  return log.split(/\r?\n/).filter(line => line.includes("\tRun remote deploy\t"))
+    .map(line => line.slice(line.lastIndexOf("\t") + 1)
+      .replace(/^\d{4}-\S+ /, "").replace(/^\[\d{2}:\d{2}:\d{2}\] /, "").trim());
+}
+
+// The workflow_run wrapper SHA can differ from the actual deployed SHA.
 export function deployedCommit(log: string) {
-  const lines = log.split(/\r?\n/).filter(line => line.includes("\tRun remote deploy\t"))
-    .map(line => line.slice(line.lastIndexOf("\t") + 1).replace(/^\d{4}-\S+ /, "").replace(/^.*?\[\d{2}:\d{2}:\d{2}\] /, "").trim());
+  const lines = remoteDeployLines(log);
   const summaries = lines.filter(line => line === "== Deploy complete ==");
   const start = lines.indexOf("== Deploy complete ==");
   const sha = lines[start + 4]?.match(/^SHA:\s+([0-9a-f]{40})$/)?.[1];

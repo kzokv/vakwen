@@ -7,6 +7,11 @@ on:
 
 permissions: {}
 
+# Serialize latest-release decisions without dropping pending deployments.
+concurrency:
+  group: vakwen-release-publication
+  queue: max
+
 jobs:
   publish:
     if: >-
