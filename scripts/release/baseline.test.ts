@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runBaseline } from "./baseline.mts";
 import { baselineServices, deployedCommit } from "./baseline-services.mts";
 import { Ledger } from "./ledger.mts";
+import { verify } from "./publication.mts";
 
 vi.setConfig({ testTimeout: 90000, hookTimeout: 30000 });
 let cwd: string;
@@ -246,4 +247,22 @@ it("approved baseline: publish twice → immutable release and unchanged history
   expect(creates).toBe(1);
   expect(publications).toBe(1);
   expect(ledger().confirmed).toHaveLength(1);
+});
+
+it("published baseline: verify by version and as latest → require the original release name without writes", async () => {
+  approval = (await run(prepare)).approvalText;
+  await run(publish);
+  expect(release?.name).toBe("Vakwen Release v1.0.0");
+  const before = server("show-ref");
+  const cli = (command: string) => command === "api" ? JSON.stringify({
+    id: 501, run_attempt: 1, status: "completed", conclusion: "success",
+    path: ".github/workflows/deploy.yml", event: "workflow_dispatch", head_branch: "main", head_sha: sha,
+  }) : summary();
+  for (const version of ["v1.0.0", undefined]) {
+    expect(await verify(version, cwd, cli)).toMatchObject({ version: "v1.0.0", sha, url: release?.html_url });
+  }
+  release = { ...release, name: "Vakwen v1.0.0" };
+  await expect(verify("v1.0.0", cwd, cli)).rejects.toThrow(/conflicting GitHub Release/);
+  expect(publications).toBe(1);
+  expect(server("show-ref")).toEqual(before);
 });

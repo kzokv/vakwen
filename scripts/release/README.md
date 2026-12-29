@@ -94,3 +94,27 @@ A release writer must reserve a promotion snapshot before merge. Standard promot
 The verifier requires one matching proposal, the actual merged PR on main, the configured maintainer login, reviewed head, unchanged title and body, and the approved merge tree. Merge commits and single-parent squash commits may have a new SHA. The first parent must be the reviewed production baseline. The protected journal must retain one commit per event. Keep the writer clock synchronized. A reservation recorded after merge fails verification. Shared GitHub credentials cannot establish which human or agent initiated the merge. The maintainer must personally merge with auto-merge disabled.
 
 The first authorization records the SHA, PR, merge time, actor, snapshot and CI run/attempt in the protected history before calling the host. A retry rechecks the same approval and records current CI evidence in the deployment artifact. The host refuses a moved history tip. After verifying the latest migration, API liveness, web health and both running image revisions, it emits a receipt for the exact SHA. The runner saves the receipt and approval together with the workflow attempt URL. On failure retain the approval, inspect the logs and reconcile any ambiguous deployment. Confirmation, tagging and publication are separate operations.
+
+## Automatic publication
+
+After a successful production workflow, [Publish Vakwen Release](../../.github/workflows/publish-release.yml) runs on the default branch. It uses the exact deployment run ID and attempt from the event. No deployment credentials or host access are needed. The shared [GitHub concurrency queue](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency) serializes publication and retains up to 100 pending runs. Monitor for cancelled runs if the queue fills. Keep the one-time baseline on the separate approval path above.
+
+Before activation, rehearse with `npx vitest run scripts/release/publication.test.ts`. Configure the GitHub environment `release-publication` for the trusted default branch only. Protect workflow changes and the verifier revision. Use these environment settings.
+
+| Setting | Access |
+| --- | --- |
+| `RELEASE_VERIFIER_SHA` | Full reviewed Git SHA containing the publisher and compatible evidence reader. Never select code from an event payload or artifact. |
+| `RELEASE_HISTORY_TOKEN` | Dedicated Git writer. Allow atomic updates to `release-history` and creation of immutable version tags. Protect application branches and prohibit tag replacement and deletion. |
+| `LINEAR_RELEASE_TEAM_ID`, `LINEAR_RELEASE_TOKEN` | KZO team ID and read/update access to existing release tickets. |
+| Workflow `GITHUB_TOKEN` | Actions read for the pinned attempt, logs and artifact. Contents write for GitHub Releases. |
+
+1. The publisher checks the completed production workflow, remote deployment summary and unique health receipt against `production-deployment-<run>-<attempt>/deployment.json`. It verifies the exact main push CI attempt, deployed Git tree, latest migration, API and web health, proposal snapshot, work tickets and approved history. An automatic deployment's wrapper SHA can differ from the deployed SHA.
+2. Confirmation appends the deployment attempt and evidence to the journal and creates the exact application tag in one atomic push. The first confirmed deployment fixes the version and links. Replays and redeployments reuse them. Publishing a pending version after a redeployment requires evidence from the original attempt as well. History and tag updates are outside the CI push filters.
+3. The publisher creates or checks the GitHub Release with approved notes and links to the application commit, immutable confirmation, production attempt, PR and Linear tickets. It records publication after reading the release back, then appends links to the existing ticket. A delayed older release is created with `make_latest` disabled.
+4. If publication fails, keep production running. Inspect the workflow attempt and protected journal first. A pending confirmation already has a tag. A published record can still need Linear synchronization. After reconciling the evidence, rerun only the failed publication workflow for the same production attempt. Never redeploy to repair publication, move a tag or overwrite conflicting notes. Stop on ambiguity and escalate to the maintainer.
+
+## Verify a release
+
+Use a full trusted checkout with the deployed Git objects, Git read access to Vakwen origin, the GitHub CLI, and a read-only `GITHUB_TOKEN` with Actions and contents access. Run `node scripts/release/publication.mts verify v1.0.1` with the requested tag, or omit the version for the latest confirmation. The command reads protected history and tags, fetches Git objects, checks the original production attempt against the manifest and compares the GitHub Release with the expected notes and links. It makes no service or ref changes. Baseline verification uses its original successful deployment summary and approved notes.
+
+On success report the version, SHA, ticket, deployment, manifest and release URL. A nonzero exit means the release could not be verified. Review missing, expired or conflicting logs and artifacts with the maintainer. Preserve deployment evidence under the project's retention policy. Never infer success from a tag, a branch tip or a GitHub Release alone.

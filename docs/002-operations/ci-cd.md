@@ -24,6 +24,7 @@ flowchart LR
 
   CI -->|CI passes on dev| DEV_DEPLOY
   CI -->|CI passes on main| PROD_DEPLOY
+  PROD_DEPLOY -->|Verified success| PUBLISH[publish-release.yml]
 ```
 
 ---
@@ -99,6 +100,10 @@ Both workflows use the same hardened pattern:
 9. On failure, collect runner-side WARP status plus remote Docker disk diagnostics when SSH is still available
 
 ---
+
+## Production release publication
+
+A successful `deploy.yml` completion triggers `publish-release.yml`. This separate workflow verifies the exact production attempt and confirms the application SHA before publishing approved notes. Configure the [protected publication environment](../../scripts/release/README.md#automatic-publication) before activation. No publication step deploys to a host. Run [read-only verification](../../scripts/release/README.md#verify-a-release) to investigate discrepancies.
 
 ## Deploy Script
 
@@ -204,7 +209,7 @@ Production uses only the full deployment workflow. See the [production runbook](
 | `DEPLOY_USER` | Secret/Variable | SSH user for remote deploy |
 | `DEPLOY_PATH` | Secret/Variable | Absolute repo path on deploy host (no `~`) |
 
-Both environments use separate values for shared deployment secrets. Keep the history writer and verifier settings exclusive to production.
+Both environments use separate values for shared deployment secrets. Keep the deployment writer and verifier settings exclusive to production. Configure publication separately in `release-publication`.
 
 ---
 

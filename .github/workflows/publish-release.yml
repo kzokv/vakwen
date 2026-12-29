@@ -1,0 +1,67 @@
+name: Publish Vakwen Release
+
+on:
+  workflow_run:
+    workflows: [Deploy Production via Cloudflare WARP]
+    types: [completed]
+
+permissions: {}
+
+# Serialize latest-release decisions without dropping pending deployments.
+concurrency:
+  group: vakwen-release-publication
+  queue: max
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/deploy.yml' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-publication
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Validate trusted publisher pin
+        env:
+          PIN: ${{ vars.RELEASE_VERIFIER_SHA }}
+        run: |
+          [[ "$PIN" =~ ^[0-9a-f]{40}$ ]]
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ vars.RELEASE_VERIFIER_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit
+      - name: Verify production attempt, confirm deployment and publish
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_HISTORY_TOKEN: ${{ secrets.RELEASE_HISTORY_TOKEN }}
+          LINEAR_RELEASE_TOKEN: ${{ secrets.LINEAR_RELEASE_TOKEN }}
+          LINEAR_RELEASE_TEAM_ID: ${{ vars.LINEAR_RELEASE_TEAM_ID }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_HISTORY_TOKEN"
+          export GIT_ASKPASS="$RUNNER_TEMP/publication-askpass"
+          cat > "$GIT_ASKPASS" <<'ASKPASS'
+          #!/bin/sh
+          case "$1" in
+            Username*) echo x-access-token ;;
+            Password*) printf '%s\n' "$RELEASE_HISTORY_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          ASKPASS
+          chmod 700 "$GIT_ASKPASS"
+          trap 'rm -f "$GIT_ASKPASS"' EXIT
+          git config user.name "Vakwen Release"
+          git config user.email "release@users.noreply.github.com"
+          node scripts/release/publication.mts publish "https://github.com/kzokv/vakwen/actions/runs/$RUN_ID/attempts/$ATTEMPT"

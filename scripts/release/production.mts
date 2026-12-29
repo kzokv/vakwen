@@ -8,7 +8,7 @@ import { releaseNotes, renderProposal } from "./proposal.mts";
 import { allocate } from "./versions.mts";
 
 const oid = z.string().regex(/^[a-f0-9]{40}$/);
-const approvalSchema = z.strictObject({
+export const approvalSchema = z.strictObject({
   sha: oid, pull: z.number().int().positive(), actor: z.string().min(1), mergedAt: z.iso.datetime(),
   snapshot: z.string().regex(/^[a-f0-9]{64}$/), run: z.string().regex(/^[1-9]\d*$/),
   attempt: z.number().int().positive(),

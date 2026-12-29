@@ -1335,6 +1335,8 @@ Provision a dedicated host account and deployment key accessible only to the gat
 3. The host checks the pinned history and main SHA before checkout, then runs the existing backup, migration and service health checks. The running API and web images must both carry the approved Git revision.
 4. Inspect `deployment.json` in the run artifact named `production-deployment-<run>-<attempt>`. Verify the workflow succeeded, the deployed SHA, migration filename, service results and approved snapshot. A missing receipt or artifact after a possible deployment requires investigation. Compare running image IDs and revision labels, the deployment log and schema_migrations before retrying. Approval alone never establishes deployment or authorizes a new tag.
 
+After a successful workflow, check [automatic publication](../../scripts/release/README.md#automatic-publication) and [verify the release](../../scripts/release/README.md#verify-a-release). Configure the separate publication environment before rollout. If publication or Linear synchronization fails, preserve the healthy deployment and inspect the first confirmation and tag. Retry only publication after reconciling evidence.
+
 ### 5.3 Manual Deploy
 
 For a production retry, select **Deploy Production via Cloudflare WARP** in Actions, choose `main`, and provide the numeric run ID of successful push CI for that exact commit as `ci_run`. Alternatively rerun the original deployment job for the same SHA. The workflow refuses a moved main branch, stale proposal, failed CI or edited PR. Refresh the proposal before merging if review inputs change. After merge, reconcile discrepancies with the maintainer before proceeding. Never bypass verification over SSH.
