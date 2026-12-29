@@ -40,28 +40,41 @@ async function ensureRelease(expected: ReturnType<typeof publication>, writer?: 
   if (!release || release.name !== name || release.body !== body) throw Error("Missing or conflicting GitHub Release " + version);
 }
 
+type Progress = {
+  stage: string;
+  identity: string;
+  recovery: boolean;
+  recordFailure?: (message: string) => Promise<void>;
+};
 type Options = { recovery?: boolean; wait?: (ms: number) => Promise<void> };
 
 export async function publish(deployment: string, cwd?: string, cli = gh, options: Options = {}) {
   if (!deploymentAttempt.test(deployment)) throw Error("Expected a pinned production deployment attempt");
-  const progress = { stage: "Deployment verification", identity: "", recovery: !!options.recovery };
   for (let attempt = 1; ; attempt++) {
+    const progress: Progress = {
+      stage: "Deployment verification", identity: "", recovery: !!options.recovery || attempt > 1,
+    };
     try {
       return await reconcile(deployment, cwd, cli, progress);
     } catch (error) {
       if (!transient(error)) throw error;
       if (attempt === 3) {
-        throw Error(`${progress.stage} failed after 3 attempts. ${progress.identity}Check ${deployment} and release-history. Run publication recovery only. Do not redeploy.`);
+        const failure = progress.stage + " failed after 3 attempts.";
+        const alert = failure + " " + progress.identity + "Check " + deployment +
+          " and release-history. Run publication recovery only. Do not redeploy.";
+        try {
+          await progress.recordFailure?.(failure);
+        } catch {
+          throw Error(alert + " Could not record the failure. Inspect the original Linear ticket.");
+        }
+        throw Error(alert);
       }
-      progress.recovery = true;
       await (options.wait ?? delay)(attempt * 2000);
     }
   }
 }
 
-async function reconcile(deployment: string, cwd: string | undefined, cli: typeof gh,
-  progress: { stage: string; identity: string; recovery: boolean }) {
-  progress.stage = "Deployment verification";
+async function reconcile(deployment: string, cwd: string | undefined, cli: typeof gh, progress: Progress) {
   const history = openHistory("origin", cwd);
   const { record, evidence } = verifyDeployment(history, deployment, cli);
   const { sha, ticket, revision, promotion } = record;
@@ -78,27 +91,41 @@ async function reconcile(deployment: string, cwd: string | undefined, cli: typeo
     if (first.record.sha !== sha) throw Error("First deployment differs from retry");
   }
   const expected = publication(history, confirmed);
+  if (confirmed.publication === "pending") {
+    progress.recordFailure = failure => synchronizeTicket(promotion.issueId, expected.report, { failure });
+  }
   progress.stage = "GitHub publication";
   await ensureRelease(expected, confirmed.publication === "pending" ? history : undefined);
   progress.stage = "Publication acknowledgment";
   if (confirmed.publication === "pending") await history.write({ op: "publish", sha });
+  delete progress.recordFailure;
   progress.stage = "Linear synchronization";
 
-  await synchronizeTicket(promotion.issueId, expected.report, progress.recovery);
+  await synchronizeTicket(promotion.issueId, expected.report, progress.recovery ? "recovered" : "published");
   return expected.report;
 }
 
-async function synchronizeTicket(issueId: string, report: ReturnType<typeof publication>["report"], recovery: boolean) {
+async function synchronizeTicket(issueId: string, report: ReturnType<typeof publication>["report"],
+  status: "published" | "recovered" | { failure: string }) {
   const tracker = releaseTicket(issueId, "", "");
   const linear = await tracker.ticket(false);
   const { url, manifest, deployment, version, ticket } = report;
   if (linear.identifier !== ticket) throw Error("Conflicting Linear release ticket");
+  const links = new Map([["Vakwen " + version, url], ["Manifest", manifest], ["Deployment", deployment]]);
+  for (const [, label, target] of linear.description.matchAll(/\[(Vakwen v\d+\.\d+\.\d+|Manifest|Deployment)\]\(([^)]*)\)/g)) {
+    if (links.get(label) !== target) throw Error("Conflicting Linear publication evidence");
+  }
+  if (typeof status === "object") {
+    const note = `${status.failure} Inspect ${version} at ${report.sha} before recovery. [Deployment](${deployment})`;
+    if (!linear.description.includes(note)) await tracker.update(linear.description + "\n\n" + note);
+    return;
+  }
   const existing = new Set(linear.description.match(/https?:\/\/[^\s)>\]]+/g));
-  const missing = [["Vakwen " + version, url], ["Manifest", manifest], ["Deployment", deployment]]
+  const missing = [...links]
     .filter(([, link]) => !existing.has(link))
     .map(([label, link]) => `[${label}](${link})`);
   if (!missing.length) return;
-  const note = recovery ? "Publication recovered from the verified deployment. " : "";
+  const note = status === "recovered" ? "Publication recovered from the verified deployment. " : "";
   await tracker.update(linear.description + "\n\n" + note + missing.join(" · "));
 }
 

@@ -25,9 +25,15 @@ const server = (...args: string[]) => git("--git-dir", "remote.git", ...args);
 const history = () => openHistory("origin", cwd, async () => {});
 const deployment = (id = 42) => repo + "/actions/runs/" + id + "/attempts/1";
 function gh(...args: string[]) {
+  return actions({ sha, metadata, artifact, log, ci: 123 }, args);
+}
+
+function actions({ sha, metadata, artifact, log, ci }: {
+  sha: string; metadata: Record<string, unknown>; artifact: object; log: string; ci: number;
+}, args: string[]) {
   if (args[0] === "api") {
-    if (args[1].endsWith("/runs/123/attempts/1")) return JSON.stringify({
-      id: 123, run_attempt: 1, head_sha: sha, head_branch: "main", event: "push",
+    if (args[1].endsWith("/runs/" + ci + "/attempts/1")) return JSON.stringify({
+      id: ci, run_attempt: 1, head_sha: sha, head_branch: "main", event: "push",
       status: "completed", conclusion: "success", path: ".github/workflows/ci.yml",
     });
     if (!args[1].endsWith("/runs/" + metadata.id + "/attempts/1")) throw Error("No such attempt");
@@ -324,6 +330,8 @@ it("v1.2.0 pending: ship v1.2.1 from main → recover once without displacing th
   const wait = vi.fn(async () => {});
   await expect(publish(deployment(), cwd, gh, { wait })).rejects.toThrow(/GitHub publication.*3 attempts.*KZO-3.*v1\.2\.0/);
   expect(unavailable).toHaveBeenCalledTimes(3);
+  expect(description).toContain("GitHub publication failed after 3 attempts");
+  expect(writes).toEqual(["ticket"]);
   expect(wait.mock.calls).toEqual([[2000], [4000]]);
   const h = history();
   expect(h.read().confirmed.at(-1)).toMatchObject({ version, publication: "pending" });
@@ -358,18 +366,10 @@ it("v1.2.0 pending: ship v1.2.1 from main → recover once without displacing th
   await h.write({ op: "approve", ticket: fix.ticket, revision: 1, version: fix.version, base: version, sha: hotfix, approval });
   const receipt = { ...artifact, ...result, approval, sha: hotfix, deployedSha: hotfix, deployment: deployment(43),
     history: h.inspect().head, ci };
-  const fixGh = (...args: string[]) => {
-    if (args[0] === "api" && args[1].endsWith("/runs/124/attempts/1")) {
-      return JSON.stringify({ ...JSON.parse(gh("api", "/runs/123/attempts/1")), id: 124, head_sha: hotfix });
-    }
-    if (args[0] === "api" && args[1].endsWith("/runs/43/attempts/1")) {
-      return JSON.stringify({ ...metadata, id: 43, head_sha: candidate });
-    }
-    if (args[1] === "view") return log.replaceAll(sha, hotfix);
-    if (args[1] !== "download") throw Error("Unexpected GitHub command");
-    writeFileSync(join(args[args.indexOf("--dir") + 1], "deployment.json"), JSON.stringify(receipt));
-    return "";
-  };
+  const fixGh = (...args: string[]) => actions({
+    sha: hotfix, metadata: { ...metadata, id: 43, head_sha: candidate },
+    artifact: receipt, log: log.replaceAll(sha, hotfix), ci: 124,
+  }, args);
   let latest = "";
   let fixRelease: object | undefined;
   vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
@@ -396,7 +396,8 @@ it("v1.2.0 pending: ship v1.2.1 from main → recover once without displacing th
   expect(server("ls-tree", "--name-only", latest)).not.toContain("unfinished");
   await recover();
   await recover();
-  expect(writes).toEqual(["release", "ticket"]);
+  expect(writes).toEqual(["ticket", "release", "ticket"]);
+  expect(description).toContain("Publication recovered");
   expect(release).toMatchObject({ make_latest: "false", tag_name: version, target_commitish: sha });
   expect(latest).toBe("v1.2.1");
   expect(server("rev-parse", latest)).toBe(hotfix);
@@ -417,4 +418,28 @@ it("interrupted ticket update: partial links and lost response → retain each l
   expect(writes).toEqual(["release", "ticket"]);
   expect(description.split(url)).toHaveLength(2);
   expect(description).toContain("Publication recovered");
+});
+
+it("GitHub CLI timeout: retry verification → publish once", async () => {
+  const cli = vi.fn(gh).mockImplementationOnce(() => {
+    throw Object.assign(Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT", stderr: "" });
+  });
+  const wait = vi.fn(async () => {});
+  await publish(deployment(), cwd, cli, { wait });
+  expect(wait).toHaveBeenCalledTimes(1);
+  expect(writes).toEqual(["release", "ticket"]);
+  expect(description).toContain("Publication recovered");
+});
+
+it("conflicting Linear evidence: recover → preserve ticket and publication unchanged", async () => {
+  const result = await run();
+  const refs = server("show-ref");
+  const original = description;
+  for (const link of [result.url, result.manifest, result.deployment]) {
+    description = original.replace(link, link + "-wrong");
+    await expect(recover()).rejects.toThrow(/Conflicting Linear/);
+    expect(description).toBe(original.replace(link, link + "-wrong"));
+  }
+  expect(writes).toEqual(["release", "ticket"]);
+  expect(server("show-ref")).toBe(refs);
 });
