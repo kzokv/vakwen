@@ -1,0 +1,95 @@
+import { successfulAttempt, verifyDeployment } from "./deployment-evidence.mts";
+import { gh, githubRelease } from "./github-release.mts";
+import { openHistory } from "./history.mts";
+import type { Manifest } from "./ledger.mts";
+import { releaseTicket } from "./linear.mts";
+
+const repo = "https://github.com/kzokv/vakwen";
+const issue = (id: string) => `[${id}](https://linear.app/kzokv/issue/${id})`;
+
+function publication(history: ReturnType<typeof openHistory>, record: Manifest) {
+  // Pin the first confirmation, even after later acknowledgments and deployments.
+  const { head, ledger } = history.inspect();
+  const { sha, version, ticket, deployment, notes, work, promotion } = record;
+  const index = ledger.entries.findIndex(({ request }) => request.op === "confirm" && request.sha === sha);
+  if (!head || index < 0) throw Error("Missing confirmed manifest");
+  const commits = history.commits(head);
+  if (commits.length !== ledger.entries.length) throw Error("Ambiguous release history");
+  const manifest = `${repo}/blob/${commits[index]}/history.json`;
+  const url = `${repo}/releases/tag/${version}`;
+  const body = promotion ? [
+    notes, "## Release evidence", `[Commit ${sha}](${repo}/commit/${sha}) · [Manifest](${manifest}) · [Deployment](${deployment})`,
+    `[PR #${promotion.pull}](${repo}/pull/${promotion.pull}) · Release ticket ${issue(ticket)}`,
+    "Work tickets — " + work.map(issue).join(", "),
+  ].join("\n\n") : notes;
+  return { name: "Vakwen " + version, body, latest: ledger.confirmed.at(-1)?.sha === sha,
+    report: { version, sha, ticket, deployment, manifest, url } };
+}
+
+async function checkRelease(expected: ReturnType<typeof publication>, create: boolean) {
+  const { name, body, latest, report: { version, sha } } = expected;
+  let release = await githubRelease(version);
+  if (!release && create) {
+    await githubRelease(version, { name, body, tag_name: version, target_commitish: sha,
+      draft: false, prerelease: false, make_latest: latest ? "true" : "false" });
+    release = await githubRelease(version);
+  }
+  if (!release || release.name !== name || release.body !== body) throw Error("Missing or conflicting GitHub Release " + version);
+}
+
+export async function publish(deployment: string, cwd?: string, cli = gh) {
+  const history = openHistory("origin", cwd);
+  const { record, evidence } = verifyDeployment(history, deployment, cli);
+  const { sha, ticket, revision, promotion } = record;
+  if (!promotion) throw Error("Missing promotion");
+  const confirmed = record.status === "confirmed" ? record : await history.write({
+    op: "confirm", ticket, revision, sha, deployment, evidence, outcome: "success",
+  });
+  if (confirmed.status !== "confirmed" || !confirmed.evidence) throw Error("Missing production confirmation");
+  const expected = publication(history, confirmed);
+  await checkRelease(expected, confirmed.publication === "pending");
+  await history.write({ op: "publish", sha });
+
+  const tracker = releaseTicket(promotion.issueId, "", "");
+  const linear = await tracker.ticket(false);
+  if (linear.identifier !== ticket) throw Error("Conflicting Linear release ticket");
+  const { url, manifest, version } = expected.report;
+  if (![url, manifest, confirmed.deployment].every(link => linear.description.includes(link))) {
+    const links = `[Vakwen ${version}](${url}) · [Manifest](${manifest}) · [Deployment](${confirmed.deployment})`;
+    await tracker.update(linear.description + "\n\n" + links);
+  }
+  return expected.report;
+}
+
+export async function verify(version?: string, cwd?: string, cli = gh) {
+  const history = openHistory("origin", cwd);
+  const records = history.read().confirmed;
+  const record = version === undefined ? records.at(-1) : records.find(r => r.version === version);
+  if (!record) throw Error("Missing confirmed release");
+  if (record.baseline) {
+    if (successfulAttempt(record.deployment, cli).sha !== record.sha || history.tree(record.sha) !== record.tree) {
+      throw Error("Baseline deployment mismatch");
+    }
+  } else {
+    const checked = verifyDeployment(history, record.deployment, cli);
+    if (checked.record.sha !== record.sha) throw Error("Manifest deployment mismatch");
+  }
+  const expected = publication(history, record);
+  await checkRelease(expected, false);
+  if (record.publication !== "published") throw Error("Publication acknowledgment pending");
+  return expected.report;
+}
+
+if (import.meta.main) {
+  try {
+    const [op, target] = process.argv.slice(2);
+    if (!/^(?:git@github\.com:|https:\/\/github\.com\/)kzokv\/vakwen(?:\.git)?$/.test(openHistory("origin").remote)) {
+      throw Error("Expected the Vakwen origin");
+    }
+    if (op !== "verify" && !(op === "publish" && target)) throw Error("Expected verify [version] or publish <attempt URL>");
+    console.log(JSON.stringify(await (op === "verify" ? verify(target) : publish(target)), null, 2));
+  } catch (error) {
+    console.error(error instanceof Error && !("status" in error) ? error.message : "Cannot verify Git or Actions evidence");
+    process.exitCode = 1;
+  }
+}

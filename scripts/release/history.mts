@@ -48,6 +48,9 @@ export function openHistory(name: string, cwd?: string, beforeTag?: BaselineChec
     remote,
     inspect: () => snapshot(remote, git),
     read: () => snapshot(remote, git).ledger,
+    commits: (head: string) => git(["rev-list", "--first-parent", "--reverse", head]).split("\n"),
+    migration: (sha: string) => git(["ls-tree", "--name-only", sha + ":db/migrations"]).split("\n")
+      .filter(name => /^[0-9]{3}_[\w.-]+\.sql$/.test(name)).sort().at(-1),
     tree: (sha: string) => git(["rev-parse", sha + "^{tree}"]),
     write: (value: unknown) => store(remote, git, command.parse(value), beforeTag),
   };

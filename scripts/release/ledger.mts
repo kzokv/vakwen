@@ -36,7 +36,13 @@ const reserve = z.strictObject({
   work: z.array(ticket), impacts: z.array(text), baseline: baselineEvidence.optional(), override: version.optional(),
 });
 const approve = z.strictObject({ op: z.literal("approve"), ticket, revision, version, base: version.nullable(), sha, approval: text });
+export const productionEvidence = z.strictObject({
+  history: sha, deployedSha: sha, verifiedMigration: z.string().regex(/^[0-9]{3}_[\w.-]+\.sql$/),
+  api: z.literal("healthy"), web: z.literal("healthy"),
+  ci: z.strictObject({ run: z.string().regex(/^[1-9]\d*$/), attempt: positiveInteger }),
+});
 const confirm = z.strictObject({
+  evidence: productionEvidence.optional(),
   op: z.literal("confirm"), ticket, revision, sha, outcome: z.enum(["success", "failure"]), deployment: text,
 });
 const publish = z.strictObject({ op: z.literal("publish"), sha });
@@ -47,7 +53,7 @@ type Command = z.infer<typeof command>;
 const proposal = reserve.omit({ op: true }).strip();
 export type Reservation = z.infer<typeof proposal> & { version: string };
 type Approved = Reservation & { sha: string; approval: string };
-type Manifest = Approved & { status: "confirmed"; deployment: string; publication: "pending" | "published" };
+export type Manifest = Approved & { evidence?: z.infer<typeof productionEvidence>; status: "confirmed"; deployment: string; publication: "pending" | "published" };
 type RecordState = (Reservation & { status: "reserved" }) | (Approved & { status: "approved" }) | Manifest;
 
 // The event stream stores the allocated version as well as the request, so a
@@ -147,7 +153,10 @@ export class Ledger {
         return { record: existing, changed: false };
       }
       if (existing.baseline && existing.baseline.deployment !== request.deployment) throw Error("Deployment mismatch");
-      result = { ...existing, status: "confirmed", deployment: request.deployment, publication: "pending" };
+      if (request.evidence && (!existing.promotion || request.evidence.deployedSha !== request.sha ||
+          !deploymentAttempt.test(request.deployment))) throw Error("Mismatched production evidence");
+      result = { ...existing, status: "confirmed", deployment: request.deployment, publication: "pending",
+        ...(request.evidence && { evidence: request.evidence }) };
       this.confirmed.push(result);
     } else {
       if (existing?.status !== "confirmed") throw Error("Publication requires confirmed deployment");

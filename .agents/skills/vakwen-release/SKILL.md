@@ -1,6 +1,6 @@
 ---
 name: vakwen-release
-description: Review Vakwen release readiness without writes. On explicit request prepare a dev-to-main proposal or the one-time v1.0.0 baseline.
+description: Review Vakwen release readiness or verify a published version without writes. On explicit request prepare a dev-to-main proposal or the one-time v1.0.0 baseline.
 ---
 
 # review
@@ -87,3 +87,9 @@ Only an explicit request to prepare a live promotion authorizes ticket, reservat
 2. Follow the [promotion runbook](../../../scripts/release/README.md#promotion-preparation). Supply a user-facing summary for each assessed change. Pass an override only when the maintainer explicitly selects it. Use the same command for retries. Never create a second ticket or draft by hand.
 3. Report the ticket, PR, recommended and reserved versions, rationale, user notes, operational risks, tree and snapshot. Run the pinned check again before handing off for personal review and merge in GitHub. Surface failing PR gates separately. A valid snapshot alone grants no approval.
 4. After any change, including a hotfix, stop and refresh the review. Return the PR to draft before revising. Obtain fresh maintainer review of the new snapshot.
+
+# verify
+
+For `$vakwen-release verify [version]`, follow [Verify a release](../../../scripts/release/README.md#verify-a-release). Run `node scripts/release/publication.mts verify` from the trusted checkout. Pass the optional canonical version as one argument. Default to the latest confirmed deployment, including pending publication. Use read-only credentials.
+
+Report the exact version, SHA, ticket, deployment, manifest and release links on success. If verification fails, identify the discrepancy or missing evidence and stop. Never run the publication command, edit Linear, move tags, deploy or repair history during verification.
