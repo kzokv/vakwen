@@ -77,7 +77,6 @@ Services:
 Environments:
   local                  Local Docker stack (docker-compose.local.yml)
   dev                    Dev deployment (docker-compose.dev.yml)
-  production             Production deployment (docker-compose.prod.yml)
 
 Options:
   -h, --help             Show this help message and exit
@@ -87,7 +86,6 @@ Options:
 Examples:
   ${SCRIPT_PATH} -e local web
   ${SCRIPT_PATH} -e dev --with-deps api
-  ${SCRIPT_PATH} -e production api
 
 Exit codes:
   0  Service redeployed and healthy
@@ -117,10 +115,7 @@ configure_environment() {
       COMPOSE_PROJECT="vakwen-dev"
       ;;
     production)
-      COMPOSE_FILE="$REPO_ROOT/infra/docker/docker-compose.prod.yml"
-      ENV_FILE="$REPO_ROOT/infra/docker/.env.prod"
-      STACK_PREFIX="vakwen-prod"
-      COMPOSE_PROJECT="vakwen-prod"
+      error_and_help "Use deploy.yml for an approved whole-product production retry"
       ;;
     *)
       error_and_help "Unsupported environment: $ENVIRONMENT"

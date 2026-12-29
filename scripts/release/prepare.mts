@@ -57,7 +57,7 @@ export async function prepare(value: unknown, cwd?: string) {
 
   const login = await operator();
   const labels = primaryLabels(review);
-  const previous = ledger.confirmed.filter(r => r.promotion).at(-1) ?? ledger.confirmed[0];
+  const previous = ledger.confirmed.filter(r => r.promotion && !r.promotion.hotfixBranch).at(-1) ?? ledger.confirmed[0];
   const issueId = promotionId(previous.sha);
   const marker = promotionMarker(issueId);
   let pull = await findPull(review, marker);

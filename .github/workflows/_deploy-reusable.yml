@@ -6,6 +6,9 @@ on:
       environment:
         required: true
         type: string
+      ci_run:
+        type: string
+        required: false
       deploy_branch:
         required: true
         type: string
@@ -17,6 +20,8 @@ on:
         required: true
         type: string
     secrets:
+      RELEASE_HISTORY_TOKEN:
+        required: false
       CF_ACCESS_CLIENT_ID:
         required: true
       CF_ACCESS_CLIENT_SECRET:
@@ -43,8 +48,6 @@ on:
       CF_ACCOUNT_ID:
         required: false
 
-permissions: {}
-
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -58,9 +61,58 @@ jobs:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
       DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
       DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
     steps:
+      - name: Require trusted verifier pin
+        if: inputs.environment == 'production'
+        env:
+          PIN: ${{ vars.RELEASE_VERIFIER_SHA }}
+        run: |
+          [[ "$PIN" =~ ^[a-f0-9]{40}$ ]]
+          echo "VERIFIER_SHA=$PIN" >> "$GITHUB_ENV"
+      - name: Check out trusted verifier
+        if: inputs.environment == 'production'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ vars.RELEASE_VERIFIER_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        if: inputs.environment == 'production'
+        with:
+          node-version-file: .node-version
+      - name: Install release verifier dependencies
+        if: inputs.environment == 'production'
+        run: npm ci --ignore-scripts --no-audit
+      # Keep this in the deploy job so "re-run failed jobs" also revalidates.
+      - name: Verify production merge and persist approval
+        id: approval
+        if: inputs.environment == 'production'
+        env:
+          RELEASE_HISTORY_TOKEN: ${{ secrets.RELEASE_HISTORY_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_MAINTAINER: ${{ vars.RELEASE_MAINTAINER }}
+          PRODUCTION_CI_RUN: ${{ inputs.ci_run }}
+        run: |
+          set -euo pipefail
+          test "$DEPLOY_BRANCH" = main
+          test "$(git rev-parse HEAD)" = "$VERIFIER_SHA"
+          test -n "$RELEASE_HISTORY_TOKEN"
+          export GIT_ASKPASS="$RUNNER_TEMP/history-askpass"
+          cat > "$GIT_ASKPASS" <<'ASKPASS'
+          #!/bin/sh
+          case "$1" in
+            Username*) echo x-access-token ;;
+            Password*) printf '%s\n' "$RELEASE_HISTORY_TOKEN" ;;
+            *) exit 1 ;;
+          esac
+          ASKPASS
+          chmod 700 "$GIT_ASKPASS"
+          trap 'rm -f "$GIT_ASKPASS"' EXIT
+          git config user.name "Vakwen Release"
+          git config user.email "release@users.noreply.github.com"
+          node scripts/release/production.mts authorize
+
       - name: Install WARP
         run: |
           set -euo pipefail
@@ -127,6 +179,8 @@ jobs:
           exit 1
 
       - name: Install SSH materials
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           set -euo pipefail
           install -d -m 700 ~/.ssh
@@ -197,8 +251,27 @@ jobs:
           REMOTE
 
       - name: Run remote deploy
+        env:
+          RELEASE_HISTORY: ${{ steps.approval.outputs.history }}
         run: |
           set -euo pipefail
+          script="$DEPLOY_PATH/infra/scripts/deploy.sh"
+          case "$DEPLOY_ENVIRONMENT" in
+            production)
+              [[ "$RELEASE_HISTORY" =~ ^[a-f0-9]{40}$ ]]
+              [[ "$DEPLOY_SHA" =~ ^[a-f0-9]{40}$ ]]
+              test "$DEPLOY_BRANCH" = main
+              # Run the pinned script with the host path as $0. Do not edit
+              # the previous checkout, which is needed for rollback.
+              input=infra/scripts/deploy.sh
+              command="RELEASE_HISTORY='$RELEASE_HISTORY' bash -c \"\$(cat)\" '$script'"
+              ;;
+            dev)
+              input=/dev/null
+              command="bash '$script'"
+              ;;
+            *) exit 1 ;;
+          esac
           ssh -i ~/.ssh/id_ed25519 \
             -o BatchMode=yes \
             -o ConnectTimeout=30 \
@@ -208,7 +281,18 @@ jobs:
             -o ServerAliveCountMax=6 \
             -o StrictHostKeyChecking=yes \
             "$DEPLOY_USER@$DEPLOY_HOST" \
-            "bash '$DEPLOY_PATH/infra/scripts/deploy.sh' --environment '$DEPLOY_ENVIRONMENT' --branch '$DEPLOY_BRANCH' -t '$DEPLOY_IMAGE_TAG' '$DEPLOY_SHA'"
+            "$command --environment '$DEPLOY_ENVIRONMENT' --branch '$DEPLOY_BRANCH' -t '$DEPLOY_IMAGE_TAG' '$DEPLOY_SHA'" < "$input" | tee "$RUNNER_TEMP/deploy.log"
+          if [ "$DEPLOY_ENVIRONMENT" = production ]; then
+            node scripts/release/production.mts record < "$RUNNER_TEMP/deploy.log"
+          fi
+
+      - name: Preserve production deployment evidence
+        if: inputs.environment == 'production'
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-deployment-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deployment.json
+          if-no-files-found: error
 
       - name: Remote Docker disk diagnostics after deploy
         if: success()

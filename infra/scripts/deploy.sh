@@ -204,17 +204,17 @@ Usage: ${SCRIPT_PATH} [OPTIONS] [DEPLOY_SHA]
 Options:
   -h, --help                   Show this help message and exit (optional)
   -e, --environment ENV        Deploy environment: production or dev (optional, default: production)
-  -b, --branch BRANCH          Deploy from this branch; local branch is reset to remote tip when DEPLOY_SHA is omitted (optional, default: main)
-  -s, --select-branch          Select deploy branch from numbered local/remote list (optional)
+  -b, --branch BRANCH          Deploy from this branch; only dev may omit DEPLOY_SHA (optional, default: main)
+  -s, --select-branch          Dev only. Select deploy branch from numbered local/remote list (optional)
   -t, --image-tag TAG          Use this tag for all app images in the selected environment (optional, default: short deployed SHA)
-  -f, --force                  Allow deploy with uncommitted changes (optional)
-  DEPLOY_SHA                   CI-tested commit SHA to deploy from the target branch (optional)
+  -f, --force                  Dev only. Allow deploy with uncommitted changes (optional)
+  DEPLOY_SHA                   CI-tested commit SHA (required in production)
 
 Requirements:
   - Clean git working tree in the vakwen repo (unless --force is used)
   - Docker and docker compose available on PATH
   - Configured env file for the selected environment
-  - Branch-based deploys follow the selected remote branch tip when DEPLOY_SHA is omitted
+  - Production requires the gated workflow, clean main checkout and pinned approval
 
 Exit codes:
   0  Successful deployment
@@ -822,10 +822,38 @@ restore_explicit_runtime_tag_on_failed_pre_migration_exit() {
   restore_explicit_runtime_tag_from_rollback_images
 }
 
+# The protected journal is the handoff from the workflow. Refuse direct
+# production runs, including attempts to replay a superseded approval.
+verify_production_approval() {
+  if [ "$BRANCH_NAME" != main ] || [ "$SELECT_BRANCH" = true ] || [ "$FORCE" = true ] ||
+     [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] || [[ ! "${RELEASE_HISTORY:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    error_and_help "Production requires the approved main SHA from deploy.yml"
+  fi
+  git fetch --quiet --no-tags origin refs/heads/release-history
+  test "$(git rev-parse FETCH_HEAD)" = "$RELEASE_HISTORY"
+  test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$DEPLOY_SHA"
+  git show "$RELEASE_HISTORY:history.json" | python3 -c '
+import json, sys
+events = [entry["request"] for entry in json.load(sys.stdin)]
+sha = sys.argv[1]
+approval, = [e for e in events if e["op"] == "approve" and e["sha"] == sha]
+latest = [e for e in events if e["op"] == "confirm"][-1]
+proposal = [e for e in events if e["op"] == "reserve" and e["ticket"] == approval["ticket"]][-1]
+if (proposal["revision"] != approval["revision"] or
+    latest["sha"] not in (sha, proposal["promotion"]["review"]["main"]) or
+    json.loads(approval["approval"])["sha"] != sha):
+    sys.exit("Stale production approval")
+' "$DEPLOY_SHA"
+}
+
 parse_args "$@"
 configure_environment
 
 cd "$REPO_ROOT"
+
+if [ "$ENVIRONMENT" = production ]; then
+  verify_production_approval
+fi
 
 if [ "$SELECT_BRANCH" = true ] && [ "$BRANCH_SPECIFIED" = true ]; then
   error_and_help "Use either --branch or --select-branch, not both"
@@ -857,6 +885,9 @@ preserve_rollback_images "$ROLLBACK_IMAGE_TAG"
 
 phase_start "Checkout"
 checkout_deploy_ref "$BRANCH_NAME" "$DEPLOY_SHA" "$BRANCH_REMOTE"
+if [ "$ENVIRONMENT" = production ]; then
+  test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+fi
 if [ -n "$IMAGE_TAG_EXPLICIT" ]; then
   IMAGE_TAG="$IMAGE_TAG_EXPLICIT"
   log "Using explicit image tag: $IMAGE_TAG"
@@ -948,6 +979,11 @@ fi
 # recorded in schema_migrations.  Catches silent skips (stale image, cache hit
 # on an already-applied name, or a swallowed error).
 latest_migration="$(find "$REPO_ROOT/db/migrations" -maxdepth 1 -name '[0-9][0-9][0-9]_*.sql' -type f -exec basename {} \; | sort | tail -1)"
+if [ "$ENVIRONMENT" = production ] && [ -z "$latest_migration" ]; then
+  log "ERROR: Cannot verify production migration"
+  rollback
+  exit 1
+fi
 if [ -n "$latest_migration" ]; then
   applied_check="$(docker exec "$POSTGRES_CONTAINER" \
     psql -U "${POSTGRES_USER:-vakwen}" -d "${POSTGRES_DB:-vakwen}" -Atqc \
@@ -1006,6 +1042,18 @@ if [ "$API_HEALTHY" = false ] || [ "$WEB_HEALTHY" = false ]; then
   exit 1
 fi
 
+if [ "$ENVIRONMENT" = production ]; then
+  for service in "$API_CONTAINER" "$WEB_CONTAINER"; do
+    image="$(docker inspect --format '{{.Image}}' "$service")"
+    revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
+    if [ "$revision" != "$DEPLOY_SHA" ]; then
+      log "ERROR: $service does not match the approved SHA"
+      rollback
+      exit 1
+    fi
+  done
+fi
+
 phase_start "Cleanup"
 cleanup_old_images
 phase_done
@@ -1020,3 +1068,8 @@ log "Duration:    ${DEPLOY_ELAPSED}s"
 log "Log:         $DEPLOY_LOG_FILE"
 echo ""
 dc ps
+
+if [ "$ENVIRONMENT" = production ]; then
+  test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+  printf 'VAKWEN_DEPLOYMENT %s %s api=healthy web=healthy\n' "$DEPLOY_SHA" "$latest_migration"
+fi
