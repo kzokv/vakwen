@@ -84,7 +84,7 @@ export async function prepare(value: unknown, cwd?: string) {
   await verifyCI(review, branch);
 
   const login = await operator();
-  const labels = "op" in review || urgent ? ["bug"] : primaryLabels(review);
+  const labels = urgent ? ["bug"] : primaryLabels(review);
   const previous = ledger.confirmed.filter(r => r.promotion && !r.promotion.hotfixBranch).at(-1) ?? ledger.confirmed[0];
   const issueId = promotionId(urgent ? branch + ":" + review.main : previous.sha);
   const marker = promotionMarker(issueId);

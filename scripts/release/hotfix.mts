@@ -52,12 +52,13 @@ export async function synchronize(version: string, cwd?: string) {
   ].join("\n");
   const existing = await findSync(branch);
   if (existing && !existing.body.startsWith(marker + "\n")) throw Error("Unexpected synchronization PR");
-  if (existing?.state === "closed") {
-    if (!existing.merged_at) throw Error("Reconcile the closed synchronization PR");
-    return { status: "merged", pull: existing.number, reviewRequired };
-  }
   const dev = tip("dev");
   if (!dev) throw Error("Missing dev branch");
+  if (existing?.state === "closed") {
+    if (!existing.merged_at) throw Error("Reconcile the closed synchronization PR");
+    if (git("merge-base", dev, sha) !== sha) throw Error("Merged sync lacks deployed ancestry on dev");
+    return { status: "merged", pull: existing.number, reviewRequired };
+  }
   if (!existing && git("merge-base", dev, sha) === sha) return { status: "included", reviewRequired };
   const head = tip(branch);
   if ((head && head !== sha) || (existing && (existing.head.sha !== sha || existing.base.sha !== dev || !head))) {

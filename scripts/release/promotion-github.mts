@@ -32,7 +32,10 @@ export async function verifyCI(review: Pick<Review, "operations" | "candidate">,
 }
 
 export async function findPull(review: Pick<Review, "main" | "candidate">, marker: string, branch = "dev"): Promise<Pull | undefined> {
-  const [pull] = z.array(pullSchema).max(1).parse(await github(repo + "/pulls?state=open&base=main&head=kzokv:" + encodeURIComponent(branch)));
+  const state = branch === "dev" ? "open" : "all";
+  const results = await github(repo + "/pulls?state=" + state + "&base=main&head=kzokv:" + encodeURIComponent(branch));
+  const [pull] = z.array(z.union([pullSchema, z.object({ state: z.literal("closed") })])).max(1).parse(results);
+  if (pull?.state === "closed") throw Error("Reconcile the closed hotfix PR before preparing again");
   if (pull && (pull.head.ref !== branch || pull.base.ref !== "main" || pull.head.sha !== review.candidate || pull.base.sha !== review.main ||
       !pull.body.startsWith(marker + "\n"))) throw Error(`Unexpected or stale ${branch}-to-main PR`);
   return pull;

@@ -18,7 +18,7 @@ export function promotionId(previous: string) {
 
 export const promotionMarker = (id: string) => `<!-- vakwen-promotion:${id} -->`;
 
-export function primaryLabels(review: Review) {
+export function primaryLabels(review: { changes: Pick<Review["changes"][number], "impact" | "label">[] }) {
   return [...new Set(review.changes.map(c =>
     c.label ?? (["fix", "correction"].includes(c.impact) ? "bug" : "enhancement")))];
 }

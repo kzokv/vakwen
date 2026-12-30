@@ -259,3 +259,23 @@ it("conflicting dev edits: prepare synchronization → report conflict and prese
   expect(server("rev-parse", "main")).toBe(deployed);
   expect(pulls).toHaveLength(2);
 });
+
+it("merged sync without deployed ancestry: replay → require reconciliation", async () => {
+  await ship();
+  await sync();
+  pulls[1].state = "closed";
+  pulls[1].merged_at = "2099-01-02T00:00:00Z";
+  await expect(sync()).rejects.toThrow(/ancestry/);
+  expect(pulls).toHaveLength(2);
+});
+
+it("lost hotfix draft response: closed before reservation → do not replace the draft", async () => {
+  await repair();
+  lost = "main";
+  await expect(run(input())).rejects.toThrow(/lost response/);
+  lost = "";
+  pulls[0].state = "closed";
+  await expect(run(input())).rejects.toThrow(/closed hotfix/);
+  expect(pulls).toHaveLength(1);
+  expect(tickets.size).toBe(1);
+});
