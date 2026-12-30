@@ -51,7 +51,7 @@ function logLine(line: string) {
 
 // gh can lose the step label for historical attempts. Only the pinned attempt's
 // unique remote step can supply the summary and any later health receipt.
-export function deploymentLines(log: string, metadata: unknown, jobs: () => unknown) {
+export function deploymentSummary(log: string, metadata: unknown, jobs: () => unknown) {
   const lines = log.split(/\r?\n/).map(logLine);
   const summaries = lines.filter(line => line.text === marker);
   const [summary] = summaries;
@@ -59,36 +59,31 @@ export function deploymentLines(log: string, metadata: unknown, jobs: () => unkn
       lines.filter(line => line.job === summary.job && line.text.startsWith("SHA:")).length !== 1) {
     throw Error("Missing or ambiguous production deployment summary");
   }
-  if (summary.step === remoteStep) {
-    return lines.filter(line => line.job === summary.job && line.step === remoteStep).map(line => line.text);
-  }
-  if (summary.step !== "UNKNOWN STEP" || summary.job !== jobName) throw Error("Untrusted deployment log");
-  const step = remoteWindow(metadata, jobs());
   const start = lines.indexOf(summary);
-  const evidence = lines.slice(start, start + 5);
-  for (const [index, line] of lines.entries()) {
-    if (!line.text.startsWith("VAKWEN_DEPLOYMENT ")) continue;
-    if (index < start + 5) throw Error("Premature deployment receipt");
-    evidence.push(line);
-  }
-  let previous = step.started_at;
-  for (const line of evidence) {
-    const at = timestamp.parse(line.time);
-    if (line.job !== jobName || line.step !== summary.step || at < previous || at >= step.completed_at) {
-      throw Error("Deployment evidence outside remote step");
-    }
-    previous = at;
-  }
-  return evidence.map(line => line.text);
-}
+  const fields = lines.slice(start, start + 5);
+  const [, environment, tag, branch, revision] = fields.map(line => line.text);
+  // The workflow_run wrapper SHA can differ from the actual deployed SHA.
+  const sha = revision?.match(/^SHA:\s+([0-9a-f]{40})$/)?.[1];
+  if (!/^Environment:\s+production$/.test(environment) || !/^Tag:\s+\S+$/.test(tag) ||
+      !/^Branch:\s+main$/.test(branch) || !sha) throw Error("Invalid production deployment summary");
 
-// The workflow_run wrapper SHA can differ from the actual deployed SHA.
-export function deployedCommit(lines: string[]) {
-  const start = lines.indexOf(marker);
-  const sha = lines[start + 4]?.match(/^SHA:\s+([0-9a-f]{40})$/)?.[1];
-  if (start < 0 || !/^Environment:\s+production$/.test(lines[start + 1]) ||
-      !/^Tag:\s+\S+$/.test(lines[start + 2]) || !/^Branch:\s+main$/.test(lines[start + 3]) || !sha) {
-    throw Error("Missing or ambiguous production deployment summary");
+  const receipts = lines.filter(line => /^VAKWEN_DEPLOYMENT\b/.test(line.text));
+  if (receipts.length > 1 || (receipts.length && lines.indexOf(receipts[0]) < start + fields.length)) {
+    throw Error("Ambiguous deployment receipt");
   }
-  return sha;
+  const evidence = [...fields, ...receipts];
+  if (evidence.some(line => line.job !== summary.job || line.step !== summary.step)) {
+    throw Error("Mixed deployment sources");
+  }
+  if (summary.step !== remoteStep) {
+    if (summary.step !== "UNKNOWN STEP" || summary.job !== jobName) throw Error("Untrusted deployment log");
+    const step = remoteWindow(metadata, jobs());
+    let previous = step.started_at;
+    for (const line of evidence) {
+      const at = timestamp.parse(line.time);
+      if (at < previous || at >= step.completed_at) throw Error("Deployment evidence outside remote step");
+      previous = at;
+    }
+  }
+  return { sha, health: receipts[0]?.text };
 }

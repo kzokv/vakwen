@@ -255,8 +255,10 @@ it("historical attempt: require unique successful job, step and summary → reje
   const receipt = "VAKWEN_DEPLOYMENT " + sha + " 001_initial.sql api=healthy web=healthy";
   const loggedReceipt = "\ndeploy / deploy\tUNKNOWN STEP\t2026-12-19T05:23:04Z " + receipt;
   data.log = log + loggedReceipt;
-  expect(successfulAttempt(runUrl, historicalCli(data)).lines.at(-1)).toBe(receipt);
+  expect(successfulAttempt(runUrl, historicalCli(data)).observed).toMatchObject({ deployedSha: sha });
   for (const invalid of ["", log + loggedReceipt.replace("05:23:04", "05:24:02"),
+    log + loggedReceipt + loggedReceipt, log + loggedReceipt.replace(sha, other),
+    log + loggedReceipt.replace("api=healthy", "api=failed"),
     log.replace("deploy / deploy", "other"), log.replaceAll("UNKNOWN STEP", "unrelated"),
     log.replace("05:23:02", "05:07:59"), log.replace("05:23:02", "invalid"), log.replace("production", "dev"),
     log.replace("main", "dev"), log.replace(sha, sha.slice(0, 8)), log + "\n" + log,
