@@ -1,6 +1,8 @@
 # Vakwen release history
 
-This is the storage layer for [ADR-0004](../../docs/003-adr/0004-production-release-approval.md). It does not approve promotions, deploy, contact Linear or publish GitHub Releases. The trusted caller must verify the maintainer's approval, exact commit, CI and successful production evidence before recording those facts. For the baseline, separately verify the running SHA and explicit approval of the notes and SHA. Never deploy just to create the baseline.
+Start with the [activation checklist, operator settings and rehearsal evidence](rollout.md).
+
+The history command is the storage layer for [ADR-0004](../../docs/003-adr/0004-production-release-approval.md). It does not approve promotions, deploy, contact Linear or publish GitHub Releases. The trusted caller must verify the maintainer's approval, exact commit, CI and successful production evidence before recording those facts. For the baseline, separately verify the running SHA and explicit approval of the notes and SHA. Never deploy just to create the baseline.
 
 ## Read-only review
 
