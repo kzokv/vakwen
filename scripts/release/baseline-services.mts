@@ -1,25 +1,18 @@
-import { baselineReleaseName, deployedCommit, gh, githubRelease } from "./github-release.mts";
-export { deployedCommit } from "./github-release.mts";
+import { baselineReleaseName, gh, githubRelease } from "./github-release.mts";
+import { successfulAttempt } from "./deployment-evidence.mts";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { linear, releaseTicket, setting } from "./linear.mts";
 import { z } from "zod";
-import { baselineEvidence, deploymentAttempt } from "./ledger.mts";
+import { baselineEvidence } from "./ledger.mts";
 
 // One client-assigned Linear issue ID for this one-time operation, including
 // concurrent preparations and retries after an ambiguous create response.
 const issueId = "2d7db6d6-f0c9-4126-90b8-258e6e35af99";
 function readEvidence(): unknown {
   const deployment = setting("VAKWEN_DEPLOYMENT_URL");
-  const match = deploymentAttempt.exec(deployment);
-  if (!match) throw Error("Pin the production workflow run and attempt");
-  const [, run, attempt] = match;
-  const metadata = JSON.parse(gh("api", `repos/kzokv/vakwen/actions/runs/${run}/attempts/${attempt}`));
-  if (String(metadata.id) !== run || String(metadata.run_attempt) !== attempt ||
-      metadata.path !== ".github/workflows/deploy.yml" || metadata.status !== "completed" ||
-      metadata.conclusion !== "success") throw Error("Expected successful production workflow attempt");
-  const deployedSha = deployedCommit(gh("run", "view", run, "--repo", "kzokv/vakwen", "--attempt", attempt, "--log"));
+  const { sha: deployedSha } = successfulAttempt(deployment, gh);
   // Sample the running services last, immediately before returning to the tag writer.
   const reader = setting("VAKWEN_BASELINE_READER");
   if (!isAbsolute(reader)) throw Error("Expected an absolute evidence reader path");
@@ -32,7 +25,7 @@ function readEvidence(): unknown {
     challenge: z.literal(challenge), apiSha: z.string(), webSha: z.string(),
   }).parse(JSON.parse(output));
   return baselineEvidence.parse({
-    environment: "production", deployment, conclusion: metadata.conclusion, deployedSha,
+    environment: "production", deployment, conclusion: "success", deployedSha,
     apiSha: snapshot.apiSha, webSha: snapshot.webSha,
   });
 }
