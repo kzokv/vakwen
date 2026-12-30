@@ -26,3 +26,8 @@ it.each(["_deploy-reusable", "publish-release"])("%s: mint repository writer →
 it("weekly review: separate credentials → no release writer access", () => {
   expect(workflow("release-review")).not.toMatch(/RELEASE_WRITER|create-github-app-token|RELEASE_HISTORY_TOKEN/);
 });
+
+it("writer action: compare deployment and publication → use the same reviewed revision", () => {
+  const pin = (name: string) => workflow(name).match(/actions\/create-github-app-token@([0-9a-f]{40})\b/)?.[1];
+  expect(pin("_deploy-reusable")).toEqual(pin("publish-release"));
+});
