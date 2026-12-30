@@ -79,6 +79,22 @@ jobs:
           fi
       - name: Alert the release operator
         if: failure()
+        env:
+          ORIGINAL: ${{ inputs.deployment }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          echo "::error title=Release publication failed::Check the failed step and protected history. Recover only publication for the original deploy attempt. Do not redeploy or move tags."
-          echo "See [publication recovery](https://github.com/kzokv/vakwen/blob/$GITHUB_SHA/scripts/release/README.md#publication-recovery)." >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Release publication failed::Check the failed step and protected history. Recover only publication. Do not redeploy or move tags."
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            ORIGINAL="$repo/actions/runs/$RUN_ID/attempts/$ATTEMPT"
+          fi
+          {
+            echo "## Publication needs operator review"
+            echo "[Failed attempt]($repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT)"
+            if [[ "$ORIGINAL" =~ ^https://github\.com/kzokv/vakwen/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*$ ]]; then
+              echo "[Original deployment]($ORIGINAL)"
+            fi
+            echo "Check the receipt, release-history and tag. Keep production running. Never move tags."
+            echo "[Publication recovery]($repo/blob/$GITHUB_SHA/scripts/release/README.md#publication-recovery)"
+          } >> "$GITHUB_STEP_SUMMARY"

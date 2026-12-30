@@ -15,7 +15,7 @@ For system design details, see:
 - **Docker** and **Docker Compose** on the deployment host
 - **Git** (for production: repo cloned on the deploy host)
 - **Production**: Configured env file at `infra/docker/.env.prod` (see First-time setup)
-- **Production**: Clean git working tree for deploy (or use `--force`; see Deploy script options)
+- **Production**: Clean Git working tree required. Production rejects `--force`.
 
 ---
 
@@ -875,6 +875,8 @@ This repository uses two deployment lanes:
 - `dev` -> [`.github/workflows/deploy-dev.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy-dev.yml) -> GitHub Environment `dev`
 - `main` -> [`.github/workflows/deploy.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy.yml) -> GitHub Environment `production`
 
+Before the first tracked release complete the [activation checklist and isolated rehearsal](../../scripts/release/rollout.md). The Monday review reports in Actions and has no deployment authority.
+
 Expected promotion flow:
 
 1. Merge feature work into `dev`
@@ -1262,7 +1264,7 @@ If `ssh` prompts for a password instead of using the key:
 
 Both deploy workflows use the same hardened pattern:
 
-1. Wait for the `CI` workflow to succeed on the matching branch
+1. Validate the trigger and selected SHA. Automatic runs follow successful CI. Manual production dispatch requires successful push CI for that exact main SHA. Manual dev dispatch uses the selected non-main ref and dispatch SHA.
 2. Install the WARP client on the GitHub-hosted runner
 3. Write a root-only local WARP `mdm.xml` with:
    - `auth_client_id`
@@ -1282,7 +1284,7 @@ Current workflow triggers:
 Why the workflow passes both branch and SHA:
 
 - the deploy script validates that the target SHA is reachable from the branch being deployed
-- the workflow always deploys the exact CI-tested commit while still tagging the resulting images as `latest`
+- automatic runs use the CI-tested SHA and manual dev runs use the dispatch SHA. Both use the runtime image tag `latest`
 
 Jargon explained:
 
@@ -1313,7 +1315,7 @@ For human operators, evaluate **Access for Infrastructure** instead. Cloudflare 
 
 ## 5. Deployment Flow
 
-Deploys use the shared `infra/scripts/deploy.sh` entrypoint with an explicit `--environment` flag. The script selects the matching compose file and env file (`docker-compose.prod.yml` + `.env.prod` for production, `docker-compose.dev.yml` + `.env.dev` for dev), checks out the target ref, waits for backup-safe Postgres readiness, takes a pre-migration DB backup before any image builds, runs Docker disk preflight checks, builds app images, runs migrations, brings up services, runs health checks, and on failure performs an automatic rollback.
+Deploys use the shared `infra/scripts/deploy.sh` entrypoint with an explicit `--environment` flag. The script selects the matching compose file and env file (`docker-compose.prod.yml` + `.env.prod` for production, `docker-compose.dev.yml` + `.env.dev` for dev), checks out the target ref, waits for backup-safe Postgres readiness, attempts a pre-migration backup when Postgres is running, runs Docker disk preflight checks, builds app images, runs migrations, brings up services, runs health checks, and attempts rollback for migration or health-check failures.
 
 ### 5.1 Automated Dev Deploy
 
@@ -1378,7 +1380,7 @@ Option examples:
 
 - Docker and docker compose on PATH
 - `infra/docker/.env.prod` present and configured for production deploys, or `infra/docker/.env.dev` for dev deploys
-- Clean git working tree unless `--force` is used
+- Clean Git working tree. Only dev permits `--force`.
 
 **Exit codes:** `0` = success; `1` = validation or deployment failure (including after rollback).
 
@@ -1604,7 +1606,7 @@ Server-side Next.js route handlers (e.g. `app/api/profile/route.ts`) run inside 
 
 ### 9.1 Automatic rollback
 
-If the API or web health check fails after deploy, the script automatically rolls back: it restores the previous git branch and SHA, restores the pre-migration database backup, rebuilds images, and restarts containers. The rollback block uses `set +e` so partial failures do not abort the recovery.
+Migration and service health failures trigger a best-effort rollback. The script tries to restore the previous checkout and images and restart services. With healthy Postgres it looks for a dump in the configured and legacy backup directories. It can skip backup when Postgres is absent, skip restore when unhealthy, or log a restore failure and continue. A container restart does not prove database recovery. Check the actual backup selected, running image SHAs, service health, `schema_migrations` and affected financial records before another attempt.
 
 ### 9.2 Manual rollback
 
@@ -1618,18 +1620,9 @@ bash infra/scripts/deploy.sh --environment dev --branch dev <commit-sha>
 
 The script will checkout that SHA (if reachable from the current branch), use its short SHA as the image tag, and run the full deploy flow. To use a specific tag string for the images instead of the short SHA, pass `--image-tag <tag>` (the repo is still checked out and built from the current ref; only the tag label changes).
 
-**Edge case**: Manual rollback does not re-run migrations in reverse. If the failed deploy applied a migration, the automatic rollback restores the DB from the pre-migration backup. If automatic restore failed, restore manually from backups (see Database backup and Migration rollback below).
-
 ### 9.3 Database migration rollback
 
-Migrations are **not** automatically reversed by a code rollback. The deploy script takes a Postgres backup before every migration and restores it during automatic rollback. If automatic restore fails, restore manually from the state backup directory:
-
-```bash
-gunzip -c ~/.local/state/vakwen/production/backups/<latest>.sql.gz | docker exec -i vakwen-prod-postgres psql -U vakwen -d vakwen
-gunzip -c ~/.local/state/vakwen/dev/backups/<latest>.sql.gz | docker exec -i vakwen-dev-postgres psql -U vakwen -d vakwen
-```
-
-Replace `<latest>` with the appropriate backup filename (e.g. the pre-migration backup).
+A code rollback does not reverse migrations, recalculations or external writes. Pause writes and preserve current state. Check the deploy log and validate the dump's identity, integrity and timestamp against the deployment. Restoring a snapshot can lose later writes. Rehearse on an isolated database and obtain an explicit recovery decision for restore or forward repair. Reconcile post-backup activity and verify schema, balances and historical calculations before resuming. Never select a dump solely because it is newest.
 
 ### 9.4 Migration runner and contract
 
