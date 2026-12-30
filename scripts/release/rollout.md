@@ -44,6 +44,10 @@ For recovery use **GitHub Actions failure notifications and the publication job 
 
 For failed deployments follow [rollback and database checks](../../docs/002-operations/runbook.md#91-automatic-rollback). For an urgent repair use [hotfix and synchronization](README.md#production-hotfix). Pause the review workflow independently if report delivery fails.
 
+## Historical deployment check
+
+The read-only KZO-282 recheck of [December 19, 2026, attempt 2](https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2) verified `d5aacf005582c4e159a013c61a8c1e8b92d4aeb2`, matching `main` at inspection. Job `155656331150` reported a successful remote deploy in step 9 from 05:08:00 to 05:24:01 UTC. The production/main summary appeared at 05:23:02 UTC under `UNKNOWN STEP`. Recheck the current attempt and independently verify both running images before baseline preparation.
+
 ## Isolated rehearsal evidence
 
 Run `npx vitest run scripts/release infra/scripts/__tests__ --reporter=verbose` in a trusted checkout. On 2026-12-30 the KZO-281 rehearsal passed 110 tests in 11 files. These are separate disposable Git fixtures with simulated service responses, deployment receipts and SSH, not a live end-to-end deployment. The rows follow [KZO-272](https://linear.app/kzokv/issue/KZO-272) in order.

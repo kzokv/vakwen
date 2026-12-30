@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runBaseline } from "./baseline.mts";
-import { baselineServices, deployedCommit } from "./baseline-services.mts";
+import { baselineServices } from "./baseline-services.mts";
+import { successfulAttempt } from "./deployment-evidence.mts";
 import { Ledger } from "./ledger.mts";
 import { verify } from "./publication.mts";
 
@@ -198,19 +199,89 @@ it("conflicting publication: recover pending baseline → preserve the existing 
   expect(publications).toBe(1);
 });
 
+// Sanitized shape of production attempt 50445473387/2 as rendered by gh 2.87.3.
+function historicalAttempt() {
+  const success = { status: "completed", conclusion: "success" };
+  const info = { ...success, id: 501, run_attempt: 1, repository: { full_name: "kzokv/vakwen" },
+    path: ".github/workflows/deploy.yml", event: "workflow_dispatch", head_branch: "main", head_sha: sha,
+    run_started_at: "2026-12-19T05:06:59Z", updated_at: "2026-12-19T05:24:08Z" };
+  const step = { ...success, name: "Run remote deploy", number: 9,
+    started_at: "2026-12-19T05:08:00Z", completed_at: "2026-12-19T05:24:01Z" };
+  const job = { ...success, name: "deploy / deploy", id: 700, run_id: 501, run_attempt: 1,
+    url: "https://api.github.com/repos/kzokv/vakwen/actions/jobs/700", steps: [step],
+    started_at: "2026-12-19T05:07:17Z", completed_at: "2026-12-19T05:24:07Z" };
+  const jobs = { total_count: 1, jobs: [job] };
+  const log = "validate-branch\tUNKNOWN STEP\t2026-12-19T05:07:08.2787450Z   SHA: " + other + "\n" +
+    summary().replaceAll("Run remote deploy", "UNKNOWN STEP")
+      .replaceAll("2026-01-01T12:00:00Z [12:00:00]", "2026-12-19T05:23:02.4055598Z [05:23:03]");
+  return { info, jobs, job, step, log };
+}
+
+function historicalCli(data: ReturnType<typeof historicalAttempt>) {
+  return (...args: string[]) => {
+    const base = "repos/kzokv/vakwen/actions/runs/501/attempts/1";
+    if (args[0] === "api" && args[1] === base) return JSON.stringify(data.info);
+    if (args[0] === "api" && args[1] === base + "/jobs") return JSON.stringify(data.jobs);
+    expect(args).toEqual(["run", "view", "501", "--repo", "kzokv/vakwen", "--attempt", "1", "--log"]);
+    return data.log;
+  };
+}
+
+it("historical attempt: require unique successful job, step and summary → reject ambiguous evidence", () => {
+  const data = historicalAttempt();
+  const read = () => successfulAttempt(runUrl, historicalCli(data)).sha;
+  expect(read()).toBe(sha);
+  for (const [target, patches] of [
+    [data.info, [{ repository: { full_name: "other/repo" } }, { run_attempt: 2 }, { conclusion: "failure" },
+      { head_sha: other }, { run_started_at: data.step.started_at }]],
+    [data.jobs, [{ total_count: 2 }, { jobs: [], total_count: 0 }, { jobs: [data.job, data.job], total_count: 2 }]],
+    [data.job, [{ id: 701 }, { run_id: 502 }, { run_attempt: 2 }, { status: "queued" }, { conclusion: "failure" },
+      { steps: [] }, { steps: [data.step, data.step] }, { completed_at: data.step.started_at },
+      { steps: [data.step, { ...data.step, name: "Cleanup", number: 10 }] }]],
+    [data.step, [{ conclusion: "skipped" }, { status: "in_progress" }, { number: 0 }, { started_at: "" },
+      { completed_at: "2026-12-19T05:23:02Z" }]],
+  ] as const) {
+    const original = { ...target };
+    for (const patch of patches) {
+      Object.assign(target, patch);
+      expect(read, JSON.stringify(patch)).toThrow();
+      Object.assign(target, original);
+    }
+  }
+  const { log } = data;
+  data.info.event = "workflow_run";
+  data.info.head_sha = other;
+  expect(read()).toBe(sha);
+  const receipt = "VAKWEN_DEPLOYMENT " + sha + " 001_initial.sql api=healthy web=healthy";
+  const loggedReceipt = "\ndeploy / deploy\tUNKNOWN STEP\t2026-12-19T05:23:04Z " + receipt;
+  data.log = log + loggedReceipt;
+  expect(successfulAttempt(runUrl, historicalCli(data)).lines.at(-1)).toBe(receipt);
+  for (const invalid of ["", log + loggedReceipt.replace("05:23:04", "05:24:02"),
+    log.replace("deploy / deploy", "other"), log.replaceAll("UNKNOWN STEP", "unrelated"),
+    log.replace("05:23:02", "05:07:59"), log.replace("05:23:02", "invalid"), log.replace("production", "dev"),
+    log.replace("main", "dev"), log.replace(sha, sha.slice(0, 8)), log + "\n" + log,
+    log + "\n" + summary(), log + log.slice(log.lastIndexOf("\n")).replace(sha, other)]) {
+    data.log = invalid;
+    expect(read).toThrow();
+  }
+});
+
 it("production reader: reject replayed result → require a new challenge", () => {
   const reader = join(cwd, "reader");
   vi.stubEnv("VAKWEN_BASELINE_READER", reader);
   vi.stubEnv("VAKWEN_DEPLOYMENT_URL", runUrl);
   vi.stubEnv("PATH", cwd);
+  const data = historicalAttempt();
   writeFileSync(join(cwd, "gh"), `#!/bin/sh
-if [ "$1" = api ]; then
-  echo '{"id":501,"run_attempt":1,"status":"completed","conclusion":"success","path":".github/workflows/deploy.yml"}'
-else
-  echo '${summary()}'
-fi`, { mode: 0o755 });
+case "$2" in
+  */jobs) echo '${JSON.stringify(data.jobs)}' ;;
+  */attempts/1) echo '${JSON.stringify(data.info)}' ;;
+  *) echo '${data.log}' ;;
+esac`, { mode: 0o755 });
   writeFileSync(reader, `#!/bin/sh\nprintf '{"challenge":"%s","apiSha":"${sha}","webSha":"${sha}"}' "$1"\n`, { mode: 0o755 });
   expect(baselineServices().readEvidence()).toEqual(evidence());
+  writeFileSync(reader, `#!/bin/sh\nprintf '{"challenge":"%s","apiSha":"${sha}","webSha":"${other}"}' "$1"\n`);
+  expect(() => baselineServices().readEvidence()).toThrow(/Production revision mismatch/);
   writeFileSync(reader, '#!/bin/sh\necho \'{"challenge":"old","evidence":{}}\'\n');
   expect(() => baselineServices().readEvidence()).toThrow();
 });
@@ -221,10 +292,12 @@ function summary() {
 }
 
 it("deployment summary: reject ambiguous or incomplete logs → no inferred SHA", () => {
-  expect(deployedCommit(summary())).toBe(sha);
+  const data = historicalAttempt();
+  const read = (log: string) => successfulAttempt(runUrl, historicalCli({ ...data, log })).sha;
+  expect(read(summary())).toBe(sha);
   for (const log of ["", summary().replace("production", "dev"), summary() + "\n" + summary(),
     summary().replace(sha, sha.slice(0, 8)), summary().replace("main", "dev")]) {
-    expect(() => deployedCommit(log)).toThrow();
+    expect(() => read(log)).toThrow();
   }
 });
 
@@ -254,10 +327,11 @@ it("published baseline: verify by version and as latest → require the original
   await run(publish);
   expect(release?.name).toBe("Vakwen Release v1.0.0");
   const before = server("show-ref");
-  const cli = (command: string) => command === "api" ? JSON.stringify({
-    id: 501, run_attempt: 1, status: "completed", conclusion: "success",
-    path: ".github/workflows/deploy.yml", event: "workflow_dispatch", head_branch: "main", head_sha: sha,
-  }) : summary();
+  const data = historicalAttempt();
+  const cli = historicalCli(data);
+  data.step.conclusion = "failure";
+  await expect(verify("v1.0.0", cwd, cli)).rejects.toThrow();
+  data.step.conclusion = "success";
   for (const version of ["v1.0.0", undefined]) {
     expect(await verify(version, cwd, cli)).toMatchObject({ version: "v1.0.0", sha, url: release?.html_url });
   }

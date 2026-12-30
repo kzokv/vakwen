@@ -20,25 +20,6 @@ export async function githubRelease(version: string, body?: object) {
   }).parse(await response.json());
 }
 
-export function remoteDeployLines(log: string) {
-  return log.split(/\r?\n/).filter(line => line.includes("\tRun remote deploy\t"))
-    .map(line => line.slice(line.lastIndexOf("\t") + 1)
-      .replace(/^\d{4}-\S+ /, "").replace(/^\[\d{2}:\d{2}:\d{2}\] /, "").trim());
-}
-
-// The workflow_run wrapper SHA can differ from the actual deployed SHA.
-export function deployedCommit(log: string) {
-  const lines = remoteDeployLines(log);
-  const summaries = lines.filter(line => line === "== Deploy complete ==");
-  const start = lines.indexOf("== Deploy complete ==");
-  const sha = lines[start + 4]?.match(/^SHA:\s+([0-9a-f]{40})$/)?.[1];
-  if (summaries.length !== 1 || !/^Environment:\s+production$/.test(lines[start + 1]) ||
-      !/^Tag:\s+/.test(lines[start + 2]) || !/^Branch:\s+main$/.test(lines[start + 3]) || !sha) {
-    throw Error("Missing or ambiguous production deployment summary");
-  }
-  return sha;
-}
-
 export function gh(...args: string[]) {
   return execFileSync("gh", args, {
     encoding: "utf8", timeout: 60000, maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"],
