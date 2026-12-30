@@ -1,6 +1,6 @@
 ---
 name: vakwen-release
-description: Review Vakwen release readiness or verify a published version without writes. On explicit request prepare a dev-to-main proposal or the one-time v1.0.0 baseline.
+description: Review Vakwen release readiness or verify a published version without writes. On explicit request prepare a dev-to-main proposal, a production hotfix, its synchronization PR or the one-time v1.0.0 baseline.
 ---
 
 # review
@@ -87,6 +87,12 @@ Only an explicit request to prepare a live promotion authorizes ticket, reservat
 2. Follow the [promotion runbook](../../../scripts/release/README.md#promotion-preparation). Supply a user-facing summary for each assessed change. Pass an override only when the maintainer explicitly selects it. Use the same command for retries. Never create a second ticket or draft by hand.
 3. Report the ticket, PR, recommended and reserved versions, rationale, user notes, operational risks, tree and snapshot. Run the pinned check again before handing off for personal review and merge in GitHub. Surface failing PR gates separately. A valid snapshot alone grants no approval.
 4. After any change, including a hotfix, stop and refresh the review. Return the PR to draft before revising. Obtain fresh maintainer review of the new snapshot.
+
+## Hotfix preparation and synchronization
+
+For an explicitly requested production hotfix follow the [hotfix procedure](../../../scripts/release/README.md#production-hotfix). Confirm the bug ticket and latest confirmed main SHA, isolate the repair on `hotfix/<bug>`, and review the exact branch diff and CI. Use the hotfix preparation and pinned check inputs. Report both ticket IDs, the main PR, version and snapshot. Stop for personal maintainer merge. Never enable auto-merge or deploy.
+
+After confirmed success, use the same procedure to prepare one synchronization draft into dev for the shipped version. Report the PR, any conflicts and stale proposal number. Preserve production ancestry and require renewed review of the recomputed standard proposal after synchronization. Do not merge as part of preparation.
 
 # verify
 

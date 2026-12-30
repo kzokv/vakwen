@@ -23,7 +23,7 @@ export function primaryLabels(review: Review) {
     c.label ?? (["fix", "correction"].includes(c.impact) ? "bug" : "enhancement")))];
 }
 
-export function releaseNotes(changes: Review["changes"]) {
+export function releaseNotes(changes: Pick<Review["changes"][number], "impact" | "summary" | "action">[]) {
   const groups = ["Breaking changes", "Additions", "Fixes", "Maintenance"];
   return groups.flatMap((heading, index) => {
     const rows = changes.filter(c => (c.impact === "maintenance" ? 3 : impacts.get(c.impact)) === index);

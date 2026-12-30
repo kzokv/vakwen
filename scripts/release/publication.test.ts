@@ -228,7 +228,7 @@ it("workflow: successful production or explicit recovery → no deployment trigg
   expect(workflow).toContain("workflows: [Deploy Production via Cloudflare WARP]");
   expect(workflow).toContain("github.event.workflow_run.conclusion == 'success'");
   expect(workflow).not.toMatch(/^ {2}push:|deploy\.sh|_deploy-reusable/m);
-  expect(readFileSync(".github/workflows/ci.yml", "utf8")).toContain("branches: [main, test/cloudflared-echo, dev]");
+  expect(readFileSync(".github/workflows/ci.yml", "utf8")).toContain("branches: [main, test/cloudflared-echo, dev, 'hotfix/**']");
 });
 
 it("CI receipt: unrelated successful attempt → no tag or publication", async () => {
