@@ -117,7 +117,7 @@ Before activation, rehearse with `npx vitest run scripts/release/publication.tes
 | Setting | Access |
 | --- | --- |
 | `RELEASE_VERIFIER_SHA` | Full reviewed Git SHA containing the publisher and compatible evidence reader. Never select code from an event payload or artifact. |
-| `RELEASE_HISTORY_TOKEN` | Dedicated Git writer. Allow atomic updates to `release-history` and creation of immutable version tags. Protect application branches and prohibit tag replacement and deletion. |
+| `RELEASE_WRITER_CLIENT_ID`, `RELEASE_WRITER_PRIVATE_KEY` | Environment variable and environment secret for the [dedicated GitHub App](rollout.md#writer-setup). The workflow mints a short-lived `RELEASE_HISTORY_TOKEN` for this repository. |
 | `LINEAR_RELEASE_TEAM_ID`, `LINEAR_RELEASE_TOKEN` | KZO team ID and read/update access to existing release tickets. |
 | Workflow `GITHUB_TOKEN` | Actions read for the pinned attempt, logs and artifact. Contents write for GitHub Releases. |
 

@@ -1,10 +1,10 @@
 # Vakwen release activation
 
-**Decision on 2026-12-30 — blocked for production.** The isolated rehearsal passed. No production ref, environment, credential, ticket, deployment or notification subscription was changed. This checklist accompanies [ADR-0004](../../docs/003-adr/0004-production-release-approval.md) and [KZO-281](https://linear.app/kzokv/issue/KZO-281).
+**Decision on 2026-12-30 — blocked for production.** The original isolated rehearsal passed. See the [KZO-283 configuration record](#kzo-283-configuration-record) for subsequent GitHub changes and remaining blockers. This checklist accompanies [ADR-0004](../../docs/003-adr/0004-production-release-approval.md) and [KZO-281](https://linear.app/kzokv/issue/KZO-281).
 
 ## Live preflight
 
-Read-only inspection found default branch `main` at `d5aacf00`, `dev` at `581a110e`, both reported unprotected. The only listed ruleset, `protected`, was disabled. No release-history branch or version tags were visible. Merge commits were allowed. The operator had repository admin access, which does not establish the writer's effective access. Production had no deployment branch policy or release-prefixed environment variables or secrets. The publication and review environments were absent, and the publication workflow was absent from the active workflow list. Operator notification delivery, host provenance and writer privileges remain unverified.
+The original KZO-281 inspection found default branch `main` at `d5aacf00`, `dev` at `581a110e`, both reported unprotected. The only listed ruleset, `protected`, was disabled. No release-history branch or version tags were visible. Merge commits were allowed. The operator had repository admin access, which does not establish the writer's effective access. Production had no deployment branch policy or release-prefixed environment variables or secrets. The publication and review environments were absent, and the publication workflow was absent from the active workflow list. Operator notification delivery, host provenance and writer privileges remain unverified.
 
 Repeat these reads before cutover and record the exact refs and policy IDs in the operator log. Do not record credentials.
 
@@ -23,6 +23,29 @@ Inspect each applicable ruleset with `gh api repos/kzokv/vakwen/rulesets/ID`. Ch
 - Protect main and dev with PR and CI gates. Protect workflow changes and verifier pins. Only the maintainer personally merges main PRs. Disable auto-merge on them.
 - Restrict history creation and fast-forward updates to the dedicated writer. Restrict version tag creation to that writer. Separately prohibit history force pushes and deletion and version tag replacement and deletion, including by the writer. Confirm the writer cannot change application branches. Test positive atomic history/tag creation and denied unauthorized, rewrite and deletion operations in a disposable repository with equivalent policies. Never probe destructive writes in production.
 - Provision [baseline credentials and reader](README.md#before-live-preparation), [production environment and host restrictions](../../docs/002-operations/runbook.md#52-automated-production-deploy), [publication credentials](README.md#automatic-publication) and the review environment below. Check environment branch restrictions against the actual default branch and production dispatch ref. Validate narrowly scoped identities in rehearsal. Keep the production Git writer separate from the read-only reviewer. Verify the protected verifier SHA contains the compatible deploy script, approval, verification and recovery commands.
+
+## Writer setup
+
+1. [Register a private GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) under the repository owner. Disable webhooks and grant only Contents read/write and mandatory Metadata read. Use the numeric **App ID** as the ruleset integration actor. Use the separate **Client ID** as `RELEASE_WRITER_CLIENT_ID`. Never publish the private key or a client secret.
+2. Install the App only on a disposable repository first. Mirror the application gates, merge authority, integrity rules and writer rules below. Only the writer rules may list the App as an always-bypass actor. Record both policy IDs and the identity used for each test. Use synthetic commits. Verify atomic creation of history and a version tag and a subsequent fast-forward with a new tag. Check the exact remote refs after each push.
+3. With an ordinary non-writer verify denied creation and updates. With the App verify denied history rewrite and deletion, tag replacement and deletion, and updates to main and dev. Pair a valid fast-forward with a prohibited tag replacement in an atomic push and verify neither ref moved. Stop on any unexpected success. Never run these probes against Vakwen.
+4. After rehearsal, install only on the target repository and grant the App the same two writer exceptions. Store `RELEASE_WRITER_PRIVATE_KEY` as an environment secret and `RELEASE_WRITER_CLIENT_ID` as an environment variable separately in `production` and `release-publication`. Use separate keys for rotation. Do not set either at repository scope or in `release-review`. The pinned token action requests Contents write for the current repository only. Each writer step uses its output as `RELEASE_HISTORY_TOKEN`. For operator commands use a fresh installation token with Git credential handling isolated from the personal GitHub CLI identity.
+5. Verify the environment settings and the final reviewed pin before activation. Keep the baseline operator credentials, publication Linear updater and weekly read-only identity separate.
+
+## KZO-283 configuration record
+
+GitHub readback on 2026-12-30 UTC confirmed the following active Vakwen rulesets. The older main-only policy 13125674 remains disabled.
+
+| Ruleset | Scope and enforcement |
+| --- | --- |
+| 30929955 | Main and dev require a PR, resolved threads, the PR gate and all nine CI checks from GitHub Actions. No bypass. Merge commits and squash merges are allowed. Force pushes and deletion are blocked. |
+| 30930154 | Only repository admins may update main and dev through PRs. The independent checks still apply. The sole admin is the maintainer. Personal merge on main remains a human responsibility. |
+| 30929957 and 30929962 | No bypass for history deletion or force pushes, or for replacing or deleting `v*` tags. |
+| 30929964 and 30929966 | History creation and updates and `v*` creation are locked pending a rehearsed App exception. |
+
+The private writer App (6473129) has Contents write and Metadata read. The main-only environment branch policies are 73397864 for production, 73397841 for publication and 73397833 for review. Admin bypass is disabled. Production has the confirmed maintainer login. Publication has the confirmed KZO team ID. The human Linear approver was confirmed separately for the operator. Both verifier pins initially use `9be58d11a31cc6439989b51a9934917e4b0c2299`, whose tree matches the reviewed KZO-282 head. Recheck the final compatible pin at cutover.
+
+**Activation remains blocked.** Private repository rulesets returned HTTP 403 on the rehearsal account plan. Writer permissions, atomicity and denial cases need an equivalent GitHub rehearsal. Provision the App and scoped GitHub and Linear credentials before use. Processing approval was given for the weekly review. Its model, restricted project key and read-only Linear identity still need provisioning. The weekly workflow exists on dev and is absent from the default branch at inspection. Verify scheduled delivery after promotion and confirm operator receipt of an automated Actions failure.
 
 ## Operator delivery settings
 

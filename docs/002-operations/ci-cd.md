@@ -194,7 +194,7 @@ Options: `-e ENV` (required), `--with-deps` (restart dependents), service name (
 
 ---
 
-Production uses only the full deployment workflow. See the [production runbook](runbook.md#52-automated-production-deploy) for the protected history writer, `RELEASE_MAINTAINER`, `RELEASE_HISTORY_TOKEN`, host provisioning, manual retry and recovery.
+Production uses only the full deployment workflow. See the [production runbook](runbook.md#52-automated-production-deploy) for the protected history writer, `RELEASE_MAINTAINER`, `RELEASE_WRITER_CLIENT_ID`, `RELEASE_WRITER_PRIVATE_KEY`, host provisioning, manual retry and recovery.
 
 ## GitHub Environment Secrets
 
