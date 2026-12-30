@@ -12,7 +12,7 @@ import { publish, verify } from "./publication.mts";
 vi.setConfig({ testTimeout: 60000, hookTimeout: 60000 });
 const repo = "https://github.com/kzokv/vakwen";
 const issueId = "118a53a7-cf94-4d8b-925e-64d22ec7919b";
-const version = "v1.0.1";
+const version = "v1.2.0";
 const migration = "125_schema.sql";
 let cwd: string, sha: string, main: string, notes: string, description: string;
 let artifact: Record<string, unknown>, metadata: Record<string, unknown>;
@@ -25,9 +25,15 @@ const server = (...args: string[]) => git("--git-dir", "remote.git", ...args);
 const history = () => openHistory("origin", cwd, async () => {});
 const deployment = (id = 42) => repo + "/actions/runs/" + id + "/attempts/1";
 function gh(...args: string[]) {
+  return actions({ sha, metadata, artifact, log, ci: 123 }, args);
+}
+
+function actions({ sha, metadata, artifact, log, ci }: {
+  sha: string; metadata: Record<string, unknown>; artifact: object; log: string; ci: number;
+}, args: string[]) {
   if (args[0] === "api") {
-    if (args[1].endsWith("/runs/123/attempts/1")) return JSON.stringify({
-      id: 123, run_attempt: 1, head_sha: sha, head_branch: "main", event: "push",
+    if (args[1].endsWith("/runs/" + ci + "/attempts/1")) return JSON.stringify({
+      id: ci, run_attempt: 1, head_sha: sha, head_branch: "main", event: "push",
       status: "completed", conclusion: "success", path: ".github/workflows/ci.yml",
     });
     if (!args[1].endsWith("/runs/" + metadata.id + "/attempts/1")) throw Error("No such attempt");
@@ -42,6 +48,7 @@ function gh(...args: string[]) {
   throw Error("Unexpected GitHub command");
 }
 const run = (id = 42) => publish(deployment(id), cwd, gh);
+const recover = () => publish(deployment(), cwd, gh, { recovery: true, wait: async () => {} });
 const check = () => verify(version, cwd, gh);
 
 beforeEach(async () => {
@@ -69,11 +76,11 @@ beforeEach(async () => {
   const candidate = git("rev-parse", "HEAD");
   const changes = [{ pr: 2, tickets: ["KZO-2"], commits: [candidate], impact: "fix",
     action: "Refresh", summary: "Restore rounding.", reason: "Agreed rule" }];
-  const review = { base, main, candidate, changes, blockers: [], operations: {
+  const review = { override: version, base, main, candidate, changes, blockers: [], operations: {
     tests: { sha: candidate, conclusion: "success", run: repo + "/actions/runs/100" },
     migrations: "None", configuration: "None", recovery: "Restore", recalculation: "None" } };
   notes = releaseNotes(changes);
-  const record = await h.write({ op: "reserve", ticket: "KZO-3", revision: 1, base, tree: h.tree(candidate),
+  const record = await h.write({ op: "reserve", ticket: "KZO-3", revision: 1, base, override: version, tree: h.tree(candidate),
     notes, work: ["KZO-2"], impacts: ["fix"], promotion: { review, pull: 7, issueId } });
   const proposal = renderProposal(record);
   description = proposal.description + "\n\nOperator note";
@@ -212,9 +219,12 @@ it("publication outage: tag survives → retry publishes once and verify reports
   expect(server("rev-parse", version)).toBe(main);
 });
 
-it("workflow: only successful production completion starts publication → no deployment trigger", () => {
+it("workflow: successful production or explicit recovery → no deployment trigger", () => {
   const workflow = readFileSync(".github/workflows/publish-release.yml", "utf8");
   expect(workflow).toContain("queue: max");
+  expect(workflow).toContain("github.event.repository.default_branch");
+  expect(workflow).toContain('publication.mts recover "$RECOVERY_URL"');
+  expect(workflow).toContain("::error title=Release publication failed");
   expect(workflow).toContain("workflows: [Deploy Production via Cloudflare WARP]");
   expect(workflow).toContain("github.event.workflow_run.conclusion == 'success'");
   expect(workflow).not.toMatch(/^ {2}push:|deploy\.sh|_deploy-reusable/m);
@@ -256,9 +266,180 @@ it("new confirmation during lookup: delayed publication → keep the newer relea
     const ticket = "KZO-5";
     await h.write({ op: "reserve", ticket, revision: 1, base: version, tree: h.tree(next),
       notes: "Next", work: ["KZO-4"], impacts: ["fix"] });
-    await h.write({ op: "approve", ticket, revision: 1, base: version, version: "v1.0.2", sha: next, approval: "approved" });
+    await h.write({ op: "approve", ticket, revision: 1, base: version, version: "v1.2.1", sha: next, approval: "approved" });
     await h.write({ op: "confirm", ticket, revision: 1, sha: next, deployment: deployment(43), outcome: "success" });
   };
   await run();
   expect(release).toMatchObject({ make_latest: "false", tag_name: version });
+});
+
+it("interrupted after deployment: recover → reconcile a lost creation response without another POST", async () => {
+  const request = fetch;
+  vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
+    const response = await request(url, options);
+    return url.endsWith("/releases") ? new Response("", { status: 502 }) : response;
+  });
+  const result = await recover();
+  expect(await check()).toEqual(result);
+  expect(description).toContain("Publication recovered");
+  expect(await recover()).toEqual(result);
+  expect(writes).toEqual(["release", "ticket"]);
+});
+
+it("Linear outage: exhaust retries → alert and repair the original ticket without changing refs", async () => {
+  const request = fetch;
+  let calls = 0;
+  vi.stubGlobal("fetch", (url: string, options: RequestInit) => {
+    if (!url.startsWith("https://api.linear.app/")) return request(url, options);
+    calls++;
+    return new Response("private failure details", { status: 503 });
+  });
+  await expect(recover()).rejects.toThrow(/Linear.*3 attempts.*KZO-3.*v1\.2\.0.*runs\/42\/attempts\/1/);
+  expect(calls).toBe(3);
+  expect(writes).toEqual(["release"]);
+  const refs = server("show-ref");
+  expect(await check()).toMatchObject({ version, sha });
+  vi.stubGlobal("fetch", request);
+  await recover();
+  await recover();
+  expect(server("show-ref")).toBe(refs);
+  expect(writes).toEqual(["release", "ticket"]);
+  expect(description).toContain("Operator note");
+  expect(description).toContain("Publication recovered");
+});
+
+it("permanent GitHub denial: stop immediately → retain the tag without tracker writes", async () => {
+  const request = fetch;
+  let calls = 0;
+  vi.stubGlobal("fetch", (url: string, options: RequestInit) => {
+    if (!url.endsWith("/releases")) return request(url, options);
+    calls++;
+    return new Response("", { status: 403 });
+  });
+  await expect(recover()).rejects.toThrow(/403/);
+  expect(calls).toBe(1);
+  expect(server("rev-parse", version)).toBe(sha);
+  expect(writes).toEqual([]);
+});
+
+it("v1.2.0 pending: ship v1.2.1 from main → recover once without displacing the hotfix", async () => {
+  const request = fetch;
+  const unavailable = vi.fn(() => new Response("", { status: 503 }));
+  vi.stubGlobal("fetch", (url: string, options: RequestInit) =>
+    url.endsWith("/releases") ? unavailable() : request(url, options));
+  const wait = vi.fn(async () => {});
+  await expect(publish(deployment(), cwd, gh, { wait })).rejects.toThrow(/GitHub publication.*3 attempts.*KZO-3.*v1\.2\.0/);
+  expect(unavailable).toHaveBeenCalledTimes(3);
+  expect(description).toContain("GitHub publication failed after 3 attempts");
+  expect(writes).toEqual(["ticket"]);
+  expect(wait.mock.calls).toEqual([[2000], [4000]]);
+  const h = history();
+  expect(h.read().confirmed.at(-1)).toMatchObject({ version, publication: "pending" });
+  expect(server("rev-parse", version)).toBe(sha);
+
+  git("switch", "-q", "dev");
+  writeFileSync(join(cwd, "unfinished"), "exclude me");
+  git("add", "unfinished");
+  git("commit", "-qm", "unfinished");
+  git("switch", "-qc", "hotfix/repair", "main");
+  writeFileSync(join(cwd, "app"), "urgent repair");
+  git("commit", "-qam", "fix(api): KZO-4: repair");
+  const candidate = git("rev-parse", "HEAD");
+  const fixId = "118a53a7-cf94-4d8b-925e-64d22ec7919c";
+  const changes = [{ pr: 8, tickets: ["KZO-4"], commits: [candidate], impact: "fix",
+    action: "Refresh", summary: "Urgent repair.", reason: "Restore calculation" }];
+  const review = { base: version, main: sha, candidate, changes, blockers: [], operations: {
+    tests: { sha: candidate, conclusion: "success", run: repo + "/actions/runs/101" },
+    migrations: "None", configuration: "None", recovery: "Restore", recalculation: "None" } };
+  const fix = await h.write({ op: "reserve", ticket: "KZO-5", revision: 1, base: version, tree: h.tree(candidate),
+    notes: releaseNotes(changes), work: ["KZO-4"], impacts: ["fix"],
+    promotion: { review, pull: 8, issueId: fixId, hotfixBranch: "hotfix/repair" } });
+  expect(fix.version).toBe("v1.2.1");
+  git("switch", "-q", "main");
+  git("merge", "--no-ff", "-qm", "chore(release): KZO-5: promote", "hotfix/repair");
+  git("push", "-q", "origin", "main", "dev");
+  const hotfix = git("rev-parse", "HEAD");
+  const { result } = renderProposal(fix);
+  const ci = { run: "124", attempt: 1 };
+  const approval = JSON.stringify({ sha: hotfix, pull: 8, snapshot: result.snapshot, actor: "owner",
+    mergedAt: "2099-01-01T00:00:00Z", ...ci });
+  await h.write({ op: "approve", ticket: fix.ticket, revision: 1, version: fix.version, base: version, sha: hotfix, approval });
+  const receipt = { ...artifact, ...result, approval, sha: hotfix, deployedSha: hotfix, deployment: deployment(43),
+    history: h.inspect().head, ci };
+  const fixGh = (...args: string[]) => actions({
+    sha: hotfix, metadata: { ...metadata, id: 43, head_sha: candidate },
+    artifact: receipt, log: log.replaceAll(sha, hotfix), ci: 124,
+  }, args);
+  let latest = "";
+  let fixRelease: object | undefined;
+  vi.stubGlobal("fetch", async (url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body ?? "{}"));
+    if (url.endsWith("/releases") && body.make_latest === "true") latest = body.tag_name;
+    if (url.endsWith("/releases") && body.tag_name === fix.version) {
+      expect(fixRelease).toBeUndefined();
+      fixRelease = { ...body, html_url: repo + "/releases/tag/" + fix.version };
+      return Response.json(fixRelease);
+    }
+    if (url.endsWith("/releases/tags/" + fix.version)) {
+      return fixRelease ? Response.json(fixRelease) : new Response("", { status: 404 });
+    }
+    if (body.variables?.id === fixId) {
+      if (body.query.includes("issues(")) return Response.json({ data: { issues: {
+        nodes: [{ id: fixId, identifier: fix.ticket, description: "Hotfix" }] } } });
+      expect(body.variables.input.description).toContain("/releases/tag/v1.2.1");
+      return Response.json({ data: { issueUpdate: { success: true } } });
+    }
+    return request(url, options);
+  });
+  await publish(deployment(43), cwd, fixGh);
+  expect(latest).toBe("v1.2.1");
+  expect(server("ls-tree", "--name-only", latest)).not.toContain("unfinished");
+  await recover();
+  await recover();
+  expect(writes).toEqual(["ticket", "release", "ticket"]);
+  expect(description).toContain("Publication recovered");
+  expect(release).toMatchObject({ make_latest: "false", tag_name: version, target_commitish: sha });
+  expect(latest).toBe("v1.2.1");
+  expect(server("rev-parse", latest)).toBe(hotfix);
+  expect(server("rev-parse", version)).toBe(sha);
+  expect(h.read().confirmed.slice(-2).map(r => r.publication)).toEqual(["published", "published"]);
+});
+
+it("interrupted ticket update: partial links and lost response → retain each link exactly once", async () => {
+  const url = repo + "/releases/tag/" + version;
+  description += "\n\n[Vakwen " + version + "](" + url + ")";
+  const request = fetch;
+  vi.stubGlobal("fetch", async (target: string, options: RequestInit) => {
+    const response = await request(target, options);
+    if (String(options.body).includes("issueUpdate(")) throw new TypeError("fetch failed");
+    return response;
+  });
+  await recover();
+  expect(writes).toEqual(["release", "ticket"]);
+  expect(description.split(url)).toHaveLength(2);
+  expect(description).toContain("Publication recovered");
+});
+
+it("GitHub CLI timeout: retry verification → publish once", async () => {
+  const cli = vi.fn(gh).mockImplementationOnce(() => {
+    throw Object.assign(Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT", stderr: "" });
+  });
+  const wait = vi.fn(async () => {});
+  await publish(deployment(), cwd, cli, { wait });
+  expect(wait).toHaveBeenCalledTimes(1);
+  expect(writes).toEqual(["release", "ticket"]);
+  expect(description).toContain("Publication recovered");
+});
+
+it("conflicting Linear evidence: recover → preserve ticket and publication unchanged", async () => {
+  const result = await run();
+  const refs = server("show-ref");
+  const original = description;
+  for (const link of [result.url, result.manifest, result.deployment]) {
+    description = original.replace(link, link + "-wrong");
+    await expect(recover()).rejects.toThrow(/Conflicting Linear/);
+    expect(description).toBe(original.replace(link, link + "-wrong"));
+  }
+  expect(writes).toEqual(["release", "ticket"]);
+  expect(server("show-ref")).toBe(refs);
 });

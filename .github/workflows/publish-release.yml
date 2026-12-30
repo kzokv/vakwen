@@ -1,6 +1,12 @@
 name: Publish Vakwen Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      deployment:
+        description: Original successful production attempt URL ending in /runs/<id>/attempts/<number>
+        required: true
+        type: string
   workflow_run:
     workflows: [Deploy Production via Cloudflare WARP]
     types: [completed]
@@ -15,9 +21,10 @@ concurrency:
 jobs:
   publish:
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.path == '.github/workflows/deploy.yml' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release-publication
@@ -46,6 +53,7 @@ jobs:
           RELEASE_HISTORY_TOKEN: ${{ secrets.RELEASE_HISTORY_TOKEN }}
           LINEAR_RELEASE_TOKEN: ${{ secrets.LINEAR_RELEASE_TOKEN }}
           LINEAR_RELEASE_TEAM_ID: ${{ vars.LINEAR_RELEASE_TEAM_ID }}
+          RECOVERY_URL: ${{ inputs.deployment }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
@@ -64,4 +72,13 @@ jobs:
           trap 'rm -f "$GIT_ASKPASS"' EXIT
           git config user.name "Vakwen Release"
           git config user.email "release@users.noreply.github.com"
-          node scripts/release/publication.mts publish "https://github.com/kzokv/vakwen/actions/runs/$RUN_ID/attempts/$ATTEMPT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            node scripts/release/publication.mts recover "$RECOVERY_URL"
+          else
+            node scripts/release/publication.mts publish "https://github.com/kzokv/vakwen/actions/runs/$RUN_ID/attempts/$ATTEMPT"
+          fi
+      - name: Alert the release operator
+        if: failure()
+        run: |
+          echo "::error title=Release publication failed::Check the failed step and protected history. Recover only publication for the original deploy attempt. Do not redeploy or move tags."
+          echo "See [publication recovery](https://github.com/kzokv/vakwen/blob/$GITHUB_SHA/scripts/release/README.md#publication-recovery)." >> "$GITHUB_STEP_SUMMARY"

@@ -1,3 +1,4 @@
+import { transient } from "./retry.mts";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { command, Ledger } from "./ledger.mts";
@@ -86,8 +87,11 @@ async function store(remote: string, git: typeof runGit, request: ReturnType<typ
       // Concurrent proposals share a parent. Only one can fast-forward the remote.
       git(["push", "--atomic", "--no-follow-tags", remote, ...refs]);
       return record;
-    } catch {
-      if (snapshot(remote, git).head === head) throw Error("Atomic history write rejected. Check permissions and retry.");
+    } catch (error) {
+      if (snapshot(remote, git).head === head) {
+        if (transient(error)) throw error;
+        throw Error("Atomic history write rejected. Check permissions and retry.");
+      }
       // Another writer won, or the push succeeded and its acknowledgement was lost.
     }
   }

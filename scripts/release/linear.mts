@@ -1,3 +1,4 @@
+import { requestFailure } from "./retry.mts";
 import { z } from "zod";
 
 export function setting(name: string) {
@@ -12,7 +13,7 @@ export async function linear(query: string, variables: object) {
     headers: { Authorization: setting("LINEAR_RELEASE_TOKEN"), "Content-Type": "application/json" },
     body: JSON.stringify({ query, variables }),
   });
-  if (!response.ok) throw Error("Linear request failed " + response.status);
+  if (!response.ok) throw requestFailure("Linear", response.status);
   const result = await response.json();
   if (!result.data || result.errors) throw Error("Linear rejected the release request");
   return result.data;
