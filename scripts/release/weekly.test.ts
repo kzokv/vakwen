@@ -16,7 +16,7 @@ function commit(subject: string) {
   git("commit", "-qm", subject);
   return git("rev-parse", "HEAD");
 }
-function confirm() {
+function confirm(second = false) {
   const ledger = new Ledger();
   const ticket = "KZO-1", revision = 1, version = "v1.0.0", sha = base;
   ledger.apply({ op: "reserve", ticket, revision, tree: git("rev-parse", base + "^{tree}"), base: null,
@@ -24,6 +24,14 @@ function confirm() {
       webSha: sha, deployedSha: sha, deployment, conclusion: "success" } });
   ledger.apply({ op: "approve", ticket, revision, version, base: null, sha, approval: "owner" });
   ledger.apply({ op: "confirm", ticket, revision, sha, deployment, outcome: "success" });
+  if (second) {
+    const next = { ticket: "KZO-2", revision };
+    ledger.apply({ op: "reserve", ...next, tree: git("rev-parse", candidate + "^{tree}"), base: version,
+      notes: "Repair", work: ["KZO-12"], impacts: ["fix"] });
+    ledger.apply({ op: "approve", ...next, base: version, version: "v1.0.1", sha: candidate, approval: "owner" });
+    ledger.apply({ op: "confirm", ...next, sha: candidate, deployment: deployment.replace("/11/", "/12/"), outcome: "success" });
+    git("tag", "v1.0.1", candidate);
+  }
   writeFileSync(join(cwd, "history.json"), JSON.stringify(ledger.entries));
   git("add", "history.json");
   git("commit", "-qm", "journal");
@@ -50,7 +58,7 @@ beforeEach(() => {
   git("config", "user.name", "fixture");
   git("config", "commit.gpgsign", "false");
   base = commit("baseline");
-  candidate = commit("fix(api): KZO-12: rounding");
+  candidate = commit("fix(api): KZO-12: handle Binary files marker");
   git("update-ref", ref + "dev", candidate);
   vi.stubEnv("LINEAR_RELEASE_TOKEN", "fixture");
   vi.stubEnv("REVIEW_MODEL", "fixture");
@@ -131,4 +139,25 @@ it("recovery failure: alert in Actions with a safe attempt link and no external 
   expect(alert).toContain("GITHUB_STEP_SUMMARY");
   expect(alert).toContain("GITHUB_RUN_ATTEMPT");
   expect(alert).not.toMatch(/curl|webhook|secrets\./);
+});
+
+it("unchanged dev: earlier deployment conflicts → reject the entire history", async () => {
+  confirm(true);
+  const attempt = (...args: string[]) => {
+    const isNew = args[1].includes("/12/") || args[2] === "12";
+    const result = cli(...args.map(a => a.replace("/12/", "/11/")));
+    return result.replace('"id":11', isNew ? '"id":12' : '"id":11').replace(base, candidate);
+  };
+  await expect(weekly(cwd, attempt)).rejects.toThrow(/deployment/i);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("binary change: block before inference", async () => {
+  writeFileSync(join(cwd, "asset"), Buffer.from([0, 1, 2]));
+  git("add", "asset");
+  candidate = commit("fix(api): KZO-12: binary");
+  git("update-ref", ref + "dev", candidate);
+  confirm();
+  await expect(weekly(cwd, cli)).rejects.toThrow(/Binary/);
+  expect(fetch).not.toHaveBeenCalled();
 });

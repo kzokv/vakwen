@@ -70,7 +70,7 @@ function summary(value: object) {
   return "## Vakwen release review · advisory only\n\n" + text;
 }
 
-export async function weekly(cwd?: string, cli = gh) {
+function snapshot(cwd: string | undefined, cli: typeof gh) {
   const env = { PATH: process.env.PATH, GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_NO_LAZY_FETCH: "1" };
   const git = (...args: string[]) => execFileSync("git", args, {
     cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024,
@@ -86,16 +86,23 @@ export async function weekly(cwd?: string, cli = gh) {
   const inventory = review({});
   if (!inventory.baseline && inventory.status !== "missing baseline") throw Error("Invalid history or tag evidence");
   const baseline = ledger.confirmed.at(-1);
-  if (!baseline) return summary({ candidate, status: "missing baseline", next: "Separate baseline approval required" });
   for (const record of ledger.confirmed) {
     if (git("rev-parse", "--verify", "refs/tags/" + record.version + "^{commit}") !== record.sha ||
         git("rev-parse", record.sha + "^{tree}") !== record.tree) throw Error("Conflicting tag or tree");
+    if (successfulAttempt(record.deployment, cli).sha !== record.sha) throw Error("Conflicting deployment " + record.version);
   }
-  if (successfulAttempt(baseline.deployment, cli).sha !== baseline.sha) throw Error("Conflicting deployment");
+  return { git, candidate, head, baseline, review, inventory };
+}
+
+export async function weekly(cwd?: string, cli = gh) {
+  const { git, candidate, head, baseline, review, inventory } = snapshot(cwd, cli);
+  if (!baseline) return summary({ candidate, status: "missing baseline", next: "Separate baseline approval required" });
   const context = { candidate, history: head, baseline: inventory.baseline };
   if (inventory.status === "no changes") return summary({ ...context, status: "no changes" });
-  const diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", baseline.sha, candidate, "--");
-  if (diff.includes("Binary files ")) throw Error("Binary change requires manual review");
+  const comparison = ["--no-ext-diff", "--no-textconv", "--no-renames", baseline.sha, candidate, "--"];
+  const stats = git("diff", "--numstat", "-z", ...comparison);
+  if (stats.split("\0").some(entry => entry.startsWith("-\t-\t"))) throw Error("Binary change requires manual review");
+  const diff = git("diff", ...comparison);
   const { workflow_runs: runs } = JSON.parse(cli("api",
     repo + "/actions/workflows/ci.yml/runs?event=push&branch=dev&head_sha=" + candidate));
   const ci = runs[0];
