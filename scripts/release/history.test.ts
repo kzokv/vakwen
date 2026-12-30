@@ -151,7 +151,7 @@ it("workflow triggers: history push → excluded from application CI and deploym
   for (const file of ["ci", "deploy", "deploy-dev"]) {
     const triggers = readFileSync(join(__dirname, "../../.github/workflows/" + file + ".yml"), "utf8")
       .split("\non:\n")[1].split("\n\n")[0];
-    if (file === "ci") expect(triggers).toContain("push:\n    branches: [main, test/cloudflared-echo, dev]");
+    if (file === "ci") expect(triggers).toContain("push:\n    branches: [main, test/cloudflared-echo, dev, 'hotfix/**']");
     else {
       expect(triggers).not.toContain("push:");
       expect(triggers).toContain(file === "deploy" ? "branches: [main]" : "branches: [dev]");

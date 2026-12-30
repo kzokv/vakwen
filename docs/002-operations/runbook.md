@@ -1330,6 +1330,8 @@ Before activation, verify the running baseline, protect `main`, `dev`, `release-
 
 Provision a dedicated host account and deployment key accessible only to the gated workflow. Restrict write access to the host checkout and Docker socket to that account and trusted administrators. The journal SHA is public evidence. It cannot authenticate callers or prevent replay by a shell administrator. Do not grant operators direct deploy access. The trusted workflow checks out the verifier pin, treats the candidate as Git data and supplies the history token only during approval. It then streams the pinned deploy script over SSH using the existing script path for locating host files. Leave the clean host checkout at the running SHA for rollback. Confirm the host has the required script helpers before activation. Coordinate the verifier pin and workflows with baseline preparation. Missing evidence stops deployment.
 
+For urgent repairs follow the [production hotfix procedure](../../scripts/release/README.md#production-hotfix) to isolate the fix from dev and synchronize it back after confirmation.
+
 1. The maintainer personally merges the reviewed promotion or dedicated hotfix in GitHub. Under shared credentials the recorded GitHub login cannot prove who operated the account. Agents must never merge production PRs or enable auto-merge.
 2. Successful main push CI triggers `deploy.yml`. Both triggers run the [same verifier](../../scripts/release/README.md#production-approval) inside the deploy job, including on failed-job retries.
 3. The host checks the pinned history and main SHA before checkout, then runs the existing backup, migration and service health checks. The running API and web images must both carry the approved Git revision.

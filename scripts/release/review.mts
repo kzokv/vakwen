@@ -92,8 +92,10 @@ function inventory(base: string, candidate: string) {
 function assess(changes: Change[], commits: string[], version: string, blockers: string[]) {
   const uncovered = new Set(commits);
   for (const change of changes) {
-    const label = "PR #" + change.pr;
-    if (!Number.isSafeInteger(change.pr) || change.pr < 1) blockers.push("Missing PR evidence");
+    // An isolated hotfix is its own work PR. GitHub assigns its number after preflight.
+    const pending = process.argv[2] === "--pending-hotfix" && change.pr === undefined;
+    const label = pending ? "Hotfix" : "PR #" + change.pr;
+    if (!pending && (!Number.isSafeInteger(change.pr) || change.pr < 1)) blockers.push("Missing PR evidence");
     if (!Array.isArray(change.tickets) || !change.tickets.length ||
         !change.tickets.every(ticket => /^KZO-[1-9]\d*$/.test(ticket))) blockers.push(label + ": missing Linear evidence");
     if (!Array.isArray(change.commits) || !change.commits.length ||

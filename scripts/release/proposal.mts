@@ -18,12 +18,12 @@ export function promotionId(previous: string) {
 
 export const promotionMarker = (id: string) => `<!-- vakwen-promotion:${id} -->`;
 
-export function primaryLabels(review: Review) {
+export function primaryLabels(review: { changes: Pick<Review["changes"][number], "impact" | "label">[] }) {
   return [...new Set(review.changes.map(c =>
     c.label ?? (["fix", "correction"].includes(c.impact) ? "bug" : "enhancement")))];
 }
 
-export function releaseNotes(changes: Review["changes"]) {
+export function releaseNotes(changes: Pick<Review["changes"][number], "impact" | "summary" | "action">[]) {
   const groups = ["Breaking changes", "Additions", "Fixes", "Maintenance"];
   return groups.flatMap((heading, index) => {
     const rows = changes.filter(c => (c.impact === "maintenance" ? 3 : impacts.get(c.impact)) === index);
