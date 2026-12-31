@@ -1,8 +1,8 @@
 # Production activation · KZO-285
 
-**Restricted SSH, writer scope and both verifier pins verified. Hold before the production freeze.** Arrange a trusted restore connection and complete the remaining rehearsal checks. Leave deployment enabled until the maintainer coordinates the freeze.
+**Restricted SSH, writer scope, both verifier pins and the isolated restore verified. Hold before the production freeze.** Complete the remaining credential, rehearsal and notification checks. Leave deployment enabled until the maintainer coordinates the freeze.
 
-[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The maintainer authorized the restricted reader setup, writer verification and both verifier pin updates. No freeze, baseline reservation, promotion, deployment or publication took place.
+[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The maintainer authorized the restricted reader setup, writer verification, both verifier pin updates and a temporary trusted Docker connection for the isolated restore. No freeze, baseline reservation, promotion, deployment or publication took place.
 
 ## Evidence collected on 2026-12-31 UTC
 
@@ -22,7 +22,15 @@ The restriction applies to this key on an existing account. The account home rep
 
 ### Database
 
-All 115 migration names through `125_meta_muse_oauth_client.sql` and the running API's numbered SQL file digest matched the [recorded values](production-provenance.md#database-evidence). Zero invalid indexes and zero unvalidated constraints. All ledger checksums were null, so historical execution bytes remain unproven. At 03:57 the deployment dump matched the recorded 97,336,158 bytes and SHA-256 and passed gzip validation. The successful isolated restore at 02:28 was KZO-284 evidence. No new restore was performed over the unverified Docker TCP connection.
+All 115 migration names through `125_meta_muse_oauth_client.sql` and the running API's numbered SQL file digest matched the [recorded values](production-provenance.md#database-evidence). Zero invalid indexes and zero unvalidated constraints. All ledger checksums were null, so historical execution bytes remain unproven. At 03:57 the deployment dump matched the recorded 97,336,158 bytes and SHA-256 and passed gzip validation. The 02:28 isolated restore was KZO-284 evidence.
+
+### Trusted restore rehearsal
+
+At 05:27 UTC, the source snapshot from [attempt 2](https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2) passed the size, SHA-256 and gzip checks again. The live ledger matched the 115 numbered migration names in the deployed Git revision. The operator independently confirmed the physical Mac's SSH host fingerprint and Docker Desktop socket. The VM forwarded a private Unix socket over host-key-pinned SSH and used an isolated Docker client configuration. The default TCP relay stayed unchanged and carried no backup data.
+
+An empty PostgreSQL 16.13 container passed the isolation checks before transfer. A separate temporary container received the compressed backup directly into tmpfs. Networking was disabled, PostgreSQL listened only on a Unix socket, the root filesystem was read-only and there were no host mounts. Swap was disabled for the container. The in-container size, SHA-256 and gzip checks passed at 05:34 UTC.
+
+At 05:35 UTC, gzip and the single-transaction psql restore each exited 0. The restored ledger matched the deployed Git revision and live database through `125_meta_muse_oauth_client.sql` with the [same digest](production-provenance.md#database-evidence). Users, accounts, daily holding snapshots and currency wallet snapshots were readable and nonempty. There were no invalid indexes or unvalidated constraints. Both disposable containers were removed and the temporary tunnel was closed. This proves recovery of the December 19 snapshot only. Reconcile subsequent writes and repeat the [trusted restore](production-provenance.md#repeat-the-isolated-restore) during the freeze.
 
 ### Candidate
 
@@ -57,7 +65,7 @@ The Codex schedule was active for Monday 09:00 Asia/Taipei with no recorded runs
 Use the [cutover sequence](rollout.md#cutover-and-first-release) in order. Record timestamps, full SHAs, rule IDs, attempt URLs and decisions in the operator log. Stop on missing or inconsistent evidence. Keep credentials, private keys and database contents out of the log.
 
 1. **Stage the reviewed tools.** Keep the verified pins unless a reviewed change requires another revision. Confirm the operator and publication credentials are available in their intended scopes. Complete the remaining isolated rehearsal and operator notification checks. Keep production free of test writes. Stage the reviewed verifier and workflows from a trusted checkout. Recheck the pins and writer scope for drift during the freeze.
-2. **Coordinate the freeze.** Record the maintainer's freeze on production merges and dispatches. Drain outstanding runs and inspect the workflows now on main. If main still lacks the new gates, disable the legacy deployment workflow while frozen, recheck the queue and keep it disabled through the first promotion merge and its main push CI. Repeat the live preflight. Match both running revisions from a fresh restricted read to main and the latest successful deployment attempt. Recheck migrations and backup integrity. Repeat the isolated restore on a trusted local or authenticated encrypted Docker connection. Account for writes since the snapshot. If the window must end early, reconcile queued work, refs and workflow state with the maintainer before resuming production changes.
+2. **Coordinate the freeze.** Record the maintainer's freeze on production merges and dispatches. Drain outstanding runs and inspect the workflows now on main. If main still lacks the new gates, disable the legacy deployment workflow while frozen, recheck the queue and keep it disabled through the first promotion merge and its main push CI. Repeat the live preflight. Match both running revisions from a fresh restricted read to main and the latest successful deployment attempt. Recheck migrations and backup integrity. Re-establish a trusted Docker connection and [repeat the isolated restore](production-provenance.md#repeat-the-isolated-restore). Account for writes since the snapshot. If the window must end early, reconcile queued work, refs and workflow state with the maintainer before resuming production changes.
 3. **Stop for live authorization.** Only on an explicit request, [prepare the baseline](README.md#one-time-production-baseline) on one dedicated Linear ticket with the verified running SHA and exact notes. The maintainer personally posts the returned approval text. Recheck the approval and live evidence immediately before atomic confirmation and tagging. Match v1.0.0, manifest, immutable tag, release notes and original ticket without redeployment or backfill.
 
 After baseline verification or withdrawal of access, remove only the dedicated key entry, confirm that key is denied and the original login works, then retire the temporary probe and local reader credentials.
