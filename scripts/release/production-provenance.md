@@ -58,4 +58,4 @@ Host vakwen-baseline
 )
 ```
 
-5. Repeat the final read during the freeze. The verifier generates a fresh UUID for every invocation. It requires the echoed challenge and both revisions to agree with the verified attempt. The read creates no ticket, reservation or tag. Record only sanitized results. Remove the dedicated key and probe after the baseline is verified or if access is withdrawn. Preserve the [separate approval process](README.md#approval-and-recovery).
+5. Repeat the final read during the freeze. The check runs in a subshell. For any later, separately authorized baseline command, source `. "$HOME/.local/libexec/vakwen/baseline.env"` again in the operator session. The verifier generates a fresh UUID for every invocation. It requires the echoed challenge and both revisions to agree with the verified attempt. The read creates no ticket, reservation or tag. Record only sanitized results. Remove the dedicated key and probe after the baseline is verified or if access is withdrawn. Preserve the [separate approval process](README.md#approval-and-recovery).
