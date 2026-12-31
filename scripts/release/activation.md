@@ -1,12 +1,44 @@
 # Production activation · KZO-285
 
-**Pre-freeze rehearsal complete. Production remains unfrozen.** Operator reads, credential placement, isolated release behavior and delivery to the operator inbox passed. The checks did not write to Linear or run workflows using the main-only GitHub secrets. Review those limits before scheduling the freeze. Leave the deployment workflow enabled until the maintainer coordinates the window.
+**Production release freeze active since 2026-12-31 at 05:44 UTC.** Updates to main are blocked and the legacy production workflow is disabled. The application remains live and accepts writes. Leave both controls in place. The maintainer authorized the freeze, live checks and an additional backup. Baseline preparation and publication still require separate decisions.
 
-[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The maintainer authorized the restricted reader setup, writer verification, both verifier pin updates, a temporary trusted Docker connection for the isolated restore and the credential and notification rehearsal. No freeze, baseline reservation, promotion, deployment or publication took place.
+[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. No baseline reservation, promotion, deployment or publication took place.
 
-## Evidence collected on 2026-12-31 UTC
+## Freeze record on 2026-12-31 UTC
 
-Repeat the production inspection during the freeze. The successful dev run below supersedes the failed run in the KZO-283 record only for this candidate.
+### Release controls
+
+No main PR or production run was outstanding. Main still contained the legacy deployment triggers without the new gate or publisher. At 05:44:03 the operator added [temporary ruleset 30955876](https://github.com/kzokv/vakwen/settings/rules/30955876), restricting updates to `refs/heads/main` with no bypass actors. At 05:44:10 the operator disabled only [production deployment](https://github.com/kzokv/vakwen/actions/workflows/deploy.yml) (workflow 239820694). GitHub reported `disabled_manually` and an empty deployment queue. Dev deployment stayed active.
+
+The six permanent [policies](rollout.md#kzo-283-configuration-record) matched rehearsal. Both main-only writer environments retained verifier `465529c1184cefbc0b814b49be03425937424b6d`, the protected dev revision with successful [push CI](https://github.com/kzokv/vakwen/actions/runs/52894713044/attempts/1). The local release tools and workflows matched that revision. The App scope check again found only Vakwen. Each key obtained only Contents write and Metadata read. GitHub confirmed all three test tokens were revoked. The [credential limits](#credential-and-notification-recheck) still apply.
+
+### Live production checks
+
+At 05:44:54 the restricted SSH challenge matched both healthy running services to protected main `d5aacf005582c4e159a013c61a8c1e8b92d4aeb2` and [deployment 50445473387, attempt 2](https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2). There were no pending migrations. The 115 live migration names and running API SQL digest matched [KZO-284](production-provenance.md#database-evidence). No invalid indexes or unvalidated constraints were found. The live ledger still had no historical checksums.
+
+### Recovery evidence
+
+The deployment log identified `vakwen_20261219_050814.sql.gz`. Its size, SHA-256 and gzip integrity matched the earlier record. At 05:52:11 the [isolated restore](production-provenance.md#repeat-the-isolated-restore) passed. Of 61 public tables, 14 differed in row count from a read-only production snapshot at 05:50 UTC, including trades, cash-ledger entries and both snapshot tables. The database also showed user activity since December 19. Restoring the deployment backup alone would lose later changes.
+
+With separate permission the operator started an additional PostgreSQL 16.12 dump at 05:50:14 and verified it by 05:51:24. The new file is in the production backup directory on QNAP. Mode was `0600` and owner and group were `1000:1000`. All ten prior deployment backups retained their names, inodes, sizes and modification times. No pruning ran.
+
+| Backup | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `kzo285-freeze-20261231_055014UTC.sql.gz` | 97,158,143 | `ba564f446b5d224b3af9bfab14dd07c3f2440a4d08698029cc0c42fb1b96841c` |
+
+At 05:58:17 the fresh backup passed the same isolated restore. Both restores ran on PostgreSQL 16.13 through the [pinned SSH tunnel](#trusted-restore-rehearsal) with network-disabled containers and memory-backed storage. Each in-container size, SHA-256 and gzip check passed. Both single-transaction restores and both gzip processes exited 0. Each restored ledger matched all 115 migration names. Both databases had readable, nonempty representative tables, zero invalid indexes and zero unvalidated constraints.
+
+The fresh restore matched the 05:50 production row counts across all 61 public tables. Counts cannot establish row-level equality or cover later writes. The disposable containers were removed, the tunnel closed and the temporary comparison files deleted. No production database was restored.
+
+The separate name keeps the additional backup outside the deployment script's `vakwen_*.sql.gz` retention pattern. Manage its retention explicitly. Production reported WAL archiving off and no streaming replicas or replication slots. External recovery coverage was unverified. Account for later writes before any rollback. See the [database rollback procedure](../../docs/002-operations/runbook.md#91-automatic-rollback).
+
+### Final readback
+
+At 05:56 the saved backup still passed integrity checks and the live database evidence was unchanged. Strict release typechecking and all 133 isolated release and infrastructure tests passed in the freeze window. At 05:57:59 a second restricted challenge matched both services to main and the same deployment attempt. By 05:58:04 GitHub showed unchanged branch tips, the temporary restriction active, production deployment disabled and no open main PR or outstanding production run. No release history branch, version tags or GitHub Releases existed. The weekly check returned `missing baseline` as expected. [Separate authorization](#before-establishing-v100) is next.
+
+## Earlier evidence on 2026-12-31 UTC
+
+The following observations predate the freeze. The successful dev run below supersedes the failed run in the KZO-283 record only for this candidate.
 
 ### Production
 
@@ -30,7 +62,7 @@ At 05:27 UTC, the source snapshot from [attempt 2](https://github.com/kzokv/vakw
 
 An empty PostgreSQL 16.13 container passed the isolation checks before transfer. A separate temporary container received the compressed backup directly into tmpfs. Networking was disabled, PostgreSQL listened only on a Unix socket, the root filesystem was read-only and there were no host mounts. Swap was disabled for the container. The in-container size, SHA-256 and gzip checks passed at 05:34 UTC.
 
-At 05:35 UTC, gzip and the single-transaction psql restore each exited 0. The restored ledger matched the deployed Git revision and live database through `125_meta_muse_oauth_client.sql` with the [same digest](production-provenance.md#database-evidence). Users, accounts, daily holding snapshots and currency wallet snapshots were readable and nonempty. There were no invalid indexes or unvalidated constraints. Both disposable containers were removed and the temporary tunnel was closed. This proves recovery of the December 19 snapshot only. Reconcile subsequent writes and repeat the [trusted restore](production-provenance.md#repeat-the-isolated-restore) during the freeze.
+At 05:35 UTC, gzip and the single-transaction psql restore each exited 0. The restored ledger matched the deployed Git revision and live database through `125_meta_muse_oauth_client.sql` with the [same digest](production-provenance.md#database-evidence). Users, accounts, daily holding snapshots and currency wallet snapshots were readable and nonempty. There were no invalid indexes or unvalidated constraints. Both disposable containers were removed and the temporary tunnel was closed. This proves recovery of the December 19 snapshot only. See the [freeze record](#recovery-evidence) for the newer backup and restore checks.
 
 ### Candidate
 
@@ -74,13 +106,12 @@ The Codex schedule was active for Monday 09:00 Asia/Taipei with no recorded runs
 
 Use the [cutover sequence](rollout.md#cutover-and-first-release) in order. Record timestamps, full SHAs, rule IDs, attempt URLs and decisions in the operator log. Stop on missing or inconsistent evidence. Keep credentials, private keys and database contents out of the log.
 
-1. **Review the evidence and stage the tools.** Account for the [credential limits](#credential-and-notification-recheck). Rehearse again if credentials, operator, routing or triggers change. Keep production free of test writes. Stage the reviewed verifier and workflows from a trusted checkout. Recheck the pins and writer scope for drift during the freeze.
-2. **Coordinate the freeze.** Record the maintainer's freeze on production merges and dispatches. Drain outstanding runs and inspect the workflows now on main. If main still lacks the new gates, disable the legacy deployment workflow while frozen, recheck the queue and keep it disabled through the first promotion merge and its main push CI. Repeat the live preflight. Match both running revisions from a fresh restricted read to main and the latest successful deployment attempt. Recheck migrations and backup integrity. Re-establish a trusted Docker connection and [repeat the isolated restore](production-provenance.md#repeat-the-isolated-restore). Account for writes since the snapshot. If the window must end early, reconcile queued work, refs and workflow state with the maintainer before resuming production changes.
-3. **Stop for live authorization.** Only on an explicit request, [prepare the baseline](README.md#one-time-production-baseline) on one dedicated Linear ticket with the verified running SHA and exact notes. The maintainer personally posts the returned approval text. Recheck the approval and live evidence immediately before atomic confirmation and tagging. Match v1.0.0, manifest, immutable tag, release notes and original ticket without redeployment or backfill.
+1. **Maintain the freeze.** Before proceeding, verify both [release controls](#release-controls), empty queues, approved verifier pins, writer scope and the protected branch tips. Refresh the restricted read and deployment evidence. Check for migration, backup or workflow changes. Repeat the relevant rehearsals on drift. If the window must end early, reconcile queues, refs and workflow state with the maintainer before restoring the prior controls.
+2. **Stop for live authorization.** Only on an explicit request, [prepare the baseline](README.md#one-time-production-baseline) on one dedicated Linear ticket with the verified running SHA and exact notes. The maintainer personally posts the returned approval text. Recheck the approval and live evidence immediately before atomic confirmation and tagging. Match v1.0.0, manifest, immutable tag, release notes and original ticket without redeployment or backfill.
 
 After baseline verification or withdrawal of access, remove only the dedicated key entry, confirm that key is denied and the original login works, then retire the temporary probe and local reader credentials.
 
 ## After establishing v1.0.0
 
-1. **Promote once.** After the baseline is verified, review the exact dev candidate and its push CI. On explicit request, [prepare the dev-to-main proposal](README.md#promotion-preparation). Verify the reservation, reviewed snapshot, PR gates and operational risks before merge. Only the maintainer personally merges into main. Never enable auto-merge. Verify the merged tree and successful push CI for that exact main SHA. If deployment stayed enabled, monitor the automatic run. Only if disabled for bootstrap, inspect the new workflows on main and check the queue before and after re-enabling. In that case dispatch once with the exact push CI run ID as `ci_run` only if no deployment started or is queued.
+1. **Promote once.** After the baseline is verified, review the exact dev candidate and its push CI. On explicit request, [prepare the dev-to-main proposal](README.md#promotion-preparation). Verify the reservation, reviewed snapshot, PR gates and operational risks before merge. Immediately before the maintainer personally merges the approved PR, obtain authorization to remove only temporary ruleset 30955876. Recheck all six permanent policies and keep production deployment disabled through the merge and main push CI. Never enable auto-merge. Verify the merged tree and successful push CI for that exact main SHA. Inspect the new workflows on main and check the queue before and after re-enabling deployment. Dispatch once with the exact push CI run ID as `ci_run` only if no deployment started or is queued.
 2. **Reconcile before lifting the freeze.** Record exactly one healthy deployment, migration and receipt. [Verify publication](README.md#verify-a-release) by explicit version and latest confirmation against both running services, SHA, tag, manifest, release and ticket. If publication is interrupted, [recover publication](README.md#publication-recovery) from the original attempt without redeploying. Verify the next comparison starts at the new confirmation. Check the first scheduled Codex run, its identity and delivery, operator notifications and both automatic workflows before closing activation. Escalate any gap and keep [KZO-272](https://linear.app/kzokv/issue/KZO-272) open for maintainer sign-off.
