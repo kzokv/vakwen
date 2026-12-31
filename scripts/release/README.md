@@ -85,6 +85,8 @@ The command checks the successful dev push workflow, creates or resumes the Line
 
 Retry the full input after an interrupted write. A draft marked as preparing is incomplete. Reconcile unexpected edits or a missing PR before retrying. If a revision was reserved but the draft still shows an older revision, inspect both versions and preserve any manual text first. Only after explicit reconciliation, retry the same preparation with `resumeSnapshot` set to the active digest reported by the error to restore the generated draft. The ticket identity persists through hotfixes until the standard promotion is confirmed. After a hotfix synchronize dev and repeat the review against the new baseline. To change notes, scope, evidence or version, return the PR to draft and prepare the revised input. Review the new revision from scratch.
 
+Linear may wrap individual Markdown link destinations in angle brackets. The verifier accepts either spelling for each exact destination. Keep the entire generated block intact, including link labels, version, revision, reviewed tree and snapshot. Place operator notes on separate lines outside the block.
+
 Before personal merge send `{"op":"check","snapshot":"<reviewed SHA-256>"}` to the same command. This reads external state without writing to services or refs. It verifies the current reservation, heads, computed merge tree, evidence links, CI and generated PR against the reviewed digest. Any mismatch blocks handoff. Confirm required PR checks and review comments separately. Only the maintainer may merge in GitHub. Preparation never enables auto-merge, tags, deploys or publishes. Post-merge approval verification is a separate step.
 
 ## Production hotfix
@@ -129,6 +131,8 @@ Before activation, rehearse with `npx vitest run scripts/release/publication.tes
 4. The publisher makes at most three attempts per run for transient service failures (timeouts, transport errors, HTTP 408, 429 and 5xx). It waits two then four seconds and rechecks the evidence and external state before writing. A conflict stops the run immediately. Keep production running throughout.
 
 ## Publication recovery
+
+When reconciling the release ticket, publication accepts plain and angle-bracketed Markdown destinations for the same release, manifest and deployment URLs. A conflicting destination requires investigation before retrying. The publication workflow runs the pinned verifier, so confirm the pin includes this behavior before cutover.
 
 Before enabling publication, pin a reviewed revision supporting `recover`. Configure the operator to receive failed Actions run notifications for **Publish Vakwen Release** and test delivery. Keep original deployment logs, artifacts and main CI evidence available through the recovery window. A failed job emits an error annotation and a run summary. On retry exhaustion the failed step identifies the stage, attempt URL and, once verified, the ticket, version and SHA. If a pending GitHub publication or acknowledgment exhausts retries, the publisher also records the failure on the original ticket when Linear is available.
 

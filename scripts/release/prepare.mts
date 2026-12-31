@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { openHistory } from "./history.mts";
 import { promotionReview, type Ledger } from "./ledger.mts";
-import { releaseTicket } from "./linear.mts";
+import { normalizeLinearLinks, releaseTicket } from "./linear.mts";
 import { createDraft, findPull, operator, syncDraft, verifyCI } from "./promotion-github.mts";
 import { primaryLabels, promotionMarker, promotionId, releaseNotes, renderProposal, type Review } from "./proposal.mts";
 import { allocate } from "./versions.mts";
@@ -65,6 +65,22 @@ function withPull(review: Review | z.infer<typeof hotfix>, pr: number): Review {
   return promotionReview.strip().parse({ ...review, changes: review.changes.map(change => ({ ...change, pr })) });
 }
 
+function matchTicketBlock(description: string, expected: string[]) {
+  const lines = description.split("\n");
+  const plain = lines.map(normalizeLinearLinks);
+  for (const text of expected) {
+    const block = text.split("\n");
+    const start = plain.findIndex((line, i) => line === block[0] &&
+      block.every((value, j) => value === plain[i + j]));
+    if (start !== -1) {
+      return {
+        text,
+        replace: (next: string) => [...lines.slice(0, start), next, ...lines.slice(start + block.length)].join("\n"),
+      };
+    }
+  }
+}
+
 export async function prepare(value: unknown, cwd?: string) {
   const request = requestSchema.parse(value);
   const check = request.op === "check";
@@ -103,15 +119,11 @@ export async function prepare(value: unknown, cwd?: string) {
   if (active && active.ticket !== ticket.identifier) throw Error("Conflicting release ticket");
 
   // Replace only a known block. Leave operator notes around it intact.
-  const description = ticket.description;
   const prior = ledger.entries.flatMap(({ request, version }) =>
     request.op === "reserve" && request.promotion?.issueId === issueId
       ? [renderProposal({ ...request, version }).description] : []);
-  const block = [...prior.reverse(), initial].flatMap(text => [
-    text, text.replace(/\((https:\/\/[^)]+)\)/g, "(<$1>)"),
-  ]).find(text => description.includes(text));
-  const normalized = block?.replace(/\(<(https:\/\/[^>]+)>\)/g, "($1)");
-  if (!block || (check && normalized !== current?.description)) throw Error("Missing or changed release ticket evidence");
+  const block = matchTicketBlock(ticket.description, [...prior.reverse(), initial]);
+  if (!block || (check && block.text !== current?.description)) throw Error("Missing or changed release ticket evidence");
   const work = [...new Set(review.changes.flatMap(change => change.tickets))];
   if (work.includes(ticket.identifier)) throw Error("Expected a distinct release ticket");
   const notes = releaseNotes(review.changes);
@@ -133,7 +145,7 @@ export async function prepare(value: unknown, cwd?: string) {
   if (check && request.snapshot && request.snapshot !== proposal.result.snapshot) throw Error("Stale proposal snapshot");
   if (!check) {
     await syncDraft(pull, proposal.title, proposal.body, login, labels);
-    if (normalized !== proposal.description) await tracker.update(description.replace(block, () => proposal.description));
+    if (block.text !== proposal.description) await tracker.update(block.replace(proposal.description));
     pull = await findPull(review, marker, branch);
   }
   if (pull?.number !== proposal.result.pull || pull.title !== proposal.title || pull.body !== proposal.body ||

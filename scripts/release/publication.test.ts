@@ -405,18 +405,25 @@ it("v1.2.0 pending: ship v1.2.1 from main → recover once without displacing th
   expect(h.read().confirmed.slice(-2).map(r => r.publication)).toEqual(["published", "published"]);
 });
 
-it("interrupted ticket update: partial links and lost response → retain each link exactly once", async () => {
+it.each(["plain", "mixed"])("interrupted %s ticket update: partial links and lost response → retain each link exactly once", async format => {
   const url = repo + "/releases/tag/" + version;
   description += "\n\n[Vakwen " + version + "](" + url + ")";
   const request = fetch;
   vi.stubGlobal("fetch", async (target: string, options: RequestInit) => {
     const response = await request(target, options);
-    if (String(options.body).includes("issueUpdate(")) throw new TypeError("fetch failed");
+    if (String(options.body).includes("issueUpdate(")) {
+      if (format === "mixed") description = description.replace(/\((https:\/\/github\.com\/[^)]+)\)/g, "(<$1>)");
+      throw new TypeError("fetch failed");
+    }
     return response;
   });
-  await recover();
+  const result = await recover();
+  const saved = description;
+  if (format === "mixed") expect(saved).toContain("[Manifest](<" + result.manifest + ">)");
+  expect(await recover()).toEqual(result);
+  expect(description).toBe(saved);
   expect(writes).toEqual(["release", "ticket"]);
-  expect(description.split(url)).toHaveLength(2);
+  for (const link of [url, result.manifest, result.deployment]) expect(description.split(link)).toHaveLength(2);
   expect(description).toContain("Publication recovered");
 });
 
@@ -436,9 +443,11 @@ it("conflicting Linear evidence: recover → preserve ticket and publication unc
   const refs = server("show-ref");
   const original = description;
   for (const link of [result.url, result.manifest, result.deployment]) {
-    description = original.replace(link, link + "-wrong");
-    await expect(recover()).rejects.toThrow(/Conflicting Linear/);
-    expect(description).toBe(original.replace(link, link + "-wrong"));
+    for (const target of [link + "-wrong", "<" + link + "-wrong>", "<" + link]) {
+      description = original.replace(link, target);
+      await expect(recover()).rejects.toThrow(/Conflicting Linear/);
+      expect(description).toBe(original.replace(link, target));
+    }
   }
   expect(writes).toEqual(["release", "ticket"]);
   expect(server("show-ref")).toBe(refs);
