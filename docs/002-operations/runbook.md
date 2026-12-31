@@ -875,7 +875,7 @@ This repository uses two deployment lanes:
 - `dev` -> [`.github/workflows/deploy-dev.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy-dev.yml) -> GitHub Environment `dev`
 - `main` -> [`.github/workflows/deploy.yml`](/home/ubuntu/github/vakwen/.github/workflows/deploy.yml) -> GitHub Environment `production`
 
-Before the first tracked release complete the [activation checklist and isolated rehearsal](../../scripts/release/rollout.md). The Monday review reports in Actions and has no deployment authority.
+The [v1.0.1 activation record](../../scripts/release/rollout.md#activation-outcome) documents completion of the production freeze. The [Monday review](../../scripts/release/rollout.md#operator-delivery-settings) runs in Codex, stays silent when the verified trees match and has no deployment authority. Publication failures use GitHub Actions notifications and the job summary.
 
 Expected promotion flow:
 

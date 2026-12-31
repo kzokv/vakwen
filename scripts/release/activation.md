@@ -1,6 +1,6 @@
 # Production activation · KZO-285
 
-**Production release freeze active since 2026-12-31 at 05:44 UTC.** Updates to main are blocked and the legacy production workflow is disabled. The application remains live and accepts writes. Leave both controls in place. [Baseline v1.0.0](#baseline-publication) is published and verified. The [temporary SSH reader](#restricted-reader-retirement) has been retired. The first promotion remains pending.
+**Production freeze completed on 2026-12-31 UTC.** The [first production promotion](#first-production-promotion) succeeded. Both automated workflows are enabled and the [temporary SSH reader](#restricted-reader-retirement) remains retired. [KZO-272](https://linear.app/kzokv/issue/KZO-272) stays open for the [first scheduled Codex review and final maintainer sign-off](rollout.md#activation-outcome).
 
 [Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The dedicated baseline ticket is [KZO-286](https://linear.app/kzokv/issue/KZO-286/vakwen-release-v100).
 
@@ -8,7 +8,7 @@
 
 ### Release controls
 
-No main PR or production run was outstanding. Main still contained the legacy deployment triggers without the new gate or publisher. At 05:44:03 the operator added [temporary ruleset 30955876](https://github.com/kzokv/vakwen/settings/rules/30955876), restricting updates to `refs/heads/main` with no bypass actors. At 05:44:10 the operator disabled only [production deployment](https://github.com/kzokv/vakwen/actions/workflows/deploy.yml) (workflow 239820694). GitHub reported `disabled_manually` and an empty deployment queue. Dev deployment stayed active.
+No main PR or production run was outstanding. Main still contained the legacy deployment triggers without the new gate or publisher. At 05:44:03 the operator added temporary ruleset `30955876`, restricting updates to `refs/heads/main` with no bypass actors. At 05:44:10 the operator disabled only [production deployment](https://github.com/kzokv/vakwen/actions/workflows/deploy.yml) (workflow 239820694). GitHub reported `disabled_manually` and an empty deployment queue. Dev deployment stayed active.
 
 The six permanent [policies](rollout.md#kzo-283-configuration-record) matched rehearsal. Both main-only writer environments retained verifier `465529c1184cefbc0b814b49be03425937424b6d`, the protected dev revision with successful [push CI](https://github.com/kzokv/vakwen/actions/runs/52894713044/attempts/1). The local release tools and workflows matched that revision. The App scope check again found only Vakwen. Each key obtained only Contents write and Metadata read. GitHub confirmed all three test tokens were revoked. The [credential limits](#credential-and-notification-recheck) still apply.
 
@@ -65,6 +65,20 @@ On 2026-12-31 at 07:06:40 UTC a final restricted challenge matched both services
 The administrator removed the verified root-owned probe. At 07:10:09 the operator confirmed its absence and repeated the denial test. The temporary local key pair, dedicated host pin and configuration, installed reader and settings were removed. A fresh original login still succeeded after cleanup.
 
 GitHub reported the same production `DEPLOY_SSH_KEY` update time before and after retirement (2026-02-28 at 18:47:13 UTC). The secret value was inaccessible. Verification covered the server's exact public keys and GitHub metadata without dispatching a deployment. At 07:10:50 the main freeze remained active, production deployment was disabled, its queue was empty and the most recent run was still 50445473387, attempt 2.
+
+## First production promotion
+
+All times below are UTC on 2026-12-31. The operator removed only temporary ruleset `30955876` before the personal merge. All six [permanent rulesets](rollout.md#kzo-283-configuration-record) remained active. Production deployment stayed disabled through the merge and main push CI.
+
+| Time | Verified event |
+| --- | --- |
+| 12:06:12 | The maintainer merged [PR #344](https://github.com/kzokv/vakwen/pull/344) without auto-merge. The signed [main commit](https://github.com/kzokv/vakwen/commit/f42d45c528bf2864d9c679f89a7e8fda1eda46d6) was `f42d45c528bf2864d9c679f89a7e8fda1eda46d6`. Its tree matched [revision 2](https://github.com/kzokv/vakwen/blob/887ed0f2fa6d1db04670b17995fdc51ff3651de5/history.json) and reviewed dev commit `e4f0caa41dbaa412d7daefea2e06f2b3a7a20f9d`, the verifier pin in both writer environments. |
+| 12:21 | [Push CI 52961551594](https://github.com/kzokv/vakwen/actions/runs/52961551594) passed on the exact main commit. |
+| 12:24–12:25 | The deployment queue was empty before and after enabling the workflow and immediately before dispatch. One dispatch on main supplied `ci_run=52961551594`. The verifier [recorded approval](https://github.com/kzokv/vakwen/commit/41d77297a75987f801fa19104b4ef4a817f6c0b4) before the remote deploy. |
+| 12:39 | [Deployment 52964179631, attempt 1](https://github.com/kzokv/vakwen/actions/runs/52964179631/attempts/1) succeeded. The job verified the API and web image revisions, both health checks and `125_meta_muse_oauth_client.sql` in `schema_migrations`. The single receipt `production-deployment-52964179631-1` matched the approved snapshot, deployed SHA and CI attempt. |
+| 12:40 | [Automatic publication 52966277945, attempt 1](https://github.com/kzokv/vakwen/actions/runs/52966277945/attempts/1) succeeded. The writer [confirmed and tagged v1.0.1](https://github.com/kzokv/vakwen/blob/06ae9979ca5272654131cbe35b42102857671677/history.json), [acknowledged publication](https://github.com/kzokv/vakwen/commit/ee65f531e4bf50cf97531965d22e0f3989acab2d) and linked the release, manifest and deployment on [KZO-287](https://linear.app/kzokv/issue/KZO-287). |
+
+[Verification](README.md#verify-a-release) by explicit version and by latest confirmation returned the same [v1.0.1 release](https://github.com/kzokv/vakwen/releases/tag/v1.0.1), commit, ticket, manifest and attempt. Both queues drained with one deployment and one publication. The manual weekly preflight verified both confirmed releases and exited successfully without output because dev and v1.0.1 had the same tree. The first scheduled execution remains pending.
 
 ## Earlier evidence on 2026-12-31 UTC
 
@@ -144,6 +158,8 @@ Use the [cutover sequence](rollout.md#cutover-and-first-release) in order. Recor
 The [one-time reader retirement](#restricted-reader-retirement) is complete. Keep it retired during normal releases.
 
 ## After establishing v1.0.0
+
+The one-time promotion and reconciliation below are complete. Follow the [remaining sign-off steps](rollout.md#activation-outcome) for KZO-272.
 
 1. **Promote once.** After the baseline is verified, review the exact dev candidate and its push CI. On explicit request, [prepare the dev-to-main proposal](README.md#promotion-preparation). Verify the reservation, reviewed snapshot, PR gates and operational risks before merge. Immediately before the maintainer personally merges the approved PR, obtain authorization to remove only temporary ruleset 30955876. Recheck all six permanent policies and keep production deployment disabled through the merge and main push CI. Never enable auto-merge. Verify the merged tree and successful push CI for that exact main SHA. Inspect the new workflows on main and check the queue before and after re-enabling deployment. Dispatch once with the exact push CI run ID as `ci_run` only if no deployment started or is queued.
 2. **Reconcile before lifting the freeze.** Record exactly one healthy deployment, migration and receipt. [Verify publication](README.md#verify-a-release) by explicit version and latest confirmation against both running services, SHA, tag, manifest, release and ticket. If publication is interrupted, [recover publication](README.md#publication-recovery) from the original attempt without redeploying. Verify the next comparison starts at the new confirmation. Check the first scheduled Codex run, its identity and delivery, operator notifications and both automatic workflows before closing activation. Escalate any gap and keep [KZO-272](https://linear.app/kzokv/issue/KZO-272) open for maintainer sign-off.
