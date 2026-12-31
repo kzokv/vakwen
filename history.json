@@ -283,5 +283,254 @@
       ]
     },
     "version": "v1.0.1"
+  },
+  {
+    "request": {
+      "op": "reserve",
+      "ticket": "KZO-287",
+      "revision": 2,
+      "base": "v1.0.0",
+      "tree": "423f4534fcde26368c8140876f6c2c3325303941",
+      "notes": "### Fixes\n- Historical deployment checks now recognize older logs when GitHub omits the step name and the deployment can still be verified. Required action — None.\n- Approval checks now recognize equivalent Linear link formatting while still requiring the full approval from the authorized maintainer. Required action — None.\n- Release checks now accept Linear’s link formatting. Retrying a saved publication update preserves existing links and operator notes. Required action — None.\n\n### Maintenance\n- Release reviews now compare all Vakwen components with the last confirmed production deployment. Required action — None.\n- Concurrent release proposals reserve distinct version numbers in a protected history. Required action — None.\n- The release history now starts at v1.0.0, the version verified in production. Required action — None.\n- Each draft promotion links the proposed version and notes to the exact changes under review. Required action — None.\n- Production deployments check the maintainer’s merge and CI results and record the health of both services. Required action — None.\n- Release notes and tags are published only after the production deployment is verified. Required action — None.\n- Operators can recover an interrupted publication without deploying the application again. Required action — None.\n- Urgent production fixes can ship independently and be synchronized back to development. Required action — None.\n- The rollout guide now covers the first production promotion and failure notifications. Required action — None.\n- Weekly Codex reviews skip unchanged releases. A dedicated GitHub App handles protected release records. Required action — None.\n- The baseline check verifies the running API and web images against the original deployment. Required action — None.",
+      "promotion": {
+        "review": {
+          "base": "v1.0.0",
+          "main": "d5aacf005582c4e159a013c61a8c1e8b92d4aeb2",
+          "candidate": "e4f0caa41dbaa412d7daefea2e06f2b3a7a20f9d",
+          "changes": [
+            {
+              "pr": 331,
+              "tickets": [
+                "KZO-273"
+              ],
+              "commits": [
+                "1099038860d09be8864c0dd731ceca69749d8c53"
+              ],
+              "impact": "maintenance",
+              "summary": "Release reviews now compare all Vakwen components with the last confirmed production deployment.",
+              "action": "None.",
+              "reason": "review.mts and ADR-0004 introduce read-only release comparison and version selection for operators."
+            },
+            {
+              "pr": 332,
+              "tickets": [
+                "KZO-274"
+              ],
+              "commits": [
+                "253d084a7d86ab0eac6ba689f3bec051a7989957"
+              ],
+              "impact": "maintenance",
+              "summary": "Concurrent release proposals reserve distinct version numbers in a protected history.",
+              "action": "None.",
+              "reason": "history.mts and ledger.mts serialize reservations and record confirmed revisions independently of application branches."
+            },
+            {
+              "pr": 333,
+              "tickets": [
+                "KZO-275"
+              ],
+              "commits": [
+                "dc90d2820631b74c64eebe8283bc08f9cd2d1dca"
+              ],
+              "impact": "maintenance",
+              "summary": "The release history now starts at v1.0.0, the version verified in production.",
+              "action": "None.",
+              "reason": "baseline.mts requires human approval and evidence before recording the original production deployment."
+            },
+            {
+              "pr": 334,
+              "tickets": [
+                "KZO-276"
+              ],
+              "commits": [
+                "b18a9d119cd4d06f60ba1d55f8cb5d61ff142f93"
+              ],
+              "impact": "maintenance",
+              "summary": "Each draft promotion links the proposed version and notes to the exact changes under review.",
+              "action": "None.",
+              "reason": "prepare.mts and proposal.mts tie version and release notes to the reviewed promotion tree."
+            },
+            {
+              "pr": 335,
+              "tickets": [
+                "KZO-277"
+              ],
+              "commits": [
+                "336323e5dbfe6bf0855354b644d94b867bcc6ed9"
+              ],
+              "impact": "maintenance",
+              "summary": "Production deployments check the maintainer’s merge and CI results and record the health of both services.",
+              "action": "None.",
+              "reason": "production.mts and deploy.sh gate production on the maintainer merge and exact main push CI, then record service health and migration evidence."
+            },
+            {
+              "pr": 336,
+              "tickets": [
+                "KZO-278"
+              ],
+              "commits": [
+                "74a8175e39262a819e4883f13c09273d4ffa7c29"
+              ],
+              "impact": "maintenance",
+              "summary": "Release notes and tags are published only after the production deployment is verified.",
+              "action": "None.",
+              "reason": "publication.mts and publish-release.yml verify deployment evidence before confirming, tagging and publishing."
+            },
+            {
+              "pr": 337,
+              "tickets": [
+                "KZO-279"
+              ],
+              "commits": [
+                "95ef97447abe17456c908950c56ee401199c55a6"
+              ],
+              "impact": "maintenance",
+              "summary": "Operators can recover an interrupted publication without deploying the application again.",
+              "action": "None.",
+              "reason": "retry.mts and publication.mts bound recovery retries and reconcile the original ticket without redeployment."
+            },
+            {
+              "pr": 338,
+              "tickets": [
+                "KZO-280"
+              ],
+              "commits": [
+                "581a110eba01f90233d70db69391191b52a6db12"
+              ],
+              "impact": "maintenance",
+              "summary": "Urgent production fixes can ship independently and be synchronized back to development.",
+              "action": "None.",
+              "reason": "hotfix.mts isolates production fixes from other development and tracks synchronization."
+            },
+            {
+              "pr": 339,
+              "tickets": [
+                "KZO-281"
+              ],
+              "commits": [
+                "bf8ac18d23fe1e7de20bdef9b624601c30c50c29"
+              ],
+              "label": "documentation",
+              "impact": "maintenance",
+              "summary": "The rollout guide now covers the first production promotion and failure notifications.",
+              "action": "None.",
+              "reason": "rollout.md documents cutover, notifications and the weekly review procedure as amended by KZO-283."
+            },
+            {
+              "pr": 340,
+              "tickets": [
+                "KZO-282"
+              ],
+              "commits": [
+                "9be58d11a31cc6439989b51a9934917e4b0c2299"
+              ],
+              "impact": "fix",
+              "summary": "Historical deployment checks now recognize older logs when GitHub omits the step name and the deployment can still be verified.",
+              "action": "None.",
+              "reason": "deployment-log.mts accepts historical UNKNOWN STEP only with matching unique successful deployment job and time window."
+            },
+            {
+              "pr": 341,
+              "tickets": [
+                "KZO-283"
+              ],
+              "commits": [
+                "dcde7db1694d1303a0e0b0b87a81a63d99bb762e"
+              ],
+              "impact": "maintenance",
+              "summary": "Weekly Codex reviews skip unchanged releases. A dedicated GitHub App handles protected release records.",
+              "action": "None.",
+              "reason": "The writer workflows scope App tokens, and weekly.mts skips unchanged trees for scheduled Codex review."
+            },
+            {
+              "pr": 342,
+              "tickets": [
+                "KZO-284"
+              ],
+              "commits": [
+                "465529c1184cefbc0b814b49be03425937424b6d"
+              ],
+              "impact": "maintenance",
+              "summary": "The baseline check verifies the running API and web images against the original deployment.",
+              "action": "None.",
+              "reason": "baseline-reader.mts and baseline-probe.sh check both running image revisions for baseline provenance."
+            },
+            {
+              "pr": 343,
+              "tickets": [
+                "KZO-285"
+              ],
+              "commits": [
+                "e8f80b388e54a05790ee6f132f4ddac05cbc49cd"
+              ],
+              "impact": "fix",
+              "summary": "Approval checks now recognize equivalent Linear link formatting while still requiring the full approval from the authorized maintainer.",
+              "action": "None.",
+              "reason": "baseline-services.mts accepts equivalent Linear approval link rendering while checking full text, author and targets. activation.md records baseline publication and reader retirement."
+            },
+            {
+              "pr": 345,
+              "tickets": [
+                "KZO-288"
+              ],
+              "commits": [
+                "e4f0caa41dbaa412d7daefea2e06f2b3a7a20f9d"
+              ],
+              "impact": "fix",
+              "summary": "Release checks now accept Linear’s link formatting. Retrying a saved publication update preserves existing links and operator notes.",
+              "action": "None.",
+              "reason": "The [KZO-288 regression tests](https://github.com/kzokv/vakwen/pull/345/files) cover mixed Markdown destinations and a lost update response. The verifier still rejects changed evidence. This addresses the [publication recovery finding](https://github.com/kzokv/vakwen/pull/344#discussion_r5107693408)."
+            }
+          ],
+          "operations": {
+            "tests": {
+              "sha": "e4f0caa41dbaa412d7daefea2e06f2b3a7a20f9d",
+              "conclusion": "success",
+              "run": "https://github.com/kzokv/vakwen/actions/runs/52943734989/attempts/1"
+            },
+            "configuration": "Keep the production freeze active. Verify `RELEASE_VERIFIER_SHA` in both `production` and `release-publication` against [the reviewed dev commit](https://github.com/kzokv/vakwen/commit/e4f0caa41dbaa412d7daefea2e06f2b3a7a20f9d) (`e4f0caa41dbaa412d7daefea2e06f2b3a7a20f9d`). Recheck the writer scope and deployment account access. Only the maintainer may merge after separate authorization to remove the temporary main restriction. Keep `deploy.yml` disabled through that merge and main push CI. Follow the [first promotion procedure](https://github.com/kzokv/vakwen/blob/e4f0caa41dbaa412d7daefea2e06f2b3a7a20f9d/scripts/release/activation.md#after-establishing-v100) to check the queue and deploy once.",
+            "migrations": "None. The database schema and stored data are unchanged.",
+            "recalculation": "None. Financial methods, accounting rules and historical results are unchanged.",
+            "recovery": "Refresh backup evidence before deployment. The [December 31 isolated restore](https://github.com/kzokv/vakwen/blob/e4f0caa41dbaa412d7daefea2e06f2b3a7a20f9d/scripts/release/activation.md#recovery-evidence) verified 115 migrations and counts for 61 tables at snapshot time. Reconcile later writes, images and service health before rollback. Recover publication from the original successful attempt without redeploying. The separate HTTP suite falls outside push CI and has a [known unrelated failure](https://github.com/kzokv/vakwen/pull/343)."
+          },
+          "blockers": []
+        },
+        "pull": 344,
+        "issueId": "381da634-50b8-4757-8155-eecf7edacd6a"
+      },
+      "work": [
+        "KZO-273",
+        "KZO-274",
+        "KZO-275",
+        "KZO-276",
+        "KZO-277",
+        "KZO-278",
+        "KZO-279",
+        "KZO-280",
+        "KZO-281",
+        "KZO-282",
+        "KZO-283",
+        "KZO-284",
+        "KZO-285",
+        "KZO-288"
+      ],
+      "impacts": [
+        "maintenance",
+        "maintenance",
+        "maintenance",
+        "maintenance",
+        "maintenance",
+        "maintenance",
+        "maintenance",
+        "maintenance",
+        "maintenance",
+        "fix",
+        "maintenance",
+        "maintenance",
+        "fix",
+        "fix"
+      ]
+    },
+    "version": "v1.0.1"
   }
 ]
