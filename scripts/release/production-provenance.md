@@ -1,6 +1,6 @@
 # Historical production evidence
 
-[KZO-284](https://linear.app/kzokv/issue/KZO-284) covers the one-time baseline only. **Activation remains blocked pending restricted SSH access and a fresh check at cutover.** No release decision, tag, deploy or production restore is part of this procedure.
+[KZO-284](https://linear.app/kzokv/issue/KZO-284) covers the one-time baseline only. **[KZO-285 retired the restricted reader](activation.md#restricted-reader-retirement) after verifying v1.0.0 on 2026-12-31.** No release decision, tag, deploy or production restore is part of this procedure.
 
 ## Observations on 2026-12-31 UTC
 
@@ -27,9 +27,19 @@ The deployment log identified the pre-migration dump with timestamp `20261219_05
 
 At 02:28 UTC the 16.12 dump restored into PostgreSQL 16.13 on local Docker Desktop with networking disabled, socket-only access and temporary memory-backed storage. The in-container restore exited 0. All 115 migration names matched the same digest above. The restored users, accounts, daily holding snapshots and currency wallet snapshots were readable and nonempty. No invalid indexes or unvalidated constraints were reported. The disposable container and its storage were removed. This tests recoverability of that snapshot only. It does not cover later writes or prove financial reconciliation.
 
-At cutover, identify the intended backup from the deploy record, verify its size, digest and gzip integrity, then repeat the isolated restore. Use a disposable PostgreSQL 16 instance with networking disabled, no host mounts, and memory-only data storage. Check the digest again inside the container. Feed the verified dump through `gzip -dc` into `psql -Xq --single-transaction -v ON_ERROR_STOP=1 -f -` with pipeline failure checking. Keep SQL and row data out of logs. Check the exit status of the pipeline inside the container before querying. An earlier check of the client status alone failed to establish ledger visibility. Compare the restored ledger with the pre-migration state, check constraints and representative tables, then destroy the instance and its storage. Reconcile any subsequent writes before considering recovery. Follow the [database rollback procedure](../../docs/002-operations/runbook.md#91-automatic-rollback).
+### Repeat the isolated restore
+
+For the [KZO-285 rehearsal](activation.md#trusted-restore-rehearsal), the operator used a temporary SSH tunnel from the guest VM to Docker Desktop on the physical Mac. Recreate it for each check. The default VM Docker TCP relay is unsuitable for the backup.
+
+1. On the physical Mac, confirm the SSH host key fingerprint and Docker Desktop Unix socket path independently. Pin that host key in a dedicated known-hosts file before authenticating. Stop on any mismatch.
+2. Use SSH local Unix socket forwarding from a private directory in the VM to the confirmed Mac socket. Require strict host key checking and successful forward setup. In the restore process, clear inherited Docker host, context and TLS overrides. Explicitly select the forwarded socket with `docker --host unix://<absolute-local-socket>` and a private client configuration.
+3. Check an empty container first. Require network mode `none`, socket-only PostgreSQL, no host mounts, tmpfs for database and temporary files, disabled container swap and no database or container logging of SQL or row data. Verify the same settings on a fresh instance before streaming the dump over SSH directly to tmpfs.
+4. At cutover, identify the intended backup from the deploy record, verify its size, digest and gzip integrity, then repeat the isolated restore. Use a disposable PostgreSQL 16 instance with networking disabled, no host mounts, and memory-only data storage. Check the digest again inside the container. Feed the verified dump through `gzip -dc` into `psql -Xq --single-transaction -v ON_ERROR_STOP=1 -f -` with pipeline failure checking. Keep SQL and row data out of logs. Check the exit status of the pipeline inside the container before querying. An earlier check of the client status alone failed to establish ledger visibility. Compare the restored ledger with the pre-migration state, check constraints and representative tables, then destroy the instance and its storage. Reconcile any subsequent writes before considering recovery. Follow the [database rollback procedure](../../docs/002-operations/runbook.md#91-automatic-rollback).
+5. After success or failure, remove only the disposable containers and their storage. Verify their absence before closing the tunnel, then remove its temporary files. Leave the normal Docker client configuration untouched.
 
 ## Restricted access required before cutover
+
+The following steps document the one-time setup and checks. The operator credentials and host probe have been removed. Any separately authorized future installation needs a fresh dedicated key.
 
 1. In a separately authorized maintenance window, have the host administrator review and install [baseline-probe.sh](baseline-probe.sh) at a persistent absolute path protected from changes by the reader. Confirm the installed copy matches the reviewed file. The QNAP command needs Container Station's Docker CLI, its original BuildKit history, `sha256sum` and `sed`. Keep the Docker socket and interactive deploy login inaccessible to the reader.
 2. Provision a new key solely for this probe. On the host use an [OpenSSH forced command](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) with restrictions, for example `restrict,command="/absolute/trusted/path/baseline-probe.sh" ssh-ed25519 <public-key>`. Confirm the host supports and enforces these options. The probe treats `SSH_ORIGINAL_COMMAND` as challenge data only. Verify arbitrary commands, shells, PTYs and forwarding are unavailable. Never grant a general login as a fallback.
@@ -43,16 +53,23 @@ Host vakwen-baseline
     UserKnownHostsFile ~/.ssh/<verified-host-keys>
 ```
 
-4. Install from a reviewed, full checkout. The following commands assume a trusted Node and SSH on PATH. Load the settings only in the operator session. Supply a `GITHUB_TOKEN` with Actions read access securely for this check. The [reader](baseline-reader.mts) receives no release tokens.
+4. Use a reviewed, full checkout with trusted Node and SSH on PATH. Only for a new installation, provision the [reader](baseline-reader.mts) and operator settings first.
+
+```bash
+install -d -m 700 "$HOME/.local/libexec/vakwen"
+install -m 700 scripts/release/baseline-reader.mts "$HOME/.local/libexec/vakwen/baseline-reader.mts"
+install -m 600 scripts/release/baseline.env "$HOME/.local/libexec/vakwen/baseline.env"
+```
+
+For each evidence check, supply a `GITHUB_TOKEN` with Actions read access securely in the operator session. The reader receives no release tokens. Stop if the installed files differ from the reviewed copies.
 
 ```bash
 (
   set -eu
   test "$(git rev-parse --is-shallow-repository)" = false
   test "$(git cat-file -t d5aacf005582c4e159a013c61a8c1e8b92d4aeb2)" = commit
-  install -d -m 700 "$HOME/.local/libexec/vakwen"
-  install -m 700 scripts/release/baseline-reader.mts "$HOME/.local/libexec/vakwen/baseline-reader.mts"
-  install -m 600 scripts/release/baseline.env "$HOME/.local/libexec/vakwen/baseline.env"
+  cmp scripts/release/baseline-reader.mts "$HOME/.local/libexec/vakwen/baseline-reader.mts"
+  cmp scripts/release/baseline.env "$HOME/.local/libexec/vakwen/baseline.env"
   . "$HOME/.local/libexec/vakwen/baseline.env"
   node --input-type=module -e 'import {baselineServices} from "./scripts/release/baseline-services.mts"; console.log(baselineServices().readEvidence())'
 )
