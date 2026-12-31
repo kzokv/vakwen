@@ -1,6 +1,6 @@
 # Vakwen release activation
 
-**Readiness on 2026-12-31 — blocked for production.** The original isolated rehearsal passed. See the [KZO-283 configuration record](#kzo-283-configuration-record) for subsequent GitHub changes and remaining blockers. This checklist accompanies [ADR-0004](../../docs/003-adr/0004-production-release-approval.md) and [KZO-281](https://linear.app/kzokv/issue/KZO-281).
+**Readiness on 2026-12-31 — blocked for production.** Start with the [KZO-285 preflight](activation.md) for the latest evidence and the next operator decision. The earlier inspections below are historical. This checklist accompanies [ADR-0004](../../docs/003-adr/0004-production-release-approval.md) and [KZO-281](https://linear.app/kzokv/issue/KZO-281).
 
 ## Live preflight
 
@@ -68,7 +68,7 @@ The earlier [private](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/
 - The Mac Keychain operator entry (`vakwen-release-operator`, account `LINEAR_RELEASE_TOKEN`) passed a read-only Linear check against the confirmed human approver, KZO team and KZO-283. The operator checkout contains the production commit. Effective write access requires separate verification during authorized operations.
 - The [Monday Codex automation](#operator-delivery-settings) was active with its first run scheduled for 2027-01-04. The live preflight reported a missing baseline. No history branch, version tag or v1.0.0 release existed. The earlier Actions review and model provisioning requirements were superseded by the operator's Codex decision. The unused reviewer secret remains isolated in `release-review`.
 
-### Remaining activation blockers
+### Blockers recorded during KZO-283
 
 1. Land the reviewed workflows through dev. Require a successful push CI run for the exact release candidate. The [inspected dev run](https://github.com/kzokv/vakwen/actions/runs/52744199479) failed the shared-dividend browser check. Local reruns cannot satisfy the CI gate.
 2. Verify the first scheduled Codex result and access to the required evidence. The local helper reads through the current GitHub CLI login, which at inspection belonged to the maintainer. The review uses read-only operations and no release secrets. Connected accounts may have broader permissions. Verify the execution identity and access boundaries before relying on unattended results.
