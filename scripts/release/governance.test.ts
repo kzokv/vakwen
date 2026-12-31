@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 
 const workflow = (name: string) => readFileSync(".github/workflows/" + name + ".yml", "utf8");
@@ -23,8 +23,9 @@ it.each(["_deploy-reusable", "publish-release"])("%s: mint repository writer →
   expect(consumer[0]).toContain(name === "_deploy-reusable" ? "production.mts authorize" : "publication.mts publish");
 });
 
-it("weekly review: separate credentials → no release writer access", () => {
-  expect(workflow("release-review")).not.toMatch(/RELEASE_WRITER|create-github-app-token|RELEASE_HISTORY_TOKEN/);
+it("weekly review: Codex owns scheduling → no duplicate Actions workflow or model client", () => {
+  expect(existsSync(".github/workflows/release-review.yml")).toBe(false);
+  expect(readFileSync("scripts/release/weekly.mts", "utf8")).not.toMatch(/REVIEW_MODEL|REVIEW_API_KEY|api\.openai\.com|RELEASE_HISTORY_TOKEN/);
 });
 
 it("writer action: compare deployment and publication → use the same reviewed revision", () => {

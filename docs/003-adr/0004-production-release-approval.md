@@ -20,7 +20,7 @@ A revision containing only backward-compatible maintenance changes receives a pa
 
 Keep the `vakwen-release` skill in `.agents/skills/vakwen-release/` so changes to its instructions can be reviewed alongside Vakwen's deployment workflows. Its planned commands are `review`, `prepare`, `baseline`, `verify`, and `recover`.
 
-Each week, an AI agent reviews unreleased changes, recommends a version, and flags blockers. The maintainer can also request release preparation at any time. Neither trigger authorizes deployment.
+Each week, Codex compares dev with the latest confirmed production deployment. Verified identical trees skip review. Otherwise Codex reviews unreleased changes, recommends a version when evidence is complete, and flags blockers. The maintainer can also request release preparation at any time. Neither trigger authorizes deployment.
 
 During preparation, the agent explains the compatibility impact and drafts release notes. A human can accept or override the recommended version when approving promotion to `main`. Deterministic checks validate the selected version against the release rules. Promotion approval authorizes automatic publication of the approved version once that revision deploys successfully to production.
 

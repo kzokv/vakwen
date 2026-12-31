@@ -6,6 +6,8 @@ The history command is the storage layer for [ADR-0004](../../docs/003-adr/0004-
 
 ## Read-only review
 
+For the [Monday Codex automation](rollout.md#operator-delivery-settings), run `node scripts/release/weekly.mts` at the root of a trusted checkout with dependencies installed and an authenticated GitHub CLI. It reads live GitHub refs without fetching. A successful exit with empty stdout means the verified trees match. A nonzero exit blocks review. JSON reports a missing baseline, blocked CI or a pinned comparison requiring review. Only the changed path needs local Git objects for the diff. If they are missing, report the blocker and have the operator refresh the trusted checkout separately. Never treat the preflight as release approval.
+
 Read the entire `history.json` blob from one pinned commit of the protected `release-history` branch via GitHub. Pipe its contents into `node scripts/release/history.mts review`. This mode reads stdin only and emits the `history` value for [release review](../../.agents/skills/vakwen-release/SKILL.md). Independently match each version tag and deployment to its manifest. A projection cannot establish that an external snapshot was current. Missing or conflicting evidence blocks review.
 
 ## Operator protocol
