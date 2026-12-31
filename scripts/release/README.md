@@ -6,6 +6,8 @@ The history command is the storage layer for [ADR-0004](../../docs/003-adr/0004-
 
 ## Read-only review
 
+For the [Monday Codex automation](rollout.md#operator-delivery-settings), run `node scripts/release/weekly.mts` at the root of a trusted checkout with dependencies installed and an authenticated GitHub CLI. It reads live GitHub refs without fetching. A successful exit with empty stdout means the verified trees match. A nonzero exit blocks review. JSON reports a missing baseline, blocked CI or a pinned comparison requiring review. Only the changed path needs local Git objects for the diff. If they are missing, report the blocker and have the operator refresh the trusted checkout separately. Never treat the preflight as release approval.
+
 Read the entire `history.json` blob from one pinned commit of the protected `release-history` branch via GitHub. Pipe its contents into `node scripts/release/history.mts review`. This mode reads stdin only and emits the `history` value for [release review](../../.agents/skills/vakwen-release/SKILL.md). Independently match each version tag and deployment to its manifest. A projection cannot establish that an external snapshot was current. Missing or conflicting evidence blocks review.
 
 ## Operator protocol
@@ -117,7 +119,7 @@ Before activation, rehearse with `npx vitest run scripts/release/publication.tes
 | Setting | Access |
 | --- | --- |
 | `RELEASE_VERIFIER_SHA` | Full reviewed Git SHA containing the publisher and compatible evidence reader. Never select code from an event payload or artifact. |
-| `RELEASE_HISTORY_TOKEN` | Dedicated Git writer. Allow atomic updates to `release-history` and creation of immutable version tags. Protect application branches and prohibit tag replacement and deletion. |
+| `RELEASE_WRITER_CLIENT_ID`, `RELEASE_WRITER_PRIVATE_KEY` | Environment variable and environment secret for the [dedicated GitHub App](rollout.md#writer-setup). The workflow mints a short-lived `RELEASE_HISTORY_TOKEN` for this repository. |
 | `LINEAR_RELEASE_TEAM_ID`, `LINEAR_RELEASE_TOKEN` | KZO team ID and read/update access to existing release tickets. |
 | Workflow `GITHUB_TOKEN` | Actions read for the pinned attempt, logs and artifact. Contents write for GitHub Releases. |
 

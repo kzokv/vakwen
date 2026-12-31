@@ -38,18 +38,33 @@ function confirm(second = false) {
   git("update-ref", ref + "release-history", "HEAD");
   git("tag", version, base);
 }
+// Model the remote independently of the checked-out branch and its tracking refs.
 function cli(...args: string[]) {
   const [command, path] = args;
   if (command === "run" && path === "view") return ["== Deploy complete ==", "Environment: production",
     "Tag: latest", "Branch: main", "SHA: " + base].map(s => "deploy\tRun remote deploy\t" + s).join("\n");
-  if (command !== "api" || args.length !== 2) throw Error("Unexpected write");
+  if (command !== "api" || !path.startsWith("repos/kzokv/vakwen/") || args.includes("--method")) {
+    throw Error("Unexpected GitHub operation");
+  }
+  if (path.endsWith("/commits/dev") || path.endsWith("/commits/" + base) || path.endsWith("/commits/" + candidate)) {
+    const sha = path.endsWith("/commits/dev") ? candidate : path.split("/").at(-1)!;
+    return JSON.stringify({ sha, commit: { tree: { sha: git("rev-parse", sha + "^{tree}") } } });
+  }
+  if (path.endsWith("/git/matching-refs/heads/release-history")) {
+    const sha = git("for-each-ref", "--format=%(objectname)", ref + "release-history");
+    return JSON.stringify(sha ? [{ ref: "refs/heads/release-history", object: { sha } }] : []);
+  }
+  if (path.endsWith("/contents/history.json?ref=" + git("rev-parse", "HEAD"))) return git("show", "HEAD:history.json");
+  if (path.endsWith("/tags?per_page=100")) {
+    expect(args.slice(2)).toEqual(["--paginate", "--slurp"]);
+    const names = git("tag").split("\n").filter(Boolean);
+    return JSON.stringify(names.length ? names.map(name => [{ name, commit: { sha: git("rev-parse", name) } }]) : [[]]);
+  }
   if (path.endsWith("/runs/11/attempts/1")) return JSON.stringify({ id: 11, run_attempt: 1, head_branch: "main",
     event: "workflow_dispatch", head_sha: base, path: ".github/workflows/deploy.yml", status: "completed", conclusion: "success" });
   if (path.includes("ci.yml/runs")) return JSON.stringify({ workflow_runs: [{ id: 23, head_branch: "dev",
     head_sha: candidate, event: "push", status: "completed", conclusion: "success" }] });
-  if (path.endsWith(candidate + "/pulls")) return JSON.stringify([{ number: 12, merged_at: "2026-01-01T00:00:00Z",
-    base: { ref: "dev" }, title: "fix(api): KZO-12: rounding", body: "Restore totals" }]);
-  throw Error("Unexpected read");
+  throw Error("Unexpected read " + path);
 }
 beforeEach(() => {
   cwd = mkdtempSync(join(tmpdir(), "weekly-"));
@@ -60,75 +75,47 @@ beforeEach(() => {
   base = commit("baseline");
   candidate = commit("fix(api): KZO-12: handle Binary files marker");
   git("update-ref", ref + "dev", candidate);
-  vi.stubEnv("LINEAR_RELEASE_TOKEN", "fixture");
-  vi.stubEnv("REVIEW_MODEL", "fixture");
-  vi.stubEnv("REVIEW_API_KEY", "fixture");
   vi.stubGlobal("fetch", vi.fn(async () => { throw Error("Unexpected service"); }));
 });
 afterEach(() => {
+  expect(fetch).not.toHaveBeenCalled();
   vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
   rmSync(cwd, { recursive: true, force: true });
 });
-it("weekly schedule: Monday 09:00 Taipei → Actions summary with read permissions only", () => {
-  const workflow = readFileSync(".github/workflows/release-review.yml", "utf8");
-  expect(workflow).toContain("0 1 * * 1");
-  expect(workflow).toContain("GITHUB_STEP_SUMMARY");
-  expect(workflow).toContain("persist-credentials: false");
-  expect(workflow).not.toMatch(/: write|pull_request:|push:|prepare\.mts|deploy\.sh|RELEASE_HISTORY_TOKEN/);
-});
-it("empty history and unchanged dev: report without model or tracker calls", async () => {
-  expect(await weekly(cwd, cli)).toContain("missing baseline");
-  confirm();
-  git("update-ref", ref + "dev", base);
-  expect(await weekly(cwd, cli)).toContain("no changes");
-  expect(fetch).not.toHaveBeenCalled();
-  git("tag", "-f", "v1.0.0", candidate);
-  await expect(weekly(cwd, cli)).rejects.toThrow(/tag/i);
-});
-it("pending publication: verify evidence and advise → no writes on replay", async () => {
-  confirm();
-  const refs = git("show-ref");
-  const before = git("status", "--porcelain");
-  const requests: string[] = [];
-  let pr = 12;
-  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-    requests.push(url);
-    const body = JSON.parse(String(init.body));
-    if (url === "https://api.linear.app/graphql") {
-      expect(body.query.trim()).toMatch(/^query /);
-      expect(body.variables.id).toBe("KZO-12");
-      return Response.json({ data: { issue: { identifier: "KZO-12", title: "Round", description: "Restore agreed rounding" } } });
-    }
-    expect(url).toBe("https://api.openai.com/v1/responses");
-    expect(body.store).toBe(false);
-    expect(body.tools).toBeUndefined();
-    expect(body.input).toContain("diff --git");
-    const assessment = { changes: [{ pr, tickets: ["KZO-12"], commits: [candidate], summary: "Round totals",
-      impact: "correction", action: "Refresh", reason: "Restore agreed rounding" }],
-      operations: { configuration: "None", migrations: "None", recalculation: "Refresh totals", recovery: "Restore" }, blockers: [] };
-    return Response.json({ status: "completed", output: [{ type: "message", content: [
-      { type: "output_text", text: JSON.stringify(assessment) }] }] });
-  });
-  const report = await weekly(cwd, cli);
-  expect(report).toContain("v1.0.1");
-  expect(report).toContain("pending");
-  expect(report).toContain("KZO-12");
-  expect(await weekly(cwd, cli)).toEqual(report);
-  expect(requests).toHaveLength(4);
-  pr = 99;
-  await expect(weekly(cwd, cli)).rejects.toThrow(/attribution/);
-  expect(git("show-ref")).toBe(refs);
-  expect(git("status", "--porcelain")).toBe(before);
+
+it("no confirmed release → report the missing baseline", () => {
+  expect(weekly(cwd, cli)).toMatchObject({ status: "missing baseline" });
+  git("tag", "v1.0.0", base);
+  expect(() => weekly(cwd, cli)).toThrow(/tag/i);
 });
 
-it("failed exact CI: withhold recommendation and do not request inference", async () => {
+it.each([false, true])("identical tree with different SHA %s → skip silently before CI or detailed review", different => {
+  if (different) candidate = commit("baseline");
+  else candidate = base;
   confirm();
-  const report = await weekly(cwd, (...args) => args[1].includes("ci.yml/runs")
+  const read = vi.fn(cli);
+  expect(weekly(cwd, read)).toBeNull();
+  expect(read.mock.calls.some(([, path]) => path.includes("ci.yml"))).toBe(false);
+  git("tag", "-f", "v1.0.0", "HEAD");
+  expect(() => weekly(cwd, cli)).toThrow(/tag/i);
+});
+
+it("pending publication and stale local dev → hand live changes to Codex without writes", () => {
+  confirm();
+  git("update-ref", ref + "dev", base);
+  const before = [git("show-ref"), git("status", "--porcelain")];
+  const report = weekly(cwd, cli);
+  expect(report).toMatchObject({ status: "review required", candidate, baseline: { sha: base, publication: "pending" },
+    tests: { sha: candidate, conclusion: "success" } });
+  expect(weekly(cwd, cli)).toEqual(report);
+  expect([git("show-ref"), git("status", "--porcelain")]).toEqual(before);
+});
+
+it("failed exact CI → withhold recommendation", () => {
+  confirm();
+  const report = weekly(cwd, (...args) => args[1].includes("ci.yml/runs")
     ? cli(...args).replace("success", "failure") : cli(...args));
-  expect(report).toContain("blocked");
-  expect(report).not.toContain("v1.0.1");
-  expect(fetch).not.toHaveBeenCalled();
+  expect(report).toMatchObject({ status: "blocked" });
 });
 
 it("recovery failure: alert in Actions with a safe attempt link and no external messaging", () => {
@@ -141,23 +128,22 @@ it("recovery failure: alert in Actions with a safe attempt link and no external 
   expect(alert).not.toMatch(/curl|webhook|secrets\./);
 });
 
-it("unchanged dev: earlier deployment conflicts → reject the entire history", async () => {
+it("unchanged dev: earlier deployment conflicts → reject the entire history", () => {
   confirm(true);
   const attempt = (...args: string[]) => {
+    if (args[0] !== "run" && !args[1].includes("/attempts/")) return cli(...args);
     const isNew = args[1].includes("/12/") || args[2] === "12";
     const result = cli(...args.map(a => a.replace("/12/", "/11/")));
     return result.replace('"id":11', isNew ? '"id":12' : '"id":11').replace(base, candidate);
   };
-  await expect(weekly(cwd, attempt)).rejects.toThrow(/deployment/i);
-  expect(fetch).not.toHaveBeenCalled();
+  expect(() => weekly(cwd, attempt)).toThrow(/deployment/i);
 });
 
-it("binary change: block before inference", async () => {
+it("binary change: require manual inspection", () => {
   writeFileSync(join(cwd, "asset"), Buffer.from([0, 1, 2]));
   git("add", "asset");
   candidate = commit("fix(api): KZO-12: binary");
   git("update-ref", ref + "dev", candidate);
   confirm();
-  await expect(weekly(cwd, cli)).rejects.toThrow(/Binary/);
-  expect(fetch).not.toHaveBeenCalled();
+  expect(() => weekly(cwd, cli)).toThrow(/Binary/);
 });

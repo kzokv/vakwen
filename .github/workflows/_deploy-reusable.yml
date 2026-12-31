@@ -20,7 +20,7 @@ on:
         required: true
         type: string
     secrets:
-      RELEASE_HISTORY_TOKEN:
+      RELEASE_WRITER_PRIVATE_KEY:
         required: false
       CF_ACCESS_CLIENT_ID:
         required: true
@@ -84,12 +84,20 @@ jobs:
       - name: Install release verifier dependencies
         if: inputs.environment == 'production'
         run: npm ci --ignore-scripts --no-audit
+      - name: Mint release history writer token
+        id: history-writer
+        if: inputs.environment == 'production'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_WRITER_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_WRITER_PRIVATE_KEY }}
+          permission-contents: write
       # Keep this in the deploy job so "re-run failed jobs" also revalidates.
       - name: Verify production merge and persist approval
         id: approval
         if: inputs.environment == 'production'
         env:
-          RELEASE_HISTORY_TOKEN: ${{ secrets.RELEASE_HISTORY_TOKEN }}
+          RELEASE_HISTORY_TOKEN: ${{ steps.history-writer.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_MAINTAINER: ${{ vars.RELEASE_MAINTAINER }}
           PRODUCTION_CI_RUN: ${{ inputs.ci_run }}

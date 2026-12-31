@@ -47,10 +47,17 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit
+      - name: Mint release history writer token
+        id: history-writer
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_WRITER_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_WRITER_PRIVATE_KEY }}
+          permission-contents: write
       - name: Verify production attempt, confirm deployment and publish
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_HISTORY_TOKEN: ${{ secrets.RELEASE_HISTORY_TOKEN }}
+          RELEASE_HISTORY_TOKEN: ${{ steps.history-writer.outputs.token }}
           LINEAR_RELEASE_TOKEN: ${{ secrets.LINEAR_RELEASE_TOKEN }}
           LINEAR_RELEASE_TEAM_ID: ${{ vars.LINEAR_RELEASE_TEAM_ID }}
           RECOVERY_URL: ${{ inputs.deployment }}
