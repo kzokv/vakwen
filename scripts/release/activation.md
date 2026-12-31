@@ -1,8 +1,8 @@
 # Production activation · KZO-285
 
-**Restricted SSH, writer scope, both verifier pins and the isolated restore verified. Hold before the production freeze.** Complete the remaining credential, rehearsal and notification checks. Leave deployment enabled until the maintainer coordinates the freeze.
+**Pre-freeze rehearsal complete. Production remains unfrozen.** Operator reads, credential placement, isolated release behavior and delivery to the operator inbox passed. The checks did not write to Linear or run workflows using the main-only GitHub secrets. Review those limits before scheduling the freeze. Leave the deployment workflow enabled until the maintainer coordinates the window.
 
-[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The maintainer authorized the restricted reader setup, writer verification, both verifier pin updates and a temporary trusted Docker connection for the isolated restore. No freeze, baseline reservation, promotion, deployment or publication took place.
+[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The maintainer authorized the restricted reader setup, writer verification, both verifier pin updates, a temporary trusted Docker connection for the isolated restore and the credential and notification rehearsal. No freeze, baseline reservation, promotion, deployment or publication took place.
 
 ## Evidence collected on 2026-12-31 UTC
 
@@ -56,6 +56,16 @@ At 05:20:45 UTC for `release-publication` and 05:20:48 UTC for `production`, the
 
 Strict release typecheck passed. The delayed publication and hotfix fixture exceeded 60 seconds in the first run, passed alone, then all 133 tests in 13 files passed with `npx vitest run scripts/release infra/scripts/__tests__ --reporter=verbose --maxWorkers=2`. Rechecked the [synthetic failure](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/runs/52875215298/attempts/1), successful operator alert step and matching GitHub email. This reused the [earlier synthetic evidence](rollout.md#github-rehearsal). No new delivery or production writer operations were tested.
 
+### Credential and notification recheck
+
+On 2026-12-31 at 05:39 UTC, the GitHub operator authenticated as the configured maintainer with repository push and admin access. The operator could read the pinned production attempt and deployment job. The separate Mac Keychain operator key read the active human approver, KZO team, KZO-285 and its comments through the Linear release client. The team matched the publication environment. The local reader and settings matched their reviewed copies.
+
+Both writer environments still allowed only main, with admin bypass disabled and the reviewed pins and App client IDs intact. Only `release-publication` contained the Linear updater secret. The reviewer had only the separate read token. No release or Linear settings appeared at repository scope. The operator made no live Linear mutations. The current main branch has no publication workflow to exercise the updater secret. Do not copy it to a test environment, relax branch policies or use a production deployment as a credential test. Stop if an authorized operation later reports a permission failure.
+
+The [private synthetic success, attempt 2](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/runs/52875180515/attempts/2) triggered a [new intentional publication failure](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/runs/52910031069/attempts/1) via `workflow_run`. The [alert step](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/runs/52910031069/job/163804995536) succeeded. Its summary linked to the failed attempt and the correct original attempt. The job finished at 05:39:21 UTC. The operator inbox received the authenticated GitHub notification for that exact run and recipient `kzokv` at 05:39:42 UTC. The synthetic workflows had empty permissions and used no release credentials.
+
+Strict release typechecking and the repeated isolated suite passed all 133 tests in 13 files. The pinned production alert script also passed three local checks with synthetic inputs. Automatic and manual events linked to the correct attempts and recovery guide. An invalid deployment URL was excluded. The live production workflow remained active with the same December 19 deployment as its most recent run.
+
 ### Weekly review
 
 The Codex schedule was active for Monday 09:00 Asia/Taipei with no recorded runs. First run due 2027-01-04. The operator replaced the ticket's Monday Actions summary with [Codex delivery](rollout.md#operator-delivery-settings). Publication failures still use Actions notifications and job summaries.
@@ -64,7 +74,7 @@ The Codex schedule was active for Monday 09:00 Asia/Taipei with no recorded runs
 
 Use the [cutover sequence](rollout.md#cutover-and-first-release) in order. Record timestamps, full SHAs, rule IDs, attempt URLs and decisions in the operator log. Stop on missing or inconsistent evidence. Keep credentials, private keys and database contents out of the log.
 
-1. **Stage the reviewed tools.** Keep the verified pins unless a reviewed change requires another revision. Confirm the operator and publication credentials are available in their intended scopes. Complete the remaining isolated rehearsal and operator notification checks. Keep production free of test writes. Stage the reviewed verifier and workflows from a trusted checkout. Recheck the pins and writer scope for drift during the freeze.
+1. **Review the evidence and stage the tools.** Account for the [credential limits](#credential-and-notification-recheck). Rehearse again if credentials, operator, routing or triggers change. Keep production free of test writes. Stage the reviewed verifier and workflows from a trusted checkout. Recheck the pins and writer scope for drift during the freeze.
 2. **Coordinate the freeze.** Record the maintainer's freeze on production merges and dispatches. Drain outstanding runs and inspect the workflows now on main. If main still lacks the new gates, disable the legacy deployment workflow while frozen, recheck the queue and keep it disabled through the first promotion merge and its main push CI. Repeat the live preflight. Match both running revisions from a fresh restricted read to main and the latest successful deployment attempt. Recheck migrations and backup integrity. Re-establish a trusted Docker connection and [repeat the isolated restore](production-provenance.md#repeat-the-isolated-restore). Account for writes since the snapshot. If the window must end early, reconcile queued work, refs and workflow state with the maintainer before resuming production changes.
 3. **Stop for live authorization.** Only on an explicit request, [prepare the baseline](README.md#one-time-production-baseline) on one dedicated Linear ticket with the verified running SHA and exact notes. The maintainer personally posts the returned approval text. Recheck the approval and live evidence immediately before atomic confirmation and tagging. Match v1.0.0, manifest, immutable tag, release notes and original ticket without redeployment or backfill.
 
