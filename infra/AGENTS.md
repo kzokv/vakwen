@@ -10,7 +10,7 @@
 - Validate env-specific compose files: `docker compose -f infra/docker/docker-compose.prod.yml --env-file infra/docker/fixtures/env.prod.ci config` and `docker compose -f infra/docker/docker-compose.dev.yml --env-file infra/docker/fixtures/env.dev.ci config`.
 - Validate local Docker stack (build, migrate, up, healthcheck): `npm run dev:docker:validate` (alias for `bash infra/scripts/validate-local.sh`). Use `npm run dev:docker:validate:teardown` to remove containers after validation. Pass `--env-file` directly to the script to specify a custom env file (defaults to `infra/docker/.env.local`). Generate `infra/docker/.env.local` first via `npm run env:setup -- --target docker:local`.
 - Validate local compose file directly: `docker compose -f infra/docker/docker-compose.local.yml --env-file infra/docker/.env.local config`.
-- Rebuild and restart a single service without a full deploy: `bash infra/scripts/redeploy-service.sh -e <env> [--with-deps] <service>`. Environments: `local`, `dev`, `production`. Services: `api`, `web`.
+- Rebuild and restart a single service without a full deploy: `bash infra/scripts/redeploy-service.sh -e <env> [--with-deps] <service>`. Environments: `local`, `dev`. Use the gated whole-product deployment workflow for production. Services: `api`, `web`.
 - Run migration script when needed: `bash infra/scripts/run-migrations.sh`.
 - Run backup script when needed: `bash infra/scripts/backup-postgres.sh --environment dev`.
 - Run impacted app checks after infra changes: `npm run test:integration` and `npm run test:e2e:bypass:mem`.

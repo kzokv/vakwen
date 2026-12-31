@@ -52,7 +52,9 @@ Never declare "all tests pass" with a subset.
 
 ### PR Submission
 
-- **Base branch:** Always target `dev`.
+- Target `dev` for all PRs, including hotfix synchronization, with exactly two exceptions. Release promotions from `dev` and dedicated production hotfixes branched from `main` target `main`.
+- The maintainer personally merges every PR targeting `main` in GitHub. Agents may prepare these PRs but must never merge them or enable auto-merge. After a hotfix ships, prepare a synchronization PR back to `dev`. See [ADR-0004](docs/003-adr/0004-production-release-approval.md).
+- Both exceptions retain all Linear, testing, and PR submission requirements.
 - **Assignee:** `--assignee @me` on every PR.
 - **Labels:** At least one primary label matching PR content: `bug`, `enhancement`, `documentation`. Multiple primary labels allowed when the PR spans categories (e.g., a feature with significant doc updates gets both `enhancement` and `documentation`). If no existing label fits the change context, ask the user for approval before creating a new label.
 - **Body format:** Use `docs/git-pr-flow.md` (global) required sections:
@@ -60,7 +62,7 @@ Never declare "all tests pass" with a subset.
   - `## Solution`
   - `## Testing` — must include `Evidence:` or `Waiver:` block
   - `## Risk/Rollback`
-- CI enforces all of the above via `.github/workflows/pr-gate.yml`.
+- See `.github/workflows/pr-gate.yml` for automated PR checks. The personal merge requirement is a workflow rule.
 
 ## AAA Project-Specific Conventions
 

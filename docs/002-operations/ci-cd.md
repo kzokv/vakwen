@@ -24,6 +24,7 @@ flowchart LR
 
   CI -->|CI passes on dev| DEV_DEPLOY
   CI -->|CI passes on main| PROD_DEPLOY
+  PROD_DEPLOY -->|Verified success| PUBLISH[publish-release.yml]
 ```
 
 ---
@@ -69,18 +70,18 @@ Create the GitHub environment `production-advisory-linear` and restrict it to th
 
 | Branch | Workflow | GitHub Environment | Trigger |
 |--------|---------|-------------------|---------|
-| `dev` | `deploy-dev.yml` | `dev` | Manual (`workflow_dispatch`) |
-| `main` | `deploy.yml` | `production` | Automatic after CI passes (`workflow_run`) |
+| `dev` | `deploy-dev.yml` | `dev` | Successful dev CI or manual dispatch |
+| `main` | `deploy.yml` | `production` | Successful main push CI or manual dispatch with `ci_run`. Both require approval verification. |
 
 ### Promotion flow
 
 ```mermaid
 flowchart LR
   A[Feature branch] -->|PR + merge| B[dev branch]
-  B -->|CI passes| C{Manual trigger}
+  B -->|CI passes or dispatch| C[Dev trigger]
   C -->|deploy-dev.yml| D[Dev environment]
   D -->|Validate| E[Merge dev → main]
-  E -->|CI passes| F[Auto deploy]
+  E -->|CI passes or retry| F[Verify exact CI and persist approval]
   F --> G[Production environment]
 ```
 
@@ -88,17 +89,21 @@ flowchart LR
 
 Both workflows use the same hardened pattern:
 
-1. Wait for CI to succeed on the matching branch
+1. Pin the deployment SHA from the triggering event. For production, use the trusted verifier to check CI and the merged PR and persist approval before installing deployment credentials.
 2. Install Cloudflare WARP client on the GitHub-hosted runner
 3. Enroll runner into Zero Trust using a service token
 4. Install SSH deploy key and pinned `known_hosts`
 5. Verify remote deploy script, compose file, and env file exist
 6. Capture remote Docker disk diagnostics before deploy
-7. Run `deploy.sh` with the exact CI-tested commit SHA
+7. Run `deploy.sh` with the pinned SHA. Collect the migration and health receipt for production.
 8. Capture remote Docker disk diagnostics after deploy when the deploy succeeds
 9. On failure, collect runner-side WARP status plus remote Docker disk diagnostics when SSH is still available
 
 ---
+
+## Production release publication
+
+A successful `deploy.yml` completion triggers `publish-release.yml`. This separate workflow verifies the exact production attempt and confirms the application SHA before publishing approved notes. Configure the [protected publication environment](../../scripts/release/README.md#automatic-publication) before activation. No publication step deploys to a host. Run [read-only verification](../../scripts/release/README.md#verify-a-release) to investigate discrepancies.
 
 ## Deploy Script
 
@@ -149,9 +154,9 @@ flowchart TD
 |--------|-------------|
 | `-e`, `--environment ENV` | `production` or `dev` (default: `production`) |
 | `-b`, `--branch BRANCH` | Deploy from this branch (default: `main`) |
-| `-s`, `--select-branch` | Interactively choose branch (requires TTY) |
+| `-s`, `--select-branch` | Dev only. Interactively choose branch (requires TTY) |
 | `-t`, `--image-tag TAG` | Image tag for app images (default: short SHA) |
-| `-f`, `--force` | Allow deploy with uncommitted changes |
+| `-f`, `--force` | Dev only. Allow deploy with uncommitted changes |
 | `DEPLOY_SHA` | Commit SHA to deploy (must be reachable from branch) |
 
 ### Logging
@@ -183,12 +188,13 @@ Pass `--teardown` to tear down after validation. Accessible via `npm run dev:doc
 ```bash
 bash infra/scripts/redeploy-service.sh -e local web
 bash infra/scripts/redeploy-service.sh -e dev api
-bash infra/scripts/redeploy-service.sh -e production --with-deps web
 ```
 
 Options: `-e ENV` (required), `--with-deps` (restart dependents), service name (`api` or `web`).
 
 ---
+
+Production uses only the full deployment workflow. See the [production runbook](runbook.md#52-automated-production-deploy) for the protected history writer, `RELEASE_MAINTAINER`, `RELEASE_WRITER_CLIENT_ID`, `RELEASE_WRITER_PRIVATE_KEY`, host provisioning, manual retry and recovery.
 
 ## GitHub Environment Secrets
 
@@ -203,7 +209,7 @@ Options: `-e ENV` (required), `--with-deps` (restart dependents), service name (
 | `DEPLOY_USER` | Secret/Variable | SSH user for remote deploy |
 | `DEPLOY_PATH` | Secret/Variable | Absolute repo path on deploy host (no `~`) |
 
-Both `dev` and `production` environments use the same secret names with environment-specific values.
+Both environments use separate values for shared deployment secrets. Keep the deployment writer and verifier settings exclusive to production. Configure publication separately in `release-publication`.
 
 ---
 
