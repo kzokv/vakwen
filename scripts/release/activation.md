@@ -42,7 +42,9 @@ After separate authorization, the operator ran only the [baseline preparation](R
 
 > Vakwen v1.0.0 establishes the compatibility baseline for the version already running in production. It introduces no changes to the application, APIs, financial calculations or stored data. No user action is required.
 
-The App token was revoked. The freeze remained active with no production run outstanding. No approval, tag, release, promotion or deployment was created. Linear formatted the URL in the issue description as a link. The approval check compares the full comment body with the exact plain text returned by preparation.
+The App token was revoked. The freeze remained active with no production run outstanding. No approval, tag, release, promotion or deployment was created.
+
+The original verifier rejected Linear's automatic links. The revised [approval check](README.md#approval-and-recovery) accepts matching links in the approval sentence and deployment URL. The comment checked at 06:42 UTC contained only the first sentence. The maintainer still needs to post all three parts of revision 1 together on KZO-286. The reservation is unchanged.
 
 ## Earlier evidence on 2026-12-31 UTC
 

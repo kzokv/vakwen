@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { linear, releaseTicket, setting } from "./linear.mts";
 import { z } from "zod";
-import { baselineEvidence } from "./ledger.mts";
+import { baselineEvidence, deploymentAttempt } from "./ledger.mts";
 
 // One client-assigned Linear issue ID for this one-time operation, including
 // concurrent preparations and retries after an ambiguous create response.
@@ -30,6 +30,26 @@ function readEvidence(): unknown {
   });
 }
 
+function linkForms(label: string, url: string) {
+  return [`[${label}](${url})`, `[${label}](<${url}>)`];
+}
+
+function matchesApproval(body: unknown, expected: string, ticket: string, issueUrl: string) {
+  if (body === expected) return true;
+  // Render only the two fields Linear auto-links. Never strip Markdown from a
+  // submitted comment or interpret links inside the reserved release notes.
+  const [header, deployment, ...notes] = expected.split("\n\n");
+  if (!deploymentAttempt.test(deployment) || !notes.length) return false;
+  const shortUrl = `https://linear.app/kzokv/issue/${ticket}`;
+  const labels = [ticket, ...linkForms(ticket, shortUrl)];
+  if (issueUrl?.startsWith(shortUrl + "/") && /^[a-z0-9-]+$/.test(issueUrl.slice(shortUrl.length + 1))) {
+    labels.push(...linkForms(ticket, issueUrl));
+  }
+  const attempts = [deployment, ...linkForms(deployment, deployment)];
+  return labels.some(label => attempts.some(attempt =>
+    body === [header.replace(ticket, label), attempt, ...notes].join("\n\n")));
+}
+
 export function baselineServices() {
   return {
     readEvidence,
@@ -38,10 +58,11 @@ export function baselineServices() {
 
     async verifyApproval(id: string, ticket: string, expected: string) {
       const { comment } = await linear(`query Approval($id: String!) {
-        comment(id: $id) { id body user { id } issue { identifier } }
+        comment(id: $id) { id body user { id } issue { id identifier url } }
       }`, { id });
-      if (comment?.id !== id || comment.issue?.identifier !== ticket ||
-          comment.user?.id !== setting("LINEAR_MAINTAINER_ID") || comment.body !== expected) {
+      if (comment?.id !== id || comment.issue?.id !== issueId || comment.issue.identifier !== ticket ||
+          comment.user?.id !== setting("LINEAR_MAINTAINER_ID") ||
+          !matchesApproval(comment.body, expected, ticket, comment.issue.url)) {
         throw Error("Missing or mismatched maintainer approval");
       }
     },

@@ -28,6 +28,9 @@ const notes = "Compatibility baseline.\nNo deployment required.";
 const prepare = { op: "prepare", notes };
 const publish = { op: "publish", commentId: "approval-id" };
 const runUrl = "https://github.com/kzokv/vakwen/actions/runs/501/attempts/1";
+const issueUrl = "https://linear.app/kzokv/issue/KZO-900/vakwen-release-v100";
+const linkedTicket = `[KZO-900](${issueUrl})`;
+const linkedRun = `[${runUrl}](<${runUrl}>)`;
 const evidence = () => ({
   environment: "production", apiSha: sha, webSha: sha, deployedSha: sha,
   deployment: runUrl, conclusion: "success",
@@ -83,7 +86,8 @@ beforeEach(() => {
         return linear({ issueUpdate: { success: true } });
       }
       if (query.includes("comment(")) return linear({ comment: {
-        id: "approval-id", body: approval, user: { id: approver }, issue: { identifier: ticket?.identifier },
+        id: "approval-id", body: approval, user: { id: approver },
+        issue: { id: fault === "wrong-issue" ? "other-id" : ticket?.id, identifier: ticket?.identifier, url: issueUrl },
       } });
       if (query.includes("issues(")) return linear({ issues: { nodes: ticket ? [ticket] : [] } });
     }
@@ -138,6 +142,54 @@ it("approval: missing, wrong author, changed notes or commit → reject before t
   approver = "maintainer";
   await run({ ...prepare, notes: "New notes" });
   await expect(run(publish)).rejects.toThrow();
+  expect(server("tag")).toBe("");
+  expect(release).toBeUndefined();
+});
+
+it("Linear approval: equivalent ticket and attempt links → accept the complete reserved text at both gates", async () => {
+  const report = await run(prepare);
+  const expected = `I approve Vakwen v1.0.0 for KZO-900 revision 1 at ${sha}.\n\n${runUrl}\n\n${notes}`;
+  expect(report.approvalText).toBe(expected);
+  for (const label of ["KZO-900", linkedTicket, "[KZO-900](<https://linear.app/kzokv/issue/KZO-900>)"]) {
+    for (const attempt of [runUrl, linkedRun, `[${runUrl}](${runUrl})`]) {
+      approval = expected.replace("KZO-900", label).replace(runUrl, attempt);
+      await services().verifyApproval(publish.commentId, report.ticket, expected);
+    }
+  }
+  approval = expected.replace("KZO-900", linkedTicket).replace(runUrl, linkedRun);
+  await expect(run(publish)).resolves.toMatchObject({ status: "published", notes, sha });
+  expect(ledger().confirmed[0].approval).toBe("Linear comment approval-id");
+});
+
+it("Linear approval: incomplete or misleading links and changed text → reject before approval", async () => {
+  const report = await run({ ...prepare, notes: `${notes}\n\nKZO-900\n${runUrl}` });
+  const linked = report.approvalText.replace("KZO-900", linkedTicket).replace(runUrl, linkedRun);
+  const otherRun = runUrl.replace("attempts/1", "attempts/2");
+  const verifyComment = () => services().verifyApproval(publish.commentId, report.ticket, report.approvalText);
+  for (approval of [
+    linked.split("\n")[0], linked.split("\n\n").slice(0, 2).join("\n\n"),
+    linked.replace("[KZO-900]", "[KZO-901]"), linked.replace("issue/KZO-900", "issue/KZO-901"),
+    linked.replace("kzokv/issue", "someone/issue"), linked.replace("linear.app/", "linear.app.example/"),
+    linked.replace(issueUrl, issueUrl + "?redirect=elsewhere"), linked.replace("v100)", "v101)"),
+    linked.replace(`[${runUrl}]`, `[${otherRun}]`), linked.replace(`<${runUrl}>`, `<${otherRun}>`),
+    linked.replace(`<${runUrl}>`, "<https://example.org/>"), linked.replace(linkedRun, linkedRun + linkedRun),
+    linked.replace("v1.0.0", "v1.0.1"), linked.replace("revision 1", "revision 2"),
+    linked.replace(sha, other), linked.replace("\n\n", "\n"),
+    linked.replace(notes, notes + "!"), linked.replace("\nKZO-900", "\n" + linkedTicket),
+    linked.replace("\n" + runUrl, "\n" + linkedRun), linked + "\n",
+  ]) {
+    await expect(verifyComment(), approval).rejects.toThrow(/approval/);
+  }
+  approval = linked;
+  await verifyComment();
+  await expect(services().verifyApproval(publish.commentId, "KZO-901", report.approvalText)).rejects.toThrow(/approval/);
+  fault = "wrong-issue";
+  await expect(verifyComment()).rejects.toThrow(/approval/);
+  fault = "";
+  await expect(run({ ...publish, commentId: "different" })).rejects.toThrow(/approval/);
+  approver = "someone-else";
+  await expect(run(publish)).rejects.toThrow(/approval/);
+  expect(ledger().baseline()?.status).toBe("reserved");
   expect(server("tag")).toBe("");
   expect(release).toBeUndefined();
 });
@@ -303,10 +355,12 @@ it("deployment summary: reject ambiguous or incomplete logs → no inferred SHA"
   }
 });
 
-it("comment withdrawn after initial check: stop at final gate → no tag or pending publication", async () => {
+it.each(["plain", "linked"])("%s comment withdrawn after initial check: stop at final gate → no tag or pending publication", async format => {
   approval = (await run(prepare)).approvalText;
+  if (format === "linked") approval = approval.replace("KZO-900", linkedTicket).replace(runUrl, linkedRun);
   fault = "revoke";
   await expect(run(publish)).rejects.toThrow(/approval/);
+  expect(ledger().baseline()?.status).toBe("approved");
   expect(server("tag")).toBe("");
   expect(ticket?.description).not.toContain("publication pending");
   expect(release).toBeUndefined();
