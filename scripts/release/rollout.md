@@ -72,7 +72,7 @@ The earlier [private](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/
 
 1. Land the reviewed workflows through dev. Require a successful push CI run for the exact release candidate. The [inspected dev run](https://github.com/kzokv/vakwen/actions/runs/52744199479) failed the shared-dividend browser check. Local reruns cannot satisfy the CI gate.
 2. Verify the first scheduled Codex result and access to the required evidence. The local helper reads through the current GitHub CLI login, which at inspection belonged to the maintainer. The review uses read-only operations and no release secrets. Connected accounts may have broader permissions. Verify the execution identity and access boundaries before relying on unattended results.
-3. Complete [KZO-284](https://linear.app/kzokv/issue/KZO-284) for independent running-image provenance and the trusted reader. During [KZO-285](https://linear.app/kzokv/issue/KZO-285), freeze deployments, verify the App installation and both environment pins against the final protected revision, and stage the gated workflows. The default branch still has the legacy production workflow and lacks the publisher.
+3. The [KZO-284 evidence and setup](production-provenance.md) verified the historical images. Provision the dedicated restricted reader key and repeat the live check before activation. During [KZO-285](https://linear.app/kzokv/issue/KZO-285), freeze deployments, verify the App installation and both environment pins against the final protected revision, and stage the gated workflows. The default branch still has the legacy production workflow and lacks the publisher.
 4. For separately authorized [baseline preparation](README.md#before-live-preparation), load the operator settings only for that session. Use a fresh App installation token for Git history writes, separate from the operator's GitHub API identity. Preserve the dedicated human approval gate. Never copy operator tokens into repository secrets.
 
 ## Operator delivery settings
@@ -105,7 +105,7 @@ For failed deployments follow [rollback and database checks](../../docs/002-oper
 
 ## Historical deployment check
 
-The read-only KZO-282 recheck of [December 19, 2026, attempt 2](https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2) verified `d5aacf005582c4e159a013c61a8c1e8b92d4aeb2`, matching `main` at inspection. Job `155656331150` reported a successful remote deploy in step 9 from 05:08:00 to 05:24:01 UTC. The production/main summary appeared at 05:23:02 UTC under `UNKNOWN STEP`. Recheck the current attempt and independently verify both running images before baseline preparation.
+The read-only KZO-282 recheck of [December 19, 2026, attempt 2](https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2) verified `d5aacf005582c4e159a013c61a8c1e8b92d4aeb2`, matching `main` at inspection. Job `155656331150` reported a successful remote deploy in step 9 from 05:08:00 to 05:24:01 UTC. The production/main summary appeared at 05:23:02 UTC under `UNKNOWN STEP`. Repeat the [independent running-image and restore checks](production-provenance.md) during the freeze before baseline preparation.
 
 ## Isolated rehearsal evidence
 
