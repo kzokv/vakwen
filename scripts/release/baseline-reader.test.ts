@@ -111,6 +111,11 @@ fi`);
   expect(readEvidence()).toMatchObject({ apiSha: sha, webSha: sha, deployedSha: sha });
   deployment(other);
   expect(readEvidence).toThrow(/Production revision mismatch/);
+  deployment(sha);
+  probe(report + "\n" + apiBuild);
+  expect(readEvidence).toThrow();
+  probe(report, randomUUID());
+  expect(readEvidence).toThrow();
 });
 
 it.each(["", "\n"])("host probe: preserve attachment bytes with suffix %j → expose only digest and revision", suffix => {

@@ -17,12 +17,14 @@ const builds = {
   },
 };
 
-function revision(service: keyof typeof builds, container: string, build: string, attachment: string) {
+type ServiceEvidence = { before: string; after: string; build: string; attachment: string };
+
+function revision(service: keyof typeof builds, { before, after, build, attachment }: ServiceEvidence) {
   const { ref, image, proof } = builds[service];
   const name = "vakwen-prod-" + service;
-  const [, , , , , id, , started] = container.split(" ");
-  if (!/^[a-f0-9]{64}$/.test(id) || !Number.isFinite(Date.parse(started)) ||
-      container !== `/${name} vakwen-prod ${name} running healthy ${id} sha256:${image} ${started}`) {
+  const [, , , , , id, , started] = before.split(" ");
+  if (before !== after || !/^[a-f0-9]{64}$/.test(id) || !Number.isFinite(Date.parse(started)) ||
+      before !== `/${name} vakwen-prod ${name} running healthy ${id} sha256:${image} ${started}`) {
     throw Error("Unexpected container");
   }
   const sha = attachment.split(" ")[1];
@@ -47,11 +49,11 @@ function read(challenge: string) {
     env: { PATH: process.env.PATH, HOME: process.env.HOME } });
   const lines = output.split("\n");
   const [echo, api, web, apiBuild, apiProof, webBuild, webProof, apiAfter, webAfter, end] = lines;
-  if (lines.length !== 10 || end !== "" || echo !== challenge || api !== apiAfter || web !== webAfter) {
+  if (lines.length !== 10 || end !== "" || echo !== challenge) {
     throw Error("Stale or unstable snapshot");
   }
-  const apiSha = revision("api", api, apiBuild, apiProof);
-  const webSha = revision("web", web, webBuild, webProof);
+  const apiSha = revision("api", { before: api, after: apiAfter, build: apiBuild, attachment: apiProof });
+  const webSha = revision("web", { before: web, after: webAfter, build: webBuild, attachment: webProof });
   if (apiSha !== webSha) throw Error("Production revision mismatch");
   return { challenge, apiSha, webSha };
 }

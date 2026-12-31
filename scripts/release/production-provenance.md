@@ -13,7 +13,7 @@ At 02:02 the production host reported these running, healthy containers. At 02:0
 
 The historical images lack OCI revision labels. Each completed build binds its Docker config digest to a provenance attachment. The attachment bytes matched their recorded SHA-256 digests. The embedded revisions matched BuildKit VCS metadata and the `CACHE_BUST` build argument. Both builds started at 05:09:45 UTC on 2026-12-19, inside the [successful remote deployment step](https://github.com/kzokv/vakwen/actions/runs/50445473387/job/155656331150). The log independently listed both build output IDs. There was no Actions artifact.
 
-At 02:11 the reader and [KZO-282 attempt verifier](deployment-evidence.mts) agreed on both running revisions and the [pinned attempt](https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2). The full checkout contained that commit. This rehearsal streamed the probe over the operator's existing login without installing it or changing host access. The installed client requires a dedicated credential.
+At 02:11 and again at 02:31 the reader and [KZO-282 attempt verifier](deployment-evidence.mts) agreed on both running revisions and the [pinned attempt](https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2). The full checkout contained that commit. Both rehearsals streamed the probe over the operator's existing login without installing it or changing host access. The installed client requires a dedicated credential.
 
 This evidence trusts the inspected host and builder. The pinned digests detect changes to the retained records. They provide no independent builder signature. If records expire, attachments change, either container changes during inspection, or any source disagrees, stop for maintainer review. Never substitute a tag, deployment log, branch tip or expected SHA. Do not redeploy to obtain a baseline.
 
@@ -46,13 +46,16 @@ Host vakwen-baseline
 4. Install from a reviewed, full checkout. The following commands assume a trusted Node and SSH on PATH. Load the settings only in the operator session. Supply a `GITHUB_TOKEN` with Actions read access securely for this check. The [reader](baseline-reader.mts) receives no release tokens.
 
 ```bash
-install -d -m 700 "$HOME/.local/libexec/vakwen"
-install -m 700 scripts/release/baseline-reader.mts "$HOME/.local/libexec/vakwen/baseline-reader.mts"
-install -m 600 scripts/release/baseline.env "$HOME/.local/libexec/vakwen/baseline.env"
-. "$HOME/.local/libexec/vakwen/baseline.env"
-test "$(git rev-parse --is-shallow-repository)" = false
-git cat-file -t d5aacf005582c4e159a013c61a8c1e8b92d4aeb2
-node --input-type=module -e 'import {baselineServices} from "./scripts/release/baseline-services.mts"; console.log(baselineServices().readEvidence())'
+(
+  set -eu
+  test "$(git rev-parse --is-shallow-repository)" = false
+  test "$(git cat-file -t d5aacf005582c4e159a013c61a8c1e8b92d4aeb2)" = commit
+  install -d -m 700 "$HOME/.local/libexec/vakwen"
+  install -m 700 scripts/release/baseline-reader.mts "$HOME/.local/libexec/vakwen/baseline-reader.mts"
+  install -m 600 scripts/release/baseline.env "$HOME/.local/libexec/vakwen/baseline.env"
+  . "$HOME/.local/libexec/vakwen/baseline.env"
+  node --input-type=module -e 'import {baselineServices} from "./scripts/release/baseline-services.mts"; console.log(baselineServices().readEvidence())'
+)
 ```
 
 5. Repeat the final read during the freeze. The verifier generates a fresh UUID for every invocation. It requires the echoed challenge and both revisions to agree with the verified attempt. The read creates no ticket, reservation or tag. Record only sanitized results. Remove the dedicated key and probe after the baseline is verified or if access is withdrawn. Preserve the [separate approval process](README.md#approval-and-recovery).
