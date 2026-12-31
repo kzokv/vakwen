@@ -1,8 +1,8 @@
 # Production activation · KZO-285
 
-**Production release freeze active since 2026-12-31 at 05:44 UTC.** Updates to main are blocked and the legacy production workflow is disabled. The application remains live and accepts writes. Leave both controls in place. [Baseline revision 1](#baseline-reservation) awaits personal approval. Publication remains on hold.
+**Production release freeze active since 2026-12-31 at 05:44 UTC.** Updates to main are blocked and the legacy production workflow is disabled. The application remains live and accepts writes. Leave both controls in place. [Baseline v1.0.0](#baseline-publication) is published and verified. The first promotion remains pending.
 
-[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. Use the dedicated release ticket below for approval.
+[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The dedicated baseline ticket is [KZO-286](https://linear.app/kzokv/issue/KZO-286/vakwen-release-v100).
 
 ## Freeze record on 2026-12-31 UTC
 
@@ -42,9 +42,21 @@ After separate authorization, the operator ran only the [baseline preparation](R
 
 > Vakwen v1.0.0 establishes the compatibility baseline for the version already running in production. It introduces no changes to the application, APIs, financial calculations or stored data. No user action is required.
 
-The App token was revoked. The freeze remained active with no production run outstanding. No approval, tag, release, promotion or deployment was created.
+The preparation token was revoked. No approval, tag, release, promotion or deployment was created during preparation.
 
-The original verifier rejected Linear's automatic links. The revised [approval check](README.md#approval-and-recovery) accepts matching links in the approval sentence and deployment URL. The comment checked at 06:42 UTC contained only the first sentence. The maintainer still needs to post all three parts of revision 1 together on KZO-286. The reservation is unchanged.
+The original verifier rejected Linear's automatic links. The revised [approval check](README.md#approval-and-recovery) accepts matching links in the approval sentence and deployment URL. The comment checked at 06:42 UTC contained only the first sentence. The updated verifier continued to reject it.
+
+### Baseline publication
+
+At 06:55:33 UTC the maintainer posted [the complete approval](https://linear.app/kzokv/issue/KZO-286/vakwen-release-v100#comment-4c550794-3dec-46c6-80b9-c0161021e3eb). Two full comments matched revision 1. The operator used the newest one after explicit publication authorization. Local verifier `f9a6093409046d241d3315677eb4db4f89fc1851` accepted the ticket and deployment links. The GitHub environment pins remained at `465529c1184cefbc0b814b49be03425937424b6d`.
+
+At 06:56:59 UTC both live services matched the approved SHA. All 115 migration names, the running SQL digest and the freeze backup integrity checks matched the earlier record. The protected history recorded the approval, the [atomic confirmation and tag](https://github.com/kzokv/vakwen/blob/085aba9dea91af40f2c923ad50883e74e8b029df/history.json) and the [publication acknowledgment](https://github.com/kzokv/vakwen/blob/a52460a648681a807e5051da6332ed2eb5c25bb5/history.json).
+
+GitHub published [v1.0.0](https://github.com/kzokv/vakwen/releases/tag/v1.0.0) at 06:59:11 UTC. Both explicit and latest verification matched KZO-286, the approved notes, the original [production attempt](https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2) and `d5aacf005582c4e159a013c61a8c1e8b92d4aeb2`. Ruleset 30929962 blocked tag updates and deletion with no bypass. GitHub reported the separate release immutability flag as false.
+
+The publication wrapper exited with a network error during token revocation after the publisher returned success. Immediate revocation of the repository-scoped App token was unconfirmed. The process exited without persisting the token. Treat it as potentially valid until approximately 07:59 UTC under GitHub's [one-hour installation token lifetime](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app). Do not retry publication for this cleanup error.
+
+At 07:00:06 UTC both running services still matched the tag. No deployment or backfill ran. The temporary main restriction and disabled deployment workflow remained in place. At 07:00:38 UTC the manual weekly preflight recognized v1.0.0 as the published baseline and reported that dev requires review.
 
 ## Earlier evidence on 2026-12-31 UTC
 
@@ -113,6 +125,8 @@ Strict release typechecking and the repeated isolated suite passed all 133 tests
 The Codex schedule was active for Monday 09:00 Asia/Taipei with no recorded runs. First run due 2027-01-04. The operator replaced the ticket's Monday Actions summary with [Codex delivery](rollout.md#operator-delivery-settings). Publication failures still use Actions notifications and job summaries.
 
 ## Before establishing v1.0.0
+
+Completed for [v1.0.0](#baseline-publication). Do not repeat preparation or publication.
 
 Use the [cutover sequence](rollout.md#cutover-and-first-release) in order. Record timestamps, full SHAs, rule IDs, attempt URLs and decisions in the operator log. Stop on missing or inconsistent evidence. Keep credentials, private keys and database contents out of the log.
 
