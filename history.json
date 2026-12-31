@@ -532,5 +532,17 @@
       ]
     },
     "version": "v1.0.1"
+  },
+  {
+    "request": {
+      "op": "approve",
+      "ticket": "KZO-287",
+      "revision": 2,
+      "version": "v1.0.1",
+      "base": "v1.0.0",
+      "sha": "f42d45c528bf2864d9c679f89a7e8fda1eda46d6",
+      "approval": "{\"sha\":\"f42d45c528bf2864d9c679f89a7e8fda1eda46d6\",\"pull\":344,\"actor\":\"kzokv\",\"mergedAt\":\"2026-12-31T12:06:12Z\",\"snapshot\":\"a9087da8ae28e0f63f05c4c322aeb30069cbca9b359567800ccc69447ae9a8d8\",\"run\":\"52961551594\",\"attempt\":1}"
+    },
+    "version": "v1.0.1"
   }
 ]
