@@ -566,5 +566,12 @@
       "deployment": "https://github.com/kzokv/vakwen/actions/runs/52964179631/attempts/1"
     },
     "version": "v1.0.1"
+  },
+  {
+    "request": {
+      "op": "publish",
+      "sha": "f42d45c528bf2864d9c679f89a7e8fda1eda46d6"
+    },
+    "version": "v1.0.1"
   }
 ]
