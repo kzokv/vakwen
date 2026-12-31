@@ -132,6 +132,8 @@ Before activation, rehearse with `npx vitest run scripts/release/publication.tes
 
 ## Publication recovery
 
+When reconciling the release ticket, publication accepts plain and angle-bracketed Markdown destinations for the same release, manifest and deployment URLs. A conflicting destination requires investigation before retrying. The publication workflow runs the pinned verifier, so confirm the pin includes this behavior before cutover.
+
 Before enabling publication, pin a reviewed revision supporting `recover`. Configure the operator to receive failed Actions run notifications for **Publish Vakwen Release** and test delivery. Keep original deployment logs, artifacts and main CI evidence available through the recovery window. A failed job emits an error annotation and a run summary. On retry exhaustion the failed step identifies the stage, attempt URL and, once verified, the ticket, version and SHA. If a pending GitHub publication or acknowledgment exhausts retries, the publisher also records the failure on the original ticket when Linear is available.
 
 1. Inspect the original **Deploy Production via Cloudflare WARP** attempt and the protected journal. Copy the successful deployment URL including the numeric attempt, for example `https://github.com/kzokv/vakwen/actions/runs/42/attempts/1`. Do not use a publication or CI run URL. If evidence is missing, expired or conflicting, stop and escalate to the maintainer. Never move a tag, overwrite release notes, delete a release or redeploy to repair publication.

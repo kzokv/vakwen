@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { openHistory } from "./history.mts";
 import { promotionReview, type Ledger } from "./ledger.mts";
-import { releaseTicket } from "./linear.mts";
+import { normalizeLinearLinks, releaseTicket } from "./linear.mts";
 import { createDraft, findPull, operator, syncDraft, verifyCI } from "./promotion-github.mts";
 import { primaryLabels, promotionMarker, promotionId, releaseNotes, renderProposal, type Review } from "./proposal.mts";
 import { allocate } from "./versions.mts";
@@ -67,9 +67,7 @@ function withPull(review: Review | z.infer<typeof hotfix>, pr: number): Review {
 
 function matchTicketBlock(description: string, expected: string[]) {
   const lines = description.split("\n");
-  // Linear can wrap each Markdown destination independently. Keep labels,
-  // targets and every other character identical to the generated evidence.
-  const plain = lines.map(line => line.replace(/\]\(<(https:\/\/[^<>()\s]+)>\)/g, "]($1)"));
+  const plain = lines.map(normalizeLinearLinks);
   for (const text of expected) {
     const block = text.split("\n");
     const start = plain.findIndex((line, i) => line === block[0] &&

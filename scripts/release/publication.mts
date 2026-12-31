@@ -4,7 +4,7 @@ import { successfulAttempt, verifyDeployment } from "./deployment-evidence.mts";
 import { baselineReleaseName, gh, githubRelease } from "./github-release.mts";
 import { openHistory } from "./history.mts";
 import { deploymentAttempt, type Manifest } from "./ledger.mts";
-import { releaseTicket } from "./linear.mts";
+import { normalizeLinearLinks, releaseTicket } from "./linear.mts";
 
 const repo = "https://github.com/kzokv/vakwen";
 const issue = (id: string) => `[${id}](https://linear.app/kzokv/issue/${id})`;
@@ -112,12 +112,13 @@ async function synchronizeTicket(issueId: string, report: ReturnType<typeof publ
   const { url, manifest, deployment, version, ticket } = report;
   if (linear.identifier !== ticket) throw Error("Conflicting Linear release ticket");
   const links = new Map([["Vakwen " + version, url], ["Manifest", manifest], ["Deployment", deployment]]);
-  for (const [, label, target] of linear.description.matchAll(/\[(Vakwen v\d+\.\d+\.\d+|Manifest|Deployment)\]\(([^)]*)\)/g)) {
+  const evidence = normalizeLinearLinks(linear.description);
+  for (const [, label, target] of evidence.matchAll(/\[(Vakwen v\d+\.\d+\.\d+|Manifest|Deployment)\]\(([^)]*)\)/g)) {
     if (links.get(label) !== target) throw Error("Conflicting Linear publication evidence");
   }
   if (typeof status === "object") {
     const note = `${status.failure} Inspect ${version} at ${report.sha} before recovery. [Deployment](${deployment})`;
-    if (!linear.description.includes(note)) await tracker.update(linear.description + "\n\n" + note);
+    if (!evidence.includes(note)) await tracker.update(linear.description + "\n\n" + note);
     return;
   }
   const existing = new Set(linear.description.match(/https?:\/\/[^\s)>\]]+/g));

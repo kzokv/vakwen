@@ -1,6 +1,12 @@
 import { requestFailure } from "./retry.mts";
 import { z } from "zod";
 
+// Linear can wrap each Markdown destination independently. Strip only paired
+// brackets for comparison. Callers must still match the exact expected URL.
+export function normalizeLinearLinks(text: string) {
+  return text.replace(/\]\(<(https:\/\/[^<>()\s]+)>\)/g, "]($1)");
+}
+
 export function setting(name: string) {
   const value = process.env[name]?.trim();
   if (!value) throw Error("Missing " + name);
