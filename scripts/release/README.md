@@ -85,6 +85,8 @@ The command checks the successful dev push workflow, creates or resumes the Line
 
 Retry the full input after an interrupted write. A draft marked as preparing is incomplete. Reconcile unexpected edits or a missing PR before retrying. If a revision was reserved but the draft still shows an older revision, inspect both versions and preserve any manual text first. Only after explicit reconciliation, retry the same preparation with `resumeSnapshot` set to the active digest reported by the error to restore the generated draft. The ticket identity persists through hotfixes until the standard promotion is confirmed. After a hotfix synchronize dev and repeat the review against the new baseline. To change notes, scope, evidence or version, return the PR to draft and prepare the revised input. Review the new revision from scratch.
 
+Linear may wrap individual Markdown link destinations in angle brackets. The verifier accepts either spelling for each exact destination. Keep the entire generated block intact, including link labels, version, revision, reviewed tree and snapshot. Place operator notes on separate lines outside the block.
+
 Before personal merge send `{"op":"check","snapshot":"<reviewed SHA-256>"}` to the same command. This reads external state without writing to services or refs. It verifies the current reservation, heads, computed merge tree, evidence links, CI and generated PR against the reviewed digest. Any mismatch blocks handoff. Confirm required PR checks and review comments separately. Only the maintainer may merge in GitHub. Preparation never enables auto-merge, tags, deploys or publishes. Post-merge approval verification is a separate step.
 
 ## Production hotfix

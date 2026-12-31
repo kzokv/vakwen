@@ -151,6 +151,50 @@ it.each(["ticket", "draft", "metadata", "link"])("lost %s response: resume → o
   }
 });
 
+it("Linear links: mixed destination formatting → verify the pinned snapshot and preserve operator notes", async () => {
+  const result = await run(request());
+  const pinned = { op: "check", snapshot: result.snapshot };
+  const original = ticket!.description;
+  const before = [...writes];
+  const refs = server("show-ref");
+  const prefix = "Operator [note](<https://example.org/one>)\n\n";
+  const suffix = "\n\n[After](https://example.org/two)";
+  for (const pattern of [/\((https:\/\/[^)]+)\)/g, /\((https:\/\/linear\.app\/[^)]+)\)/g,
+    /\((https:\/\/github\.com\/[^)]+)\)/g]) {
+    ticket!.description = prefix + original.replace(pattern, "(<$1>)") + suffix;
+    expect(await run(pinned)).toEqual(result);
+    expect(await run(request())).toEqual(result);
+  }
+  expect(writes).toEqual(before);
+  expect(server("show-ref")).toEqual(refs);
+  const revised = await run({ ...request(), changes: [{ ...change(), summary: "Clarified rounding." }] });
+  expect(revised.revision).toBe(2);
+  expect(ticket!.description.startsWith(prefix)).toBe(true);
+  expect(ticket!.description.endsWith(suffix)).toBe(true);
+  expect(ticket!.description).not.toContain(result.snapshot);
+  expect(await check()).toEqual(revised);
+  await expect(run(pinned)).rejects.toThrow(/Stale/);
+});
+
+it("Linear links: modified destinations, labels or evidence → reject without writes", async () => {
+  const result = await run(request());
+  const before = [...writes];
+  const refs = server("show-ref");
+  const mixed = ticket!.description.replace(/\((https:\/\/github\.com\/[^)]+)\)/g, "(<$1>)");
+  for (const [from, to] of [
+    ["/pull/50>", "/pull/51>"], ["github.com", "github.com.example.org"], ["[PR #12]", "[PR #13]"],
+    ["/pull/12>", "/pull/12"], ["/runs/51>", "/runs/51?redirect=1>"], ["/issue/KZO-12", "/issue/KZO-13"],
+    ["revision 1", "revision 2"], [result.tree, "f".repeat(40)], [result.snapshot, result.snapshot + "0"],
+  ]) {
+    ticket!.description = mixed.replace(from, to);
+    expect(ticket!.description).not.toBe(mixed);
+    await expect(run({ op: "check", snapshot: result.snapshot })).rejects.toThrow(/ticket evidence/);
+  }
+  await expect(run(request())).rejects.toThrow(/ticket evidence/);
+  expect(writes).toEqual(before);
+  expect(server("show-ref")).toEqual(refs);
+});
+
 it("maintainer override: raise version and change notes → new snapshot on the same ticket and PR", async () => {
   const original = await run(request());
   const revised = await run({ ...request(), override: "v1.1.0", changes: [{ ...change(), summary: "Corrected rounding." }] });
