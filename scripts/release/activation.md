@@ -1,8 +1,8 @@
 # Production activation · KZO-285
 
-**Restricted SSH verified. Hold before the production freeze.** Next, confirm the writer's effective access, select the reviewed verifier revision for both environments and arrange a trusted restore connection. Leave deployment enabled until the maintainer coordinates the freeze.
+**Restricted SSH, writer scope and both verifier pins verified. Hold before the production freeze.** Arrange a trusted restore connection and complete the remaining rehearsal checks. Leave deployment enabled until the maintainer coordinates the freeze.
 
-[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The maintainer authorized only the separate reader setup and validation. No freeze, baseline reservation, promotion, deployment or publication took place.
+[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The maintainer authorized the restricted reader setup, writer verification and both verifier pin updates. No freeze, baseline reservation, promotion, deployment or publication took place.
 
 ## Evidence collected on 2026-12-31 UTC
 
@@ -34,7 +34,15 @@ No open PR targeting main appeared in the initial inspection. At 05:16 UTC GitHu
 
 ### Access
 
-All six active [rulesets and environment branch policies](rollout.md#kzo-283-configuration-record) matched the recorded scopes and exceptions. Only `kzokv` had admin access. Auto-merge was off. The writer environments contained the expected App setting and secret names. At 05:16 UTC both `RELEASE_VERIFIER_SHA` values remained `9be58d11a31cc6439989b51a9934917e4b0c2299`. The deploy script and the production and publication commands matched dev, but that revision predates the App workflow changes and the reader. Verify compatibility against the final protected revision before activation. Personal GitHub credentials could not enumerate the installation. Secret names do not prove usable credentials.
+All six active [rulesets](rollout.md#kzo-283-configuration-record) matched the [synthetic rehearsal](rollout.md#github-rehearsal) on target, enforcement, conditions, bypass actors and rules. Only App 6473129 has the history creation and fast-forward exception and the version tag creation exception. The App has no bypass for application gates, merge authority, history integrity or tag integrity. Contents write applies across the selected repository. These rules protect the named refs.
+
+GitHub reported one active installation (199629147) on the owner account. A read token with no repository filter listed only `kzokv/vakwen`. Both distinct local App keys separately obtained Vakwen-only tokens with Contents write and Metadata read. Each read the protected dev tip. GitHub confirmed revocation of all three tokens. This checked effective grants and policy configuration without production write probes. The positive and denied Git operation evidence remains the earlier synthetic rehearsal.
+
+Both writer environments restrict deployments to main with admin bypass disabled. The Client IDs matched and both private key secret names were present. No writer settings appeared at repository scope or in `release-review`. The environment secret values are opaque. The checks used the local keys and did not exercise workflow token minting from the stored secrets.
+
+### Verifier pins
+
+At 05:20:45 UTC for `release-publication` and 05:20:48 UTC for `production`, the operator changed only `RELEASE_VERIFIER_SHA` from `9be58d11a31cc6439989b51a9934917e4b0c2299` to `465529c1184cefbc0b814b49be03425937424b6d`. Both values matched on independent readback. The protected dev commit had the same tree as [PR #342](https://github.com/kzokv/vakwen/pull/342)'s reviewed head and passed [push CI](https://github.com/kzokv/vakwen/actions/runs/52894713044/attempts/1). Strict release typechecking and all 34 focused governance, production and publication tests passed. Main, dev and the latest production attempt remained unchanged. No history branch or version tags appeared.
 
 ### Rehearsal and delivery
 
@@ -48,7 +56,7 @@ The Codex schedule was active for Monday 09:00 Asia/Taipei with no recorded runs
 
 Use the [cutover sequence](rollout.md#cutover-and-first-release) in order. Record timestamps, full SHAs, rule IDs, attempt URLs and decisions in the operator log. Stop on missing or inconsistent evidence. Keep credentials, private keys and database contents out of the log.
 
-1. **Verify the writer and stage the tools.** Reconfirm App 6473129 is installed only on Vakwen with Contents write and Metadata read. Confirm the operator and publication credentials are available in their intended scopes. Repeat the isolated rehearsal, including effective permissions on equivalent disposable policies and operator alert delivery. Keep production free of test writes. Stage the reviewed verifier and workflows from a trusted checkout. Verify both environment pins against the final protected revision.
+1. **Stage the reviewed tools.** Keep the verified pins unless a reviewed change requires another revision. Confirm the operator and publication credentials are available in their intended scopes. Complete the remaining isolated rehearsal and operator notification checks. Keep production free of test writes. Stage the reviewed verifier and workflows from a trusted checkout. Recheck the pins and writer scope for drift during the freeze.
 2. **Coordinate the freeze.** Record the maintainer's freeze on production merges and dispatches. Drain outstanding runs and inspect the workflows now on main. If main still lacks the new gates, disable the legacy deployment workflow while frozen, recheck the queue and keep it disabled through the first promotion merge and its main push CI. Repeat the live preflight. Match both running revisions from a fresh restricted read to main and the latest successful deployment attempt. Recheck migrations and backup integrity. Repeat the isolated restore on a trusted local or authenticated encrypted Docker connection. Account for writes since the snapshot. If the window must end early, reconcile queued work, refs and workflow state with the maintainer before resuming production changes.
 3. **Stop for live authorization.** Only on an explicit request, [prepare the baseline](README.md#one-time-production-baseline) on one dedicated Linear ticket with the verified running SHA and exact notes. The maintainer personally posts the returned approval text. Recheck the approval and live evidence immediately before atomic confirmation and tagging. Match v1.0.0, manifest, immutable tag, release notes and original ticket without redeployment or backfill.
 
