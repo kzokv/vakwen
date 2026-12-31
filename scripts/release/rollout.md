@@ -4,7 +4,7 @@
 
 ## Live preflight
 
-The original KZO-281 inspection found default branch `main` at `d5aacf00`, `dev` at `581a110e`, both reported unprotected. The only listed ruleset, `protected`, was disabled. No release-history branch or version tags were visible. Merge commits were allowed. The operator had repository admin access, which does not establish the writer's effective access. Production had no deployment branch policy or release-prefixed environment variables or secrets. The publication and review environments were absent, and the publication workflow was absent from the active workflow list. Operator notification delivery, host provenance and writer privileges remain unverified.
+The original KZO-281 inspection found default branch `main` at `d5aacf00`, `dev` at `581a110e`, both reported unprotected. The only listed ruleset, `protected`, was disabled. No release-history branch or version tags were visible. Merge commits were allowed. The operator had repository admin access, which does not establish the writer's effective access. Production had no deployment branch policy or release-prefixed environment variables or secrets. The publication and review environments were absent, and the publication workflow was absent from the active workflow list. At that inspection, operator notification delivery, host provenance and writer privileges were unverified.
 
 Repeat these reads before cutover and record the exact refs and policy IDs in the operator log. Do not record credentials.
 
@@ -55,12 +55,17 @@ The private disposable repository returned HTTP 403 for rulesets on the current 
 - GitHub denied the non-writer's history creation, tag creation and fast-forward. It denied the writer's history rewrite and deletion, tag replacement and deletion, and updates to main and dev. Pairing a valid fast-forward with a forbidden tag replacement failed atomically.
 - Remote refs matched expectations after every push. Both application branches stayed at `bd37c7b2`. The test token was revoked. No production ref probes were performed.
 
+### Step 6 — publication failure notifications
+
+**Operator delivery verified on 2026-12-31 UTC.** In the private disposable repository, a [successful synthetic deployment](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/runs/52875180515/attempts/1) triggered a [deliberate publication failure](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/runs/52875215298/attempts/1) through `workflow_run`. The [operator alert step](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/runs/52875215298/job/163690203018) succeeded and wrote both attempt links to the job summary. The run failed at 01:01:41 UTC. The operator inbox received the GitHub failure email at 01:02:01 UTC. The signed message named `kzokv` as recipient and linked to that exact run.
+
+The earlier [private](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/runs/52846463105) and [public](https://github.com/kzokv/vakwen-kzo-283-policy-rehearsal/actions/runs/52847670403) push probes also delivered matching alerts. These checks establish inbox delivery only. No release credentials, production deployment or publication were involved. Repeat the automatic rehearsal if the operator, notification routing or trigger changes.
+
 ### Remaining activation blockers
 
 - Land the reviewed KZO-283 token workflows and recheck the final protected verifier pin at cutover. The ruleset change alone does not deploy the workflows.
 - Provision the [operator credentials](README.md#before-live-preparation) outside Actions, including the confirmed human approver and team IDs. Set the separate `LINEAR_RELEASE_TOKEN` updater secret only in `release-publication`. The two workflows use the built-in job-scoped `GITHUB_TOKEN`. Do not copy an operator token into repository secrets.
 - Verify the [Monday Codex check](#operator-delivery-settings) and operator access to its result. Private release data processing was approved. No separate model key, API billing setup or review environment is required.
-- The synthetic notification probes use only Actions failure notifications and job summaries. Both were queued at inspection. Confirm the failure and actual operator receipt before activation.
 - Keep the independent host provenance and baseline approval gates in place. This configuration does not authorize a deployment or baseline publication.
 
 ## Operator delivery settings
