@@ -1,8 +1,8 @@
 # Production activation · KZO-285
 
-**Production release freeze active since 2026-12-31 at 05:44 UTC.** Updates to main are blocked and the legacy production workflow is disabled. The application remains live and accepts writes. Leave both controls in place. The maintainer authorized the freeze, live checks and an additional backup. Baseline preparation and publication still require separate decisions.
+**Production release freeze active since 2026-12-31 at 05:44 UTC.** Updates to main are blocked and the legacy production workflow is disabled. The application remains live and accepts writes. Leave both controls in place. [Baseline revision 1](#baseline-reservation) awaits personal approval. Publication remains on hold.
 
-[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. No baseline reservation, promotion, deployment or publication took place.
+[Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. Use the dedicated release ticket below for approval.
 
 ## Freeze record on 2026-12-31 UTC
 
@@ -34,7 +34,15 @@ The separate name keeps the additional backup outside the deployment script's `v
 
 ### Final readback
 
-At 05:56 the saved backup still passed integrity checks and the live database evidence was unchanged. Strict release typechecking and all 133 isolated release and infrastructure tests passed in the freeze window. At 05:57:59 a second restricted challenge matched both services to main and the same deployment attempt. By 05:58:04 GitHub showed unchanged branch tips, the temporary restriction active, production deployment disabled and no open main PR or outstanding production run. No release history branch, version tags or GitHub Releases existed. The weekly check returned `missing baseline` as expected. [Separate authorization](#before-establishing-v100) is next.
+At 05:56 the saved backup still passed integrity checks and the live database evidence was unchanged. Strict release typechecking and all 133 isolated release and infrastructure tests passed in the freeze window. At 05:57:59 a second restricted challenge matched both services to main and the same deployment attempt. By 05:58:04 GitHub showed unchanged branch tips, the temporary restriction active, production deployment disabled and no open main PR or outstanding production run. No release history branch, version tags or GitHub Releases existed. The weekly check returned `missing baseline` as expected.
+
+### Baseline reservation
+
+After separate authorization, the operator ran only the [baseline preparation](README.md#one-time-production-baseline). At 06:36:58 UTC the sole protected [history entry](https://github.com/kzokv/vakwen/commit/c140d854a1164afd05412075c3724e388923b0c4) reserved v1.0.0 revision 1 on [KZO-286](https://linear.app/kzokv/issue/KZO-286/vakwen-release-v100). Fresh API and web readings matched `d5aacf005582c4e159a013c61a8c1e8b92d4aeb2` and [attempt 2](https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2). The reserved notes matched the ticket.
+
+> Vakwen v1.0.0 establishes the compatibility baseline for the version already running in production. It introduces no changes to the application, APIs, financial calculations or stored data. No user action is required.
+
+The App token was revoked. The freeze remained active with no production run outstanding. No approval, tag, release, promotion or deployment was created. Linear formatted the URL in the issue description as a link. The approval check compares the full comment body with the exact plain text returned by preparation.
 
 ## Earlier evidence on 2026-12-31 UTC
 
@@ -107,7 +115,7 @@ The Codex schedule was active for Monday 09:00 Asia/Taipei with no recorded runs
 Use the [cutover sequence](rollout.md#cutover-and-first-release) in order. Record timestamps, full SHAs, rule IDs, attempt URLs and decisions in the operator log. Stop on missing or inconsistent evidence. Keep credentials, private keys and database contents out of the log.
 
 1. **Maintain the freeze.** Before proceeding, verify both [release controls](#release-controls), empty queues, approved verifier pins, writer scope and the protected branch tips. Refresh the restricted read and deployment evidence. Check for migration, backup or workflow changes. Repeat the relevant rehearsals on drift. If the window must end early, reconcile queues, refs and workflow state with the maintainer before restoring the prior controls.
-2. **Stop for live authorization.** Only on an explicit request, [prepare the baseline](README.md#one-time-production-baseline) on one dedicated Linear ticket with the verified running SHA and exact notes. The maintainer personally posts the returned approval text. Recheck the approval and live evidence immediately before atomic confirmation and tagging. Match v1.0.0, manifest, immutable tag, release notes and original ticket without redeployment or backfill.
+2. **Wait for personal approval and publication authorization.** The maintainer personally posts the exact returned approval text as a new comment on KZO-286. Leave the managed description alone. On explicit authorization, follow [approval and recovery](README.md#approval-and-recovery) using the comment ID. Recheck the author, ticket, full text and live evidence immediately before atomic confirmation and tagging. A changed SHA, deployment attempt or notes requires a fresh revision and approval on the same ticket. Match v1.0.0, manifest, immutable tag, release notes and original ticket without redeployment or backfill.
 
 After baseline verification or withdrawal of access, remove only the dedicated key entry, confirm that key is denied and the original login works, then retire the temporary probe and local reader credentials.
 
