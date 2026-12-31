@@ -1,6 +1,6 @@
 # Historical production evidence
 
-[KZO-284](https://linear.app/kzokv/issue/KZO-284) covers the one-time baseline only. **Activation remains blocked pending restricted SSH access and a fresh check at cutover.** No release decision, tag, deploy or production restore is part of this procedure.
+[KZO-284](https://linear.app/kzokv/issue/KZO-284) covers the one-time baseline only. **[KZO-285 verified restricted SSH access](activation.md#restricted-ssh-verified) on 2026-12-31. Repeat the live check during the freeze.** No release decision, tag, deploy or production restore is part of this procedure.
 
 ## Observations on 2026-12-31 UTC
 
@@ -31,6 +31,8 @@ At cutover, identify the intended backup from the deploy record, verify its size
 
 ## Restricted access required before cutover
 
+The initial installation is complete. On the configured operator Mac, verify the installed files against the reviewed revision and run the evidence check in step 4 without reinstalling. Steps 1–3 describe provisioning if the reader must be replaced.
+
 1. In a separately authorized maintenance window, have the host administrator review and install [baseline-probe.sh](baseline-probe.sh) at a persistent absolute path protected from changes by the reader. Confirm the installed copy matches the reviewed file. The QNAP command needs Container Station's Docker CLI, its original BuildKit history, `sha256sum` and `sed`. Keep the Docker socket and interactive deploy login inaccessible to the reader.
 2. Provision a new key solely for this probe. On the host use an [OpenSSH forced command](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) with restrictions, for example `restrict,command="/absolute/trusted/path/baseline-probe.sh" ssh-ed25519 <public-key>`. Confirm the host supports and enforces these options. The probe treats `SSH_ORIGINAL_COMMAND` as challenge data only. Verify arbitrary commands, shells, PTYs and forwarding are unavailable. Never grant a general login as a fallback.
 3. On the operator Mac, create a private [SSH client configuration](https://man.openbsd.org/ssh_config.5) at `~/.ssh/vakwen-baseline.conf`. Use only this host entry with the approved endpoint, user and dedicated key. Verify and pin the host key independently before connecting.
@@ -43,16 +45,23 @@ Host vakwen-baseline
     UserKnownHostsFile ~/.ssh/<verified-host-keys>
 ```
 
-4. Install from a reviewed, full checkout. The following commands assume a trusted Node and SSH on PATH. Load the settings only in the operator session. Supply a `GITHUB_TOKEN` with Actions read access securely for this check. The [reader](baseline-reader.mts) receives no release tokens.
+4. Use a reviewed, full checkout with trusted Node and SSH on PATH. Only for a new installation, provision the [reader](baseline-reader.mts) and operator settings first.
+
+```bash
+install -d -m 700 "$HOME/.local/libexec/vakwen"
+install -m 700 scripts/release/baseline-reader.mts "$HOME/.local/libexec/vakwen/baseline-reader.mts"
+install -m 600 scripts/release/baseline.env "$HOME/.local/libexec/vakwen/baseline.env"
+```
+
+For each evidence check, supply a `GITHUB_TOKEN` with Actions read access securely in the operator session. The reader receives no release tokens. Stop if the installed files differ from the reviewed copies.
 
 ```bash
 (
   set -eu
   test "$(git rev-parse --is-shallow-repository)" = false
   test "$(git cat-file -t d5aacf005582c4e159a013c61a8c1e8b92d4aeb2)" = commit
-  install -d -m 700 "$HOME/.local/libexec/vakwen"
-  install -m 700 scripts/release/baseline-reader.mts "$HOME/.local/libexec/vakwen/baseline-reader.mts"
-  install -m 600 scripts/release/baseline.env "$HOME/.local/libexec/vakwen/baseline.env"
+  cmp scripts/release/baseline-reader.mts "$HOME/.local/libexec/vakwen/baseline-reader.mts"
+  cmp scripts/release/baseline.env "$HOME/.local/libexec/vakwen/baseline.env"
   . "$HOME/.local/libexec/vakwen/baseline.env"
   node --input-type=module -e 'import {baselineServices} from "./scripts/release/baseline-services.mts"; console.log(baselineServices().readEvidence())'
 )
