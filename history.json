@@ -1,0 +1,23 @@
+[
+  {
+    "request": {
+      "op": "reserve",
+      "ticket": "KZO-286",
+      "revision": 1,
+      "base": null,
+      "tree": "c3d0b41539eb1044926eb4e07aaa9863f88888de",
+      "notes": "Vakwen v1.0.0 establishes the compatibility baseline for the version already running in production. It introduces no changes to the application, APIs, financial calculations or stored data. No user action is required.",
+      "work": [],
+      "impacts": [],
+      "baseline": {
+        "environment": "production",
+        "conclusion": "success",
+        "apiSha": "d5aacf005582c4e159a013c61a8c1e8b92d4aeb2",
+        "webSha": "d5aacf005582c4e159a013c61a8c1e8b92d4aeb2",
+        "deployedSha": "d5aacf005582c4e159a013c61a8c1e8b92d4aeb2",
+        "deployment": "https://github.com/kzokv/vakwen/actions/runs/50445473387/attempts/2"
+      }
+    },
+    "version": "v1.0.0"
+  }
+]
