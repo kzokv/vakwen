@@ -19,5 +19,17 @@
       }
     },
     "version": "v1.0.0"
+  },
+  {
+    "request": {
+      "op": "approve",
+      "ticket": "KZO-286",
+      "revision": 1,
+      "version": "v1.0.0",
+      "base": null,
+      "sha": "d5aacf005582c4e159a013c61a8c1e8b92d4aeb2",
+      "approval": "Linear comment 4c550794-3dec-46c6-80b9-c0161021e3eb"
+    },
+    "version": "v1.0.0"
   }
 ]
