@@ -1,6 +1,6 @@
 # Production activation · KZO-285
 
-**Production release freeze active since 2026-12-31 at 05:44 UTC.** Updates to main are blocked and the legacy production workflow is disabled. The application remains live and accepts writes. Leave both controls in place. [Baseline v1.0.0](#baseline-publication) is published and verified. The first promotion remains pending.
+**Production release freeze active since 2026-12-31 at 05:44 UTC.** Updates to main are blocked and the legacy production workflow is disabled. The application remains live and accepts writes. Leave both controls in place. [Baseline v1.0.0](#baseline-publication) is published and verified. The [temporary SSH reader](#restricted-reader-retirement) has been retired. The first promotion remains pending.
 
 [Linear KZO-285](https://linear.app/kzokv/issue/KZO-285) coordinates activation. KZO-282, KZO-283 and KZO-284 were Done in Linear at inspection. The dedicated baseline ticket is [KZO-286](https://linear.app/kzokv/issue/KZO-286/vakwen-release-v100).
 
@@ -57,6 +57,14 @@ GitHub published [v1.0.0](https://github.com/kzokv/vakwen/releases/tag/v1.0.0) a
 The publication wrapper exited with a network error during token revocation after the publisher returned success. Immediate revocation of the repository-scoped App token was unconfirmed. The process exited without persisting the token. Treat it as potentially valid until approximately 07:59 UTC under GitHub's [one-hour installation token lifetime](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app). Do not retry publication for this cleanup error.
 
 At 07:00:06 UTC both running services still matched the tag. No deployment or backfill ran. The temporary main restriction and disabled deployment workflow remained in place. At 07:00:38 UTC the manual weekly preflight recognized v1.0.0 as the published baseline and reported that dev requires review.
+
+### Restricted reader retirement
+
+On 2026-12-31 at 07:06:40 UTC a final restricted challenge matched both services to the baseline. At 07:07:20 the operator removed only the forced-command entry. The entire QNAP `authorized_keys` file matched its pre-installation digest, including both original public keys in their original order. Owner, group and mode were unchanged. A fresh connection offering only the retired identity failed with SSH permission denied while the probe still existed.
+
+The administrator removed the verified root-owned probe. At 07:10:09 the operator confirmed its absence and repeated the denial test. The temporary local key pair, dedicated host pin and configuration, installed reader and settings were removed. A fresh original login still succeeded after cleanup.
+
+GitHub reported the same production `DEPLOY_SSH_KEY` update time before and after retirement (2026-02-28 at 18:47:13 UTC). The secret value was inaccessible. Verification covered the server's exact public keys and GitHub metadata without dispatching a deployment. At 07:10:50 the main freeze remained active, production deployment was disabled, its queue was empty and the most recent run was still 50445473387, attempt 2.
 
 ## Earlier evidence on 2026-12-31 UTC
 
@@ -133,7 +141,7 @@ Use the [cutover sequence](rollout.md#cutover-and-first-release) in order. Recor
 1. **Maintain the freeze.** Before proceeding, verify both [release controls](#release-controls), empty queues, approved verifier pins, writer scope and the protected branch tips. Refresh the restricted read and deployment evidence. Check for migration, backup or workflow changes. Repeat the relevant rehearsals on drift. If the window must end early, reconcile queues, refs and workflow state with the maintainer before restoring the prior controls.
 2. **Wait for personal approval and publication authorization.** The maintainer personally posts the exact returned approval text as a new comment on KZO-286. Leave the managed description alone. On explicit authorization, follow [approval and recovery](README.md#approval-and-recovery) using the comment ID. Recheck the author, ticket, full text and live evidence immediately before atomic confirmation and tagging. A changed SHA, deployment attempt or notes requires a fresh revision and approval on the same ticket. Match v1.0.0, manifest, immutable tag, release notes and original ticket without redeployment or backfill.
 
-After baseline verification or withdrawal of access, remove only the dedicated key entry, confirm that key is denied and the original login works, then retire the temporary probe and local reader credentials.
+The [one-time reader retirement](#restricted-reader-retirement) is complete. Keep it retired during normal releases.
 
 ## After establishing v1.0.0
 

@@ -1,6 +1,6 @@
 # Historical production evidence
 
-[KZO-284](https://linear.app/kzokv/issue/KZO-284) covers the one-time baseline only. **[KZO-285 verified restricted SSH access](activation.md#restricted-ssh-verified) on 2026-12-31. Repeat the live check during the freeze.** No release decision, tag, deploy or production restore is part of this procedure.
+[KZO-284](https://linear.app/kzokv/issue/KZO-284) covers the one-time baseline only. **[KZO-285 retired the restricted reader](activation.md#restricted-reader-retirement) after verifying v1.0.0 on 2026-12-31.** No release decision, tag, deploy or production restore is part of this procedure.
 
 ## Observations on 2026-12-31 UTC
 
@@ -39,7 +39,7 @@ For the [KZO-285 rehearsal](activation.md#trusted-restore-rehearsal), the operat
 
 ## Restricted access required before cutover
 
-The initial installation is complete. On the configured operator Mac, verify the installed files against the reviewed revision and run the evidence check in step 4 without reinstalling. Steps 1–3 describe provisioning if the reader must be replaced.
+The following steps document the one-time setup and checks. The operator credentials and host probe have been removed. Any separately authorized future installation needs a fresh dedicated key.
 
 1. In a separately authorized maintenance window, have the host administrator review and install [baseline-probe.sh](baseline-probe.sh) at a persistent absolute path protected from changes by the reader. Confirm the installed copy matches the reviewed file. The QNAP command needs Container Station's Docker CLI, its original BuildKit history, `sha256sum` and `sed`. Keep the Docker socket and interactive deploy login inaccessible to the reader.
 2. Provision a new key solely for this probe. On the host use an [OpenSSH forced command](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) with restrictions, for example `restrict,command="/absolute/trusted/path/baseline-probe.sh" ssh-ed25519 <public-key>`. Confirm the host supports and enforces these options. The probe treats `SSH_ORIGINAL_COMMAND` as challenge data only. Verify arbitrary commands, shells, PTYs and forwarding are unavailable. Never grant a general login as a fallback.
