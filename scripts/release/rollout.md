@@ -1,6 +1,6 @@
 # Vakwen release activation
 
-**Decision on 2026-12-30 — blocked for production.** The original isolated rehearsal passed. See the [KZO-283 configuration record](#kzo-283-configuration-record) for subsequent GitHub changes and remaining blockers. This checklist accompanies [ADR-0004](../../docs/003-adr/0004-production-release-approval.md) and [KZO-281](https://linear.app/kzokv/issue/KZO-281).
+**Readiness on 2026-12-31 — blocked for production.** The original isolated rehearsal passed. See the [KZO-283 configuration record](#kzo-283-configuration-record) for subsequent GitHub changes and remaining blockers. This checklist accompanies [ADR-0004](../../docs/003-adr/0004-production-release-approval.md) and [KZO-281](https://linear.app/kzokv/issue/KZO-281).
 
 ## Live preflight
 
@@ -32,7 +32,7 @@ Inspect each applicable ruleset with `gh api repos/kzokv/vakwen/rulesets/ID`. Ch
 4. Revoke the test token and remove the synthetic installation. While the App is uninstalled, generate a replacement if the rehearsal key is the last key. [Delete the rehearsal key in GitHub](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps#deleting-private-keys) before granting production access. A valid App key can mint tokens across installations.
 5. Validate two distinct fresh App keys. Store each as `RELEASE_WRITER_PRIVATE_KEY` with the matching `RELEASE_WRITER_CLIENT_ID` variable in its own environment, `production` or `release-publication`. Keep both settings out of repository scope and `release-review`.
 6. Install only on the target repository and grant the App the two rehearsed writer exceptions. Verify all six rulesets by readback. To lock the writer again, remove only the App exceptions from 30929964 and 30929966. Leave the integrity rules active.
-7. Verify the final reviewed pin before activation. The pinned token action requests Contents write for the current repository only. Each writer step uses its output as `RELEASE_HISTORY_TOKEN`. For operator commands use a fresh installation token with Git credential handling isolated from the personal GitHub CLI identity. Keep baseline operator credentials, the publication Linear updater and the weekly read-only identity separate.
+7. Verify the final reviewed pin before activation. The pinned token action requests Contents write for the current repository only. Each writer step uses its output as `RELEASE_HISTORY_TOKEN`. For operator commands use a fresh installation token with Git credential handling isolated from the personal GitHub CLI identity. Keep the baseline operator token and publication updater separate. Never supply either token or an App key to the weekly review.
 
 ## KZO-283 configuration record
 
@@ -61,12 +61,19 @@ The private disposable repository returned HTTP 403 for rulesets on the current 
 
 The earlier [private](https://github.com/kzokv/vakwen-kzo-283-rehearsal/actions/runs/52846463105) and [public](https://github.com/kzokv/vakwen-kzo-283-policy-rehearsal/actions/runs/52847670403) push probes also delivered matching alerts. These checks establish inbox delivery only. No release credentials, production deployment or publication were involved. Repeat the automatic rehearsal if the operator, notification routing or trigger changes.
 
+### Configuration recheck on 2026-12-31 UTC
+
+- Both application branches were protected. All six rulesets, App exceptions, merge methods and main-only environment restrictions matched the record above. GitHub reported only the maintainer as admin and auto-merge disabled. Repository Actions secrets and variables were empty.
+- Both writer environments contained the expected App settings and the same KZO-282 verifier pin. Production contained the expected maintainer. Only `release-publication` held the Linear updater secret and KZO team setting. GitHub exposes secret names only. The personal GitHub CLI login could not independently enumerate the App installation. Its scope remains owner-confirmed. No production writes were attempted.
+- The Mac Keychain operator entry (`vakwen-release-operator`, account `LINEAR_RELEASE_TOKEN`) passed a read-only Linear check against the confirmed human approver, KZO team and KZO-283. The operator checkout contains the production commit. Effective write access requires separate verification during authorized operations.
+- The [Monday Codex automation](#operator-delivery-settings) was active with its first run scheduled for 2027-01-04. The live preflight reported a missing baseline. No history branch, version tag or v1.0.0 release existed. The earlier Actions review and model provisioning requirements were superseded by the operator's Codex decision. The unused reviewer secret remains isolated in `release-review`.
+
 ### Remaining activation blockers
 
-- Land the reviewed KZO-283 token workflows and recheck the final protected verifier pin at cutover. The ruleset change alone does not deploy the workflows.
-- Provision the [operator credentials](README.md#before-live-preparation) outside Actions, including the confirmed human approver and team IDs. Set the separate `LINEAR_RELEASE_TOKEN` updater secret only in `release-publication`. The two workflows use the built-in job-scoped `GITHUB_TOKEN`. Do not copy an operator token into repository secrets.
-- Verify the [Monday Codex check](#operator-delivery-settings) and operator access to its result. Private release data processing was approved. No separate model key, API billing setup or review environment is required.
-- Keep the independent host provenance and baseline approval gates in place. This configuration does not authorize a deployment or baseline publication.
+1. Land the reviewed workflows through dev. Require a successful push CI run for the exact release candidate. The [inspected dev run](https://github.com/kzokv/vakwen/actions/runs/52744199479) failed the shared-dividend browser check. Local reruns cannot satisfy the CI gate.
+2. Verify the first scheduled Codex result and access to the required evidence. The local helper reads through the current GitHub CLI login, which at inspection belonged to the maintainer. The review uses read-only operations and no release secrets. Connected accounts may have broader permissions. Verify the execution identity and access boundaries before relying on unattended results.
+3. Complete [KZO-284](https://linear.app/kzokv/issue/KZO-284) for independent running-image provenance and the trusted reader. During [KZO-285](https://linear.app/kzokv/issue/KZO-285), freeze deployments, verify the App installation and both environment pins against the final protected revision, and stage the gated workflows. The default branch still has the legacy production workflow and lacks the publisher.
+4. For separately authorized [baseline preparation](README.md#before-live-preparation), load the operator settings only for that session. Use a fresh App installation token for Git history writes, separate from the operator's GitHub API identity. Preserve the dedicated human approval gate. Never copy operator tokens into repository secrets.
 
 ## Operator delivery settings
 
