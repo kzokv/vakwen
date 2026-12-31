@@ -544,5 +544,27 @@
       "approval": "{\"sha\":\"f42d45c528bf2864d9c679f89a7e8fda1eda46d6\",\"pull\":344,\"actor\":\"kzokv\",\"mergedAt\":\"2026-12-31T12:06:12Z\",\"snapshot\":\"a9087da8ae28e0f63f05c4c322aeb30069cbca9b359567800ccc69447ae9a8d8\",\"run\":\"52961551594\",\"attempt\":1}"
     },
     "version": "v1.0.1"
+  },
+  {
+    "request": {
+      "evidence": {
+        "history": "41d77297a75987f801fa19104b4ef4a817f6c0b4",
+        "deployedSha": "f42d45c528bf2864d9c679f89a7e8fda1eda46d6",
+        "verifiedMigration": "125_meta_muse_oauth_client.sql",
+        "api": "healthy",
+        "web": "healthy",
+        "ci": {
+          "run": "52961551594",
+          "attempt": 1
+        }
+      },
+      "op": "confirm",
+      "ticket": "KZO-287",
+      "revision": 2,
+      "sha": "f42d45c528bf2864d9c679f89a7e8fda1eda46d6",
+      "outcome": "success",
+      "deployment": "https://github.com/kzokv/vakwen/actions/runs/52964179631/attempts/1"
+    },
+    "version": "v1.0.1"
   }
 ]
