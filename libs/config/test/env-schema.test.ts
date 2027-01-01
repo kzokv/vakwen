@@ -1,6 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { envSchema, rootLocalSchema, webEnvSchema } from "../src/env-schema.js";
 
+it("points rollout: validate pause separately from account access → reject ambiguous switches", () => {
+  expect(envSchema.parse({})).toMatchObject({ POINTS_PURCHASE_ACCOUNT_IDS: "", POINTS_PURCHASE_NEW_WRITES_PAUSED: false });
+  expect(envSchema.parse({ POINTS_PURCHASE_NEW_WRITES_PAUSED: "true" }).POINTS_PURCHASE_NEW_WRITES_PAUSED).toBe(true);
+  expect(envSchema.safeParse({ POINTS_PURCHASE_NEW_WRITES_PAUSED: "pause" }).success).toBe(false);
+});
+
 // Group A: webEnvSchema behavioral tests (QA-owned)
 describe("webEnvSchema", () => {
   it("has exactly 8 shape keys", () => {

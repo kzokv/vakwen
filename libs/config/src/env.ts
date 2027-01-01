@@ -27,6 +27,14 @@ export interface GoogleOAuthEnvConfig {
 export const Env = Object.freeze({
   ..._parsed,
 
+  pointsPurchasePolicy(accountId: string) {
+    const ids = envSchema.shape.POINTS_PURCHASE_ACCOUNT_IDS.parse(process.env.POINTS_PURCHASE_ACCOUNT_IDS);
+    return {
+      enabled: !!accountId && ids.split(",").some(value => value.trim() === accountId),
+      paused: envSchema.shape.POINTS_PURCHASE_NEW_WRITES_PAUSED.parse(process.env.POINTS_PURCHASE_NEW_WRITES_PAUSED),
+    };
+  },
+
   validateEnvConstraints(
     envInput: Pick<EnvConfig,
       "API_PORT" | "WEB_PORT" | "DB_PORT" | "REDIS_PORT" |

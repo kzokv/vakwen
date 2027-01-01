@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, it } from "vitest";
+import { verifyPointsRollout } from "../helpers/pointsRollout.js";
 import { buildApp } from "../../src/app.js";
 import {
   verifyBrokerGrossReplay, verifyPointsPurchase, verifySplitPurchase, verifyRedemptions, verifyFundingRecompute, verifyFundingAmendment, verifyFundedDraft,
@@ -22,6 +23,10 @@ describe("transaction atomicity acceptance (memory)", () => {
 
   afterEach(async () => {
     if (app) await app.close();
+  });
+
+  it("points rollout: post, sell and correct → preserve contribution through pause", async () => {
+    await verifyPointsRollout(app);
   });
 
   it("draft payment: clear, correct and retry a failed posting → reload one settlement", async () => {
