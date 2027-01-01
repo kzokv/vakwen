@@ -1,3 +1,4 @@
+import { draftPurchaseInput, writeDraftPurchase } from "./draftPurchase.js";
 import type {
   AccountDefaultCurrency,
   AccountType,
@@ -21,6 +22,7 @@ import {
   createTransactionDraftBatch,
   getTransactionDraftBatch,
   getTransactionDraftPostingPreview,
+  confirmedNamedDraft,
   listTransactionDraftBatches,
   postTransactionDraftRows,
   preflightTransactionDraftCandidates,
@@ -185,6 +187,7 @@ function formatDraftRow(row: AiTransactionDraftRowRecord, accountName: string | 
     unitPrice: row.unitPrice,
     priceCurrency: row.priceCurrency,
     tradeDate: row.tradeDate,
+    ...draftPurchaseInput(row),
     purchaseMethod: row.purchaseMethod ?? null,
     settlementDate: row.settlementDate ?? null,
     tradeTimestamp: row.tradeTimestamp,
@@ -194,6 +197,7 @@ function formatDraftRow(row: AiTransactionDraftRowRecord, accountName: string | 
     taxAmount: row.taxAmount,
     note: row.note,
     warnings: row.warnings,
+    sourceSnippet: row.sourceSnippet,
     issues: row.preflightIssues,
     confirmedAt: row.confirmedAt,
     deletedPostedTransaction,
@@ -625,6 +629,8 @@ function sanitizePreflightRows(result: Awaited<ReturnType<typeof preflightTransa
       unitPrice: row.normalized.unitPrice,
       priceCurrency: row.normalized.priceCurrency,
       tradeDate: row.normalized.tradeDate,
+      ...row.payment,
+      ...draftPurchaseInput(row.normalized),
       purchaseMethod: row.normalized.purchaseMethod,
       settlementDate: row.normalized.settlementDate,
       tradeTimestamp: row.normalized.tradeTimestamp,
@@ -870,6 +876,7 @@ async function previewDraftRowMutation(
       return patch
         ? {
             ...row,
+            normalizedPayload: writeDraftPurchase(row.normalizedPayload, { ...draftPurchaseInput(row), ...patch }),
             accountNameInput: patch.accountName ?? row.accountNameInput,
             tradeType: patch.type ?? row.tradeType,
             ticker: patch.ticker ?? row.ticker,
@@ -881,8 +888,8 @@ async function previewDraftRowMutation(
             tradeTimestamp: patch.tradeTimestamp ?? row.tradeTimestamp,
             bookingSequence: patch.bookingSequence ?? row.bookingSequence,
             isDayTrade: patch.isDayTrade ?? row.isDayTrade,
-            commissionAmount: patch.commissionAmount ?? row.commissionAmount,
-            taxAmount: patch.taxAmount ?? row.taxAmount,
+            commissionAmount: patch.commissionAmount === undefined ? row.commissionAmount : patch.commissionAmount,
+            taxAmount: patch.taxAmount === undefined ? row.taxAmount : patch.taxAmount,
             note: patch.note === undefined ? row.note : patch.note,
             purchaseMethod: patch.purchaseMethod === undefined ? row.purchaseMethod : patch.purchaseMethod,
             settlementDate: patch.settlementDate === undefined ? row.settlementDate : patch.settlementDate,
@@ -928,6 +935,8 @@ async function previewDraftRowMutation(
         unitPrice: row.unitPrice,
         priceCurrency: row.priceCurrency,
         tradeDate: row.tradeDate,
+        ...draftPurchaseInput(row),
+        sourceSnippet: row.sourceSnippet,
         purchaseMethod: row.purchaseMethod ?? null,
         settlementDate: row.settlementDate ?? null,
         tradeTimestamp: row.tradeTimestamp,
@@ -1158,6 +1167,7 @@ export async function deleteUnconfirmedTransactionDraftBatchByName(
 export async function getTransactionDraftPostingPreviewByName(
   deps: McpDraftServiceDeps,
   input: { batchLabel: string; rowNumbers?: number[] },
+  issue = true,
 ) {
   const { aggregate, resolvedLabel } = await loadBatchAggregateByLabel(deps, input.batchLabel);
   const resolvedRows = input.rowNumbers && input.rowNumbers.length > 0
@@ -1171,44 +1181,11 @@ export async function getTransactionDraftPostingPreviewByName(
     batchId: aggregate.batch.id,
     expectedBatchVersion: aggregate.batch.version,
     rowIds: resolvedRows.rowIds,
-  });
+  }, issue);
   const modelPreview = {
-    rows: preview.rows.map((row) => ({
-      rowNumber: row.rowNumber,
-      accountName: row.accountName,
-      accountType: row.accountType,
-      accountDefaultCurrency: row.accountDefaultCurrency,
-      ticker: row.ticker,
-      marketCode: row.marketCode,
-      type: row.type,
-      quantity: row.quantity,
-      unitPrice: row.unitPrice,
-      priceCurrency: row.priceCurrency,
-      tradeDate: row.tradeDate,
-      purchaseMethod: row.purchaseMethod,
-      settlementDate: row.settlementDate,
-      note: row.note,
-      grossValueAmount: row.grossValueAmount,
-      commissionAmount: row.commissionAmount,
-      taxAmount: row.taxAmount,
-      calculatedCommissionAmount: row.calculatedCommissionAmount,
-      calculatedTaxAmount: row.calculatedTaxAmount,
-      feesSource: row.feesSource,
-      netCashImpactAmount: row.netCashImpactAmount,
-      warnings: row.warnings,
-      suggestions: row.suggestions,
-      sourceSnippet: row.sourceSnippet,
-    })),
-    groups: preview.groups.map((group) => ({
-      accountName: group.accountName,
-      currency: group.currency,
-      rowCount: group.rowCount,
-      totalGrossBuyAmount: group.totalGrossBuyAmount,
-      totalGrossSellAmount: group.totalGrossSellAmount,
-      totalCommissionAmount: group.totalCommissionAmount,
-      totalTaxAmount: group.totalTaxAmount,
-      netCashImpactAmount: group.netCashImpactAmount,
-    })),
+    rows: preview.rows.map(({ accountId: _account, rowId: _row, ...review }) => review),
+    groups: preview.groups.map(({ accountId: _account, ...group }) => group),
+    capitalReductionDependencyDigest: preview.capitalReductionDependencyDigest,
     warnings: preview.warnings,
     suggestions: preview.suggestions,
     typedPhraseRequired: preview.typedPhraseRequired,
@@ -1268,7 +1245,15 @@ export async function postTransactionDraftRowsByName(
   confirmationDigest: string;
   _meta: Record<string, unknown>;
 }> {
-  const preview = await getTransactionDraftPostingPreviewByName(deps, input);
+  const { aggregate, resolvedLabel } = await loadBatchAggregateByLabel(deps, input.batchLabel);
+  const nameApproval = buildConfirmationDigest({
+    label: resolvedLabel, rowNumbers: input.rowNumbers, summary: input.confirmationSummary,
+    digest: input.confirmationDigest, proof: input.capitalReductionDependencyDigest,
+    key: input.idempotencyKey, phrase: input.typedConfirmation,
+  });
+  const prior = await confirmedNamedDraft(deps, aggregate, nameApproval);
+  if (prior) return namedPostingResult(deps, prior, aggregate.rows, resolvedLabel, input.confirmationSummary, input.confirmationDigest);
+  const preview = await getTransactionDraftPostingPreviewByName(deps, input, false);
   const digest = assertConfirmationMatches(input, preview.confirmationSummary, {
     action: "post_transaction_draft_rows_by_name",
     ownerUserId: deps.requestContext.resolvedContext.portfolioContextUserId,
@@ -1290,17 +1275,18 @@ export async function postTransactionDraftRowsByName(
     rowIds: meta.rowIds,
     idempotencyKey: input.idempotencyKey,
     typedConfirmation: input.typedConfirmation,
-    capitalReductionDependencyDigest:input.capitalReductionDependencyDigest,
-  });
-  const rowNumbersByRowId = meta.rowIds.reduce<Record<string, number>>((accumulator, rowId, index) => {
-    const rowNumber = preview.rowNumbers[index];
-    if (rowNumber !== undefined) accumulator[rowId] = rowNumber;
-    return accumulator;
-  }, {});
+    capitalReductionDependencyDigest: input.capitalReductionDependencyDigest ?? preview.preview.capitalReductionDependencyDigest,
+  }, nameApproval);
+  return namedPostingResult(deps, result, aggregate.rows, resolvedLabel, preview.confirmationSummary, digest);
+}
+
+function namedPostingResult(deps: McpDraftServiceDeps, result: Awaited<ReturnType<typeof postTransactionDraftRows>>,
+  rows: AiTransactionDraftRowRecord[], batchLabel: string, confirmationSummary: string, digest: string) {
+  const rowNumbersByRowId = Object.fromEntries(rows.map(row => [row.id, row.rowNumber]));
   return {
     outcome: result.outcome,
     portfolio: toPortfolioRef(deps),
-    batchLabel: preview.batchLabel,
+    batchLabel,
     batchVersion: result.batchVersion,
     postedRowNumbers: result.postedRowIds.map((rowId) => rowNumbersByRowId[rowId]).filter((rowNumber): rowNumber is number => rowNumber !== undefined),
     createdTransactionCount: result.createdTransactionIds.length,
@@ -1313,7 +1299,7 @@ export async function postTransactionDraftRowsByName(
       state: rowError.state,
       issues: rowError.issues,
     })),
-    confirmationSummary: preview.confirmationSummary,
+    confirmationSummary,
     confirmationDigest: digest,
     _meta: {
       batchId: result.batchId,

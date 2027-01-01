@@ -8,7 +8,7 @@ import {
   hashGeneratedBearerToken,
 } from "../../src/services/mcpConnectorLifecycle.js";
 import { createTransactionDraftBatch } from "../../src/services/mcpDrafts.js";
-import type { McpRequestContext } from "../../src/mcp/types.js";
+import { draftContext } from "../helpers/draftContext.js";
 import { mcpDevTokenAllowedForRuntime } from "../../src/mcp/auth.js";
 import { listMcpToolDefinitions } from "../../src/mcp/tools.js";
 import { createDividendEvent } from "../../src/services/dividends.js";
@@ -115,38 +115,6 @@ async function callMcpTool(
       },
     },
   });
-}
-
-function createRequestContext(): McpRequestContext {
-  return {
-    auth: {
-      token: "vakwen-dev.test",
-      clientId: "vakwen-dev-client",
-      sessionUserId: "user-1",
-      connection: null,
-      scopes: [
-        "portfolio:mcp_read",
-        "transaction_draft:create",
-        "transaction_draft:edit",
-        "transaction_draft:archive",
-        "transaction_draft:delete",
-        "transaction:write",
-      ],
-      toolToggles: {},
-      expiresAt: null,
-      authMode: "dev_token",
-    },
-    resolvedContext: {
-      sessionUserId: "user-1",
-      portfolioContextUserId: "user-1",
-      shareId: null,
-      shareCapabilities: [],
-    },
-    requestId: "test-request",
-    sourceIp: "127.0.0.1",
-    userAgent: "vitest",
-    logger: app.log,
-  };
 }
 
 async function createTrade(
@@ -1940,7 +1908,7 @@ describe("mcp routes", () => {
 
   it("preserves null draft-row patches so optional values can be cleared from the review UI", async () => {
     const created = await createTransactionDraftBatch(
-      { app, requestContext: createRequestContext() },
+      { app, requestContext: draftContext(app) },
       {
         sourceLabel: "chatgpt import",
         candidates: [
@@ -1992,7 +1960,7 @@ describe("mcp routes", () => {
 
   it("accepts AI draft-row decimal booked charges with up to 4 decimal places", async () => {
     const created = await createTransactionDraftBatch(
-      { app, requestContext: createRequestContext() },
+      { app, requestContext: draftContext(app) },
       {
         sourceLabel: "chatgpt import",
         candidates: [
@@ -2036,7 +2004,7 @@ describe("mcp routes", () => {
 
   it("rejects AI draft-row decimal booked charges with more than 4 decimal places", async () => {
     const created = await createTransactionDraftBatch(
-      { app, requestContext: createRequestContext() },
+      { app, requestContext: draftContext(app) },
       {
         sourceLabel: "chatgpt import",
         candidates: [
@@ -2256,7 +2224,7 @@ describe("mcp routes", () => {
       name: "Shared Write User",
     });
     const created = await createTransactionDraftBatch(
-      { app, requestContext: createRequestContext() },
+      { app, requestContext: draftContext(app) },
       {
         sourceLabel: "shared review",
         candidates: [
@@ -2833,7 +2801,7 @@ describe("mcp routes", () => {
 
   it("omits internal raw and normalized payloads from AI draft detail DTOs", async () => {
     const created = await createTransactionDraftBatch(
-      { app, requestContext: createRequestContext() },
+      { app, requestContext: draftContext(app) },
       {
         sourceLabel: "chatgpt import",
         candidates: [
@@ -2905,6 +2873,66 @@ describe("mcp routes", () => {
     expect(call.statusCode).toBe(200);
     expect(call.body).toContain("Unrecognized key");
     expect(call.body).toContain("rawPayload");
+  });
+
+  it("funded draft: edit broker gross → preview, post and retry bind the corrected breakdown", async () => {
+    const headers = {
+      authorization: `Bearer ${devToken({ userId: "user-1", scopes: ["portfolio:mcp_read", "transaction_draft:create", "transaction_draft:edit", "transaction:write"] })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const session = await initializeMcpSession(headers);
+    async function call<T>(tool: string, args: Record<string, unknown>) {
+      const response = await callMcpTool(headers, session, tool, args);
+      const { result } = parseMcpJson<{ result: { isError?: boolean; structuredContent: T } }>(response.body);
+      expect(result.isError, response.body).not.toBe(true);
+      return result.structuredContent;
+    }
+    await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
+    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    try {
+      const pointsFunding = { evidence: "BROKER_STATEMENT", currency: "TWD", cashAmount: 101,
+        redemptions: [{ kind: "INDIVIDUAL", id: "A", amount: 600 }, { kind: "INDIVIDUAL", id: "B", count: 3000 }] };
+      const candidate = { rowNumber: 1, accountId: "acc-1", type: "BUY", ticker: "2330", quantity: 37,
+        unitPrice: 27.05, tradeDate: "2026-01-06", settlementDate: "2026-01-08", purchaseMethod: "RECURRING",
+        note: "Evidence", brokerGrossAmount: 999, commissionAmount: 1, taxAmount: 0, pointsFunding, sourceMetadata: { snippet: "Statement" } };
+      const ambiguous = await call("preflight_transaction_draft_candidates", { candidates: [
+        { ...candidate, pointsFunding: { currency: "TWD", cashAmount: 0 } },
+      ] });
+      expect(ambiguous).toMatchObject({ summary: { blockingRowCount: 1 } });
+      const created = await call<{ batch: { id: string } }>("create_transaction_draft_batch", { candidates: [candidate] });
+      const batchId = created.batch.id;
+      type Detail = { batch: { version: number }; rows: { id: string; version: number }[] };
+      const detail = await call<Detail>("get_transaction_draft_batch", { batchId });
+      const row = detail.rows[0]!;
+      expect(row).toMatchObject({ pointsFunding, brokerGrossAmount: 999, sourceSnippet: "Statement" });
+      const initial = await call<{ capitalReductionDependencyDigest: string }>("get_transaction_draft_posting_preview", { batchId });
+      expect(initial).toMatchObject({ rows: [{ pointsRedemptionAmount: 899 }] });
+      await call("update_transaction_draft_rows", {
+        batchId, rows: [{ rowId: row.id, expectedVersion: row.version, patch: { brokerGrossAmount: 1000 } }],
+      });
+      const updated = await call<Detail>("get_transaction_draft_batch", { batchId });
+      const selection = { batchId, expectedBatchVersion: updated.batch.version, rowIds: [row.id] };
+      const preview = await call<{ capitalReductionDependencyDigest: string }>("get_transaction_draft_posting_preview", selection);
+      expect(preview).toMatchObject({
+        rows: [{ pointsFunding, grossValueAmount: 1000, calculatedGrossAmount: 1000.85, bookedCostAmount: 1001,
+          settlementAmount: 101, netCashImpactAmount: -101, pointsRedemptionAmount: 900, redemptions: [{ amount: 600 }, { amount: 300, source: "DERIVED" }] }],
+        groups: [{ totalBookedCostAmount: 1001, totalPointsRedemptionAmount: 900, netCashImpactAmount: -101 }],
+      });
+      const input = { ...selection, expectedRowVersions: [{ rowId: row.id, expectedVersion: updated.rows[0]!.version }],
+        idempotencyKey: "purchase-review" };
+      for (const digest of [undefined, initial.capitalReductionDependencyDigest]) {
+        const rejected = await callMcpTool(headers, session, "post_transaction_draft_rows", { ...input, capitalReductionDependencyDigest: digest });
+        expect(parseMcpJson<{ result: { isError: boolean } }>(rejected.body).result.isError).toBe(true);
+      }
+      const post = () => call("post_transaction_draft_rows", { ...input, capitalReductionDependencyDigest: preview.capitalReductionDependencyDigest });
+      expect(await post()).toMatchObject({ outcome: "posted" });
+      expect(await post()).toMatchObject({ outcome: "posted" });
+      const { tradeEvents, cashLedgerEntries } = (await app.persistence.loadStore("user-1")).accounting.facts;
+      expect(tradeEvents).toMatchObject([{ pointsFunding, brokerGrossAmount: 1000, note: "Evidence", settlementDate: "2026-01-08", purchaseMethod: "RECURRING" }]);
+      expect(cashLedgerEntries).toMatchObject([{ amount: -101 }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("MCP purchase: edit a recurring draft → preview and history keep settlement date and individual note", async () => {
@@ -3040,7 +3068,7 @@ describe("mcp routes", () => {
   it("posts draft rows over MCP with compact results and ChatGPT component audit metadata", async () => {
     await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
     const created = await createTransactionDraftBatch(
-      { app, requestContext: createRequestContext() },
+      { app, requestContext: draftContext(app) },
       {
         sourceLabel: "chatgpt import",
         provenance: {
@@ -3122,7 +3150,7 @@ describe("mcp routes", () => {
   it("returns authenticated web fallback links for non-widget MCP draft clients", async () => {
     await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
     const created = await createTransactionDraftBatch(
-      { app, requestContext: createRequestContext() },
+      { app, requestContext: draftContext(app) },
       {
         sourceLabel: "claude import",
         provenance: {

@@ -2569,7 +2569,7 @@ export class MemoryPersistence implements Persistence {
       note: input.note ?? null,
       sourceRowRef: input.sourceRowRef ?? null,
       sourceSnippet: input.sourceSnippet ?? null,
-      normalizedPayload: { ...(input.normalizedPayload ?? {}) },
+      normalizedPayload: structuredClone(input.normalizedPayload ?? {}),
       preflightIssues: [...(input.preflightIssues ?? [])],
       warnings: [...(input.warnings ?? [])],
       duplicateTradeEventId: input.duplicateTradeEventId ?? null,

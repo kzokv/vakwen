@@ -1,3 +1,5 @@
+import { draftContext } from "./draftContext.js";
+import { createTransactionDraftBatch, getTransactionDraftPostingPreview, updateTransactionDraftRows, postTransactionDraftRows } from "../../src/services/mcpDrafts.js";
 import { walkPositionHistory } from "../../src/services/snapshotGeneration.js";
 import { buildCurrencyWalletSnapshots } from "../../src/services/currencyWalletSnapshotBuilder.js";
 import { randomUUID } from "node:crypto";
@@ -1331,4 +1333,53 @@ export async function verifyFundingAmendment(app: TestApp) {
   } finally {
     vi.unstubAllEnvs();
   }
+}
+
+export async function verifyFundedDraft(app: TestApp) {
+  const { persistence } = app;
+  const userId = "user-1";
+  await persistence.upsertInstruments(userId, [{ ticker, type: "STOCK", marketCode: "TW", name: "Draft payment" }]);
+  const accountId = (await persistence.loadStore(userId)).accounts[0]!.id;
+  await persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
+  const deps = { app, requestContext: draftContext(app) };
+  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+  try {
+    const { batch } = await createTransactionDraftBatch(deps, { candidates: [{
+      rowNumber: 1, recordType: "trade", accountId, ticker, type: "BUY", tradeDate: "2026-01-06",
+      quantity: 37, unitPrice: 27.05, commissionAmount: 1, taxAmount: 0, brokerGrossAmount: 1000,
+      pointsFunding: { cashAmount: 0, currency: "TWD" },
+    }] });
+    const batchId = batch.id;
+    async function load() {
+      const detail = await persistence.getAiTransactionDraftBatch(batchId);
+      const row = detail!.rows[0]!;
+      return { rowId: row.id, expectedVersion: row.version };
+    }
+    const preview = () => getTransactionDraftPostingPreview(deps, { batchId });
+    await expect(preview()).rejects.toThrow();
+    await updateTransactionDraftRows(deps, { batchId, rows: [{ ...await load(), patch: { pointsFunding: null } }] });
+    expect(await preview()).toMatchObject({ rows: [{ netCashImpactAmount: -1001 }] });
+    const pointsFunding = { currency: "TWD", cashAmount: 0, evidence: "USER_INSTRUCTION" } as const;
+    const updated = await updateTransactionDraftRows(deps, { batchId, rows: [{ ...await load(), patch: { pointsFunding } }] });
+    const row = await load();
+    const reviewed = await preview();
+    expect(reviewed.rows).toMatchObject([{ netCashImpactAmount: 0, pointsRedemptionAmount: 1001 }]);
+    const post = () => postTransactionDraftRows(deps, { batchId, expectedBatchVersion: updated.batch.version,
+      expectedRowVersions: [row], rowIds: [row.rowId], idempotencyKey: "draft-retry",
+      capitalReductionDependencyDigest: reviewed.capitalReductionDependencyDigest });
+    const commit = persistence.confirmAiTransactionDraftPosting.bind(persistence);
+    const failure = vi.spyOn(persistence, "confirmAiTransactionDraftPosting").mockImplementationOnce(input => {
+      input.accounting.facts.cashLedgerEntries[0]!.amount = -1001;
+      return commit(input);
+    });
+    try { await expect(post()).rejects.toThrow(/settlement/i); expect(failure).toHaveBeenCalledOnce(); }
+    finally { failure.mockRestore(); }
+    expect((await persistence.loadStore(userId)).accounting.facts).toMatchObject({ tradeEvents: [], cashLedgerEntries: [] });
+    expect(await load()).toEqual(row);
+    const posted = await post();
+    expect(await post()).toEqual(posted);
+    expect((await persistence.loadStore(userId)).accounting.facts).toMatchObject({
+      tradeEvents: [{ pointsFunding, brokerGrossAmount: 1000 }], cashLedgerEntries: [{ amount: 0 }],
+    });
+  } finally { vi.unstubAllEnvs(); }
 }

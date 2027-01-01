@@ -1,5 +1,8 @@
 "use client";
 
+import type { DraftPurchaseInput } from "@vakwen/shared-types";
+import { DraftPaymentReview, DraftPurchaseFields, draftPayment, requiresReview, hasPayment, matchesDraftPreview, paymentIssue } from "../transactions/DraftPurchase";
+import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { TradeContext } from "../transactions/TradeContext";
 import { TradeDateAndMethod } from "../transactions/TradeDateAndMethod";
 
@@ -55,9 +58,10 @@ interface ChatGptTransactionDraftWidgetProps {
 }
 
 type EditableField = "accountName" | "marketCode" | "quantity" | "unitPrice" | "commissionAmount" | "taxAmount" | "note" | "sourceSnippet" | "settlementDate" | "purchaseMethod";
-type EditDraftPatch = Partial<Record<EditableField, number | string | null>>;
+type EditDraftPatch = DraftPurchaseInput & Partial<Record<EditableField, number | string | null>>;
 
 interface EditDraft {
+  payment: DraftPurchaseInput;
   accountName: string;
   commissionAmount: string;
   marketCode: string;
@@ -71,6 +75,7 @@ interface EditDraft {
 }
 
 const EMPTY_EDIT_DRAFT: EditDraft = {
+  payment: {},
   accountName: "",
   commissionAmount: "",
   marketCode: "",
@@ -92,6 +97,7 @@ function toEditDraft(row: TransactionDraftRowDto): EditDraft {
     purchaseMethod: row.purchaseMethod ?? "",
     settlementDate: row.settlementDate ?? "",
     quantity: row.quantity === null ? "" : String(row.quantity),
+    payment: draftPayment(row),
     sourceSnippet: row.sourceSnippet ?? "",
     taxAmount: row.taxAmount === null ? "" : String(row.taxAmount),
     unitPrice: row.unitPrice === null ? "" : String(row.unitPrice),
@@ -127,7 +133,9 @@ function buildEditDraftPatch(draft: EditDraft, row: TransactionDraftRowDto): Edi
   addNumber("quantity", draft.quantity);
   addNumber("unitPrice", draft.unitPrice);
 
-  return patch;
+  if (!draft.commissionAmount.trim() && row.commissionAmount != null) patch.commissionAmount = null;
+  if (!draft.taxAmount.trim() && row.taxAmount != null) patch.taxAmount = null;
+  return { ...patch, ...draft.payment };
 }
 
 function stateClassName(state: NonNullable<TransactionDraftRowDto["displayState"]>): string {
@@ -144,7 +152,7 @@ function compactState(value: string, locale: LocaleCode): string {
 }
 
 function rowGross(row: TransactionDraftRowDto): number {
-  return (row.quantity ?? 0) * (row.unitPrice ?? 0);
+  return row.brokerGrossAmount ?? (row.quantity ?? 0) * (row.unitPrice ?? 0);
 }
 
 function twdGross(rows: TransactionDraftRowDto[]): number {
@@ -373,7 +381,7 @@ export function ChatGptTransactionDraftWidget({
   const confirmedRowCount = data?.rows.filter((row) => row.state === "confirmed").length ?? 0;
   const activeEditRow = data?.rows.find((row) => row.id === editRowId) ?? null;
   const activeIssues = activeEditRow
-    ? [...activeEditRow.preflightIssues, ...activeEditRow.warnings].map(issueText)
+    ? [...activeEditRow.preflightIssues, ...activeEditRow.warnings].map(issue => paymentIssue(issue, resolvedLocale) ?? issueText(issue))
     : [];
 
   useEffect(() => {
@@ -468,7 +476,7 @@ export function ChatGptTransactionDraftWidget({
       if (result.isError) throw new Error(capitalCopy.dependentPreviewUnavailable);
       const preview = extractToolPayload(result).draftPostingPreview;
       if (draftSelectionKeyRef.current !== draftSelectionKey) return null;
-      if (!preview || preview.batchId !== data.batch.id || preview.batchVersion !== data.batch.version || JSON.stringify([...preview.selectedRowIds].sort()) !== JSON.stringify(readySelectedRows.map(row => row.id).sort()) || (preview.dependentCapitalReductions?.length && !preview.capitalReductionDependencyDigest)) throw new Error(capitalCopy.dependentPreviewUnavailable);
+      if (!preview || !matchesDraftPreview(preview, data.batch, readySelectedRows)) throw new Error(capitalCopy.dependentPreviewUnavailable);
       setDraftReview({ selectionKey: draftSelectionKey, preview });
       return preview;
     } catch (cause) { setDraftReview(null); setError(cause instanceof Error ? cause.message : copy.widgetActionFailed); return null; }
@@ -482,7 +490,7 @@ export function ChatGptTransactionDraftWidget({
       setError(""); setMessage("");
       reviewed = await readDraftPreview();
       if (!reviewed) return;
-      if (reviewed.dependentCapitalReductions?.length) { setMessage(capitalCopy.dependentPreviewReady); return; }
+      if (requiresReview(reviewed)) { setMessage(reviewed.dependentCapitalReductions?.length ? capitalCopy.dependentPreviewReady : tradeCopy(resolvedLocale).reviewPayments); return; }
     }
     const accepted = await callTool(
       data.tools.postRows,
@@ -498,7 +506,7 @@ export function ChatGptTransactionDraftWidget({
       copy.rowsPosted,
       { keepMode: true, onPostingResult: true },
     );
-    if (!accepted && reviewed.dependentCapitalReductions?.length) {
+    if (!accepted && requiresReview(reviewed)) {
       const refreshed = await readDraftPreview();
       if (refreshed) {
         setError("");
@@ -871,8 +879,9 @@ export function ChatGptTransactionDraftWidget({
                       </div>
                     </div>
 
+                    <DraftPaymentReview preview={currentDraftPreview} locale={resolvedLocale} />
                     <CapitalReductionDependentChanges changes={currentDraftPreview?.dependentCapitalReductions} locale={resolvedLocale} />
-                    {postingPreview.rows.length > 0 ? (
+                    {!readySelectedRows.some(hasPayment) && !currentDraftPreview?.rows.some(hasPayment) && postingPreview.rows.length > 0 ? (
                       <div className="mt-4 rounded-3xl border border-slate-200 bg-slate-50 px-4 py-4">
                         <div className="flex items-start justify-between gap-3">
                           <div>
@@ -995,7 +1004,7 @@ export function ChatGptTransactionDraftWidget({
                             data-testid="chatgpt-widget-post-button"
                           >
                             <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" />
-                            {currentDraftPreview?.dependentCapitalReductions?.length ? capitalCopy.confirmDraftPosting : copy.postSelected}
+                            {currentDraftPreview && requiresReview(currentDraftPreview) ? capitalCopy.confirmDraftPosting : copy.postSelected}
                           </Button>
                         </div>
                       </div>
@@ -1084,7 +1093,9 @@ export function ChatGptTransactionDraftWidget({
                               )}
                             </label>
                           ))}
-                          <TradeDateAndMethod locale={resolvedLocale} isBuy={activeEditRow.type === "BUY"}
+                          {activeEditRow.type === "BUY" && <DraftPurchaseFields locale={resolvedLocale} currency={activeEditRow.priceCurrency ?? ""}
+                      value={editDraft.payment} onChange={payment => setEditDraft(current => ({ ...current, payment }))} />}
+                    <TradeDateAndMethod locale={resolvedLocale} isBuy={activeEditRow.type === "BUY"}
                             settlementDate={editDraft.settlementDate} purchaseMethod={editDraft.purchaseMethod}
                             onDate={(settlementDate) => setEditDraft((current) => ({ ...current, settlementDate }))}
                             onMethod={(purchaseMethod) => setEditDraft((current) => ({ ...current, purchaseMethod }))} />

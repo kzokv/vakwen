@@ -47,7 +47,9 @@ export interface AiConnectorLogsResponse {
   hasMore: boolean;
 }
 
-export interface DraftRowPatch {
+import type { DraftPurchaseInput } from "@vakwen/shared-types";
+
+export interface DraftRowPatch extends DraftPurchaseInput {
   accountId?: string | null;
   accountName?: string | null;
   type?: "BUY" | "SELL" | null;

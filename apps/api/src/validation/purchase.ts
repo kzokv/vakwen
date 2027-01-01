@@ -40,6 +40,11 @@ export const purchaseAmountsSchema = {
   taxAmount: bookedChargeFieldSchema("Tax").optional(),
 };
 
+export const draftPurchaseFields = {
+  brokerGrossAmount: purchaseAmountsSchema.brokerGrossAmount.nullable(),
+  pointsFunding: purchaseAmountsSchema.pointsFunding.unwrap().partial().nullish(),
+};
+
 export const fundingAmendmentSchema = purchaseAmountsSchema.pointsFunding.nullable();
 
 export function checkPointsAccess(input: { accountId: string; pointsFunding?: unknown }) {

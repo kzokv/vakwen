@@ -185,7 +185,8 @@ import {
 import { generateHoldingSnapshots, recomputeSnapshotsForTicker } from "../services/snapshotGeneration.js";
 import { generateCurrencyWalletSnapshots } from "../services/currencyWalletSnapshotGeneration.js";
 import { ReadPathTiming } from "../services/readPathTiming.js";
-import { checkPointsAccess, currencyCodeSchema, fundingAmendmentSchema, purchaseAmountsSchema } from "../validation/purchase.js";
+import { draftPurchaseInput } from "../services/draftPurchase.js";
+import { checkPointsAccess, currencyCodeSchema, draftPurchaseFields, fundingAmendmentSchema, purchaseAmountsSchema } from "../validation/purchase.js";
 import { bookedChargeFieldSchema, isValidBookedCharge } from "../validation/bookedCharge.js";
 import {
   createFxTransfer,
@@ -489,15 +490,20 @@ const transactionSchema = z.strictObject({
   .transform(({ capitalReductionPreviewId: _id, capitalReductionDependencyDigest: _dependency,
     capitalReductionConfirmationDigest: _confirmation, rowNumber: _row, recordType: _kind, ...trade }) => trade);
 
-const legacyAiTransactionSchema = z.object({
-  accountId: userScopedIdSchema,
-  proposals: z.array(z.object({
+const aiProposal = z.strictObject({
+    id: z.string().optional(),
+    ...purchaseAmountsSchema,
     ...transactionContextFields,
     type: z.enum(["BUY", "SELL"]), ticker: tickerSchema,
     quantity: z.number().int().positive(), unitPrice: z.number().positive().multipleOf(0.01),
     priceCurrency: currencyCodeSchema.default("TWD"), tradeDate: isoDateSchema,
     isDayTrade: z.boolean().default(false),
-  }).refine(validPurchaseMethod, "Purchase method requires a buy")).min(1).max(200),
+  }).refine(validPurchaseMethod, "Purchase method requires a buy")
+    .refine(validPurchaseAmounts, "Invalid purchase amounts")
+    .transform(({ id: _id, ...trade }) => trade);
+const legacyAiTransactionSchema = z.object({
+  accountId: userScopedIdSchema,
+  proposals: z.array(aiProposal).min(1).max(200),
 });
 
 const feeProfilePayloadSchema = z.object({
@@ -1689,6 +1695,7 @@ function toTransactionDraftRowDto(row: AiTransactionDraftRowRecord & {
     tradeDate: row.tradeDate,
     tradeTimestamp: row.tradeTimestamp,
     bookingSequence: row.bookingSequence,
+    ...draftPurchaseInput(row),
     purchaseMethod: row.purchaseMethod,
     settlementDate: row.settlementDate,
     isDayTrade: row.isDayTrade,
@@ -8542,6 +8549,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       tradeTimestamp: isoDateTimeSchema.nullish(),
       bookingSequence: z.number().int().positive().nullish(),
       settlementDate: isoDateSchema.nullish(),
+      ...draftPurchaseFields,
       purchaseMethod: purchaseMethodSchema.nullish(),
       isDayTrade: z.boolean().nullish(),
       commissionAmount: bookedChargeFieldSchema("Commission").nullish(),
@@ -8996,11 +9004,19 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       .filter(Boolean)
       .slice(0, 200)
       .map((line, idx) => {
+        const id = `proposal-${idx + 1}`;
+        if (line.startsWith("{")) {
+          let fields: unknown;
+          try { fields = JSON.parse(line); }
+          catch { throw routeError(400, "invalid_proposal", "Invalid transaction JSON"); }
+          return { id, ...aiProposal.parse(fields) };
+        }
         const [type = "BUY", symbol = "2330", qty = "1", price = "100", tradeDate = "2026-01-01"] = line.split(/\s+/);
 
         const proposalType = z.enum(["BUY", "SELL"]).parse(type.toUpperCase());
         return {
-          id: `proposal-${idx + 1}`,
+          id,
+          ...(line.split(/\s+/).length !== 5 && { needsClarification: true, sourceSnippet: line }),
           type: proposalType,
           ticker: tickerSchema.parse(symbol),
           quantity: z.coerce.number().int().positive().parse(qty),
@@ -9015,6 +9031,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/ai/transactions/preview", async (req) => {
     const body = legacyAiTransactionSchema.parse(req.body);
+    for (const proposal of body.proposals) checkPointsAccess({ ...proposal, accountId: body.accountId });
     const context = capitalReductionRequestContext(app, req, true);
     await context.authorize();
     const accountContext = await app.persistence.loadTradeAccountContext(context.ownerUserId);
@@ -9025,6 +9042,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/ai/transactions/confirm", async (req) => {
     const body = legacyAiTransactionSchema.parse(req.body);
+    for (const proposal of body.proposals) checkPointsAccess({ ...proposal, accountId: body.accountId });
     const proof = capitalReductionTradeProofSchema.parse(req.body);
     const context = capitalReductionRequestContext(app, req, true);
     const committed = await app.persistence.withTransactionWriteLock(context.ownerUserId, async writer => {

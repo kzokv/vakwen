@@ -1,4 +1,4 @@
-import { fundingAmendmentSchema } from "../validation/purchase.js";
+import { draftPurchaseFields, fundingAmendmentSchema } from "../validation/purchase.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { capitalReductionInputSchema, capitalReductionConfirmSchema, capitalReductionAnnouncementInputSchema } from "../validation/capitalReduction.js";
 import { z } from "zod";
@@ -225,6 +225,7 @@ const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
 const draftRecordTypeSchema = z.enum(["trade", "unsupported"]);
 
 export const mcpDraftCandidateSchema = z.object({
+  ...draftPurchaseFields,
   rowNumber: z.number().int().positive(),
   recordType: draftRecordTypeSchema.default("trade"),
   accountId: userScopedIdSchema.optional(),
@@ -252,7 +253,10 @@ export const mcpDraftCandidateSchema = z.object({
 // Keep a missing record type out of an edit. Zod applies inner defaults to optional object fields.
 const mcpDraftRowPatchSchema = mcpDraftCandidateSchema
   .omit({ rowNumber: true })
-  .extend({ recordType: draftRecordTypeSchema })
+  .extend({ recordType: draftRecordTypeSchema,
+    commissionAmount: bookedChargeFieldSchema("Commission").nullable(),
+    taxAmount: bookedChargeFieldSchema("Tax").nullable(),
+  })
   .partial();
 
 const toolDefinitions = {
