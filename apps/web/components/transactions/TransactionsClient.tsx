@@ -49,6 +49,7 @@ function AmendmentTarget({ tradeEventId, canAmend, onPosted }: { tradeEventId: s
 }
 
 interface TransactionsClientProps {
+  fundingAmendmentsEnabled?: boolean;
   initialTab?: "posted" | "ai-inbox";
   initialBatchId?: string | null;
   initialContextId?: string | null;
@@ -56,6 +57,7 @@ interface TransactionsClientProps {
 }
 
 export function TransactionsClient({
+  fundingAmendmentsEnabled = false,
   initialTab = "posted",
   initialBatchId = null,
   initialContextId = null,
@@ -113,7 +115,7 @@ export function TransactionsClient({
     ? transactionAccountOptions
     : primary.data.accountOptions;
   const canWriteTransactions = !isSharedContext || sharedContextPermissions.canWriteTransactions;
-  const canAmend = canWriteTransactions && process.env.NEXT_PUBLIC_POINTS_PURCHASES === "true";
+  const canAmend = canWriteTransactions && fundingAmendmentsEnabled;
   const canReadAiDrafts = !isSharedContext || sharedContextPermissions.canReadAiDrafts;
   const canManageAccounts = !isSharedContext || sharedContextPermissions.canManageAccounts;
   const transactionCapabilities = primary.isBootstrapping ? null : primary.data.capabilities ?? null;

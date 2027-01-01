@@ -79,8 +79,11 @@ export function ReviewedPayment({ facts, locale }: { facts: PostedTransactionMut
   if (facts.side !== "BUY") return null;
   const money = (amount: number) => formatCurrencyAmount(amount, facts.priceCurrency, locale, 4);
   return <div className="space-y-1 text-sm">
-    <p>{copy.gross} · {money(facts.grossTradeValueAmount)}</p>
-    {facts.brokerGrossAmount != null && <p>{copy.brokerGross} · {money(facts.brokerGrossAmount)}</p>}
+    <p>{copy.gross} · {money(facts.grossTradeValueAmount)}{facts.brokerGrossAmount != null && ` · ${copy.sources.BROKER}`}</p>
+    {facts.brokerGrossAmount != null && facts.calculatedGrossAmount != null && <>
+      <p>{copy.calculated} · {money(facts.calculatedGrossAmount)}</p>
+      {facts.calculatedGrossAmount !== facts.brokerGrossAmount && <p>{copy.grossWarning}</p>}
+    </>}
     {facts.bookedCostAmount != null && <p>{copy.cost} · {money(facts.bookedCostAmount)}</p>}
     {facts.settlementDate && <p>{copy.settlementDate} · {facts.settlementDate}</p>}
     {facts.pointsFunding && <p>{copy.evidence} · {facts.pointsFunding.evidence === "BROKER_STATEMENT" ? copy.statement : copy.instruction}</p>}

@@ -193,24 +193,26 @@ function PreviewFactBlock({
             {formatCurrencyAmount(facts.commissionAmount + facts.taxAmount, facts.priceCurrency, locale, 4)}
           </dd>
         </div>
-        <div>
-          <dt className="text-xs text-slate-500">{COPY[locale].settlement}</dt>
-          <dd className="font-medium text-slate-900">
-            {facts.settlementAvailable && facts.settlementAmount !== null
-              ? formatCurrencyAmount(facts.settlementAmount, facts.priceCurrency, locale, 4)
-              : COPY[locale].unavailable}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-xs text-slate-500">{COPY[locale].bookedCost}</dt>
-          <dd className="font-medium text-slate-900">
-            {facts.bookedCostAmount !== null
-              ? formatCurrencyAmount(facts.bookedCostAmount, facts.priceCurrency, locale, 4)
-              : COPY[locale].unavailable}
-          </dd>
-        </div>
+        {(facts.side !== "BUY" || !facts.funding) && <>
+          <div>
+            <dt className="text-xs text-slate-500">{COPY[locale].settlement}</dt>
+            <dd className="font-medium text-slate-900">
+              {facts.settlementAvailable && facts.settlementAmount !== null
+                ? formatCurrencyAmount(facts.settlementAmount, facts.priceCurrency, locale, 4)
+                : COPY[locale].unavailable}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-slate-500">{COPY[locale].bookedCost}</dt>
+            <dd className="font-medium text-slate-900">
+              {facts.bookedCostAmount !== null
+                ? formatCurrencyAmount(facts.bookedCostAmount, facts.priceCurrency, locale, 4)
+                : COPY[locale].unavailable}
+            </dd>
+          </div>
+        </>}
       </dl>
-      <ReviewedPayment facts={facts} locale={locale} />
+      {facts.funding && <ReviewedPayment facts={facts} locale={locale} />}
     </div>
   );
 }
@@ -244,14 +246,16 @@ function PreviewFactSummary({
           {formatCurrencyAmount(facts.commissionAmount + facts.taxAmount, facts.priceCurrency, locale, 4)}
         </dd>
       </div>
-      <div className="flex justify-between gap-3">
-        <dt className="text-slate-500">{COPY[locale].settlement}</dt>
-        <dd className="font-medium text-slate-900">
-          {facts.settlementAvailable && facts.settlementAmount !== null
-            ? formatCurrencyAmount(facts.settlementAmount, facts.priceCurrency, locale, 4)
-            : COPY[locale].unavailable}
-        </dd>
-      </div>
+      {(!facts.funding || facts.side !== "BUY") && (
+        <div className="flex justify-between gap-3">
+          <dt className="text-slate-500">{COPY[locale].settlement}</dt>
+          <dd className="font-medium text-slate-900">
+            {facts.settlementAvailable && facts.settlementAmount !== null
+              ? formatCurrencyAmount(facts.settlementAmount, facts.priceCurrency, locale, 4)
+              : COPY[locale].unavailable}
+          </dd>
+        </div>
+      )}
       {facts.side === "BUY" && <div><dt className="sr-only">{COPY[locale].impact}</dt><dd><ReviewedPayment facts={facts} locale={locale} /></dd></div>}
     </dl>
   );

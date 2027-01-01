@@ -2495,6 +2495,10 @@ describe("mcp routes", () => {
     try {
       const portfolio = { label: selfPortfolio.label };
       const pointsFunding = { evidence: "BROKER_STATEMENT", currency: "TWD", cashAmount: 0, program: "A", count: 500 };
+      const forged = await callMcpTool(headers, sessionId, "preview_update_posted_transactions", {
+        portfolio, reason: "Reject forged source", items: [{ transactionId: trade.id, patch: { pointsFunding: { ...pointsFunding, cashDerived: true } } }],
+      });
+      expect(parseMcpJson<{ result: { isError?: boolean } }>(forged.body).result.isError).toBe(true);
       const response = await callMcpTool(headers, sessionId, "preview_update_posted_transactions", {
         portfolio, reason: "Correct payment evidence", items: [{ transactionId: trade.id, patch: { pointsFunding } }],
       });

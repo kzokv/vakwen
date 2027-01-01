@@ -193,12 +193,14 @@ describe("PostedTransactionMutationPreviewClient", () => {
   it("funding amendment: inspect confirmed evidence → show gross, contribution and signed settlement", async () => {
     const preview = buildPreview();
     Object.assign(preview.page.items[0]!.after!, {
-      side: "BUY", grossTradeValueAmount: 1000, bookedCostAmount: 1001, settlementAmount: 0,
+      side: "BUY", grossTradeValueAmount: 1000, brokerGrossAmount: 1000, calculatedGrossAmount: 1000.85, bookedCostAmount: 1001, settlementAmount: 0,
       pointsRedemptionAmount: 1001, cashImpactAmount: 0, funding: "POINTS_ONLY",
       pointsFunding: { evidence: "BROKER_STATEMENT", currency: "TWD", amount: 1001 },
     });
     await act(async () => root.render(<PostedTransactionMutationPreviewClient initialPreview={preview} locale="en" />));
     expect(container.textContent).toContain("Gross · NT$1,000");
+    expect(container.textContent).toContain("Calculated gross · NT$1,000.85");
+    expect(container.textContent).toContain("Broker gross differs");
     expect(container.textContent).toContain("Points contribution · NT$1,001");
     expect(container.textContent).toContain("Cash impact · NT$0");
     expect(container.textContent).toContain("Broker statement");

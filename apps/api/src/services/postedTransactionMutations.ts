@@ -29,7 +29,7 @@ import { recomputeSnapshotsForTicker } from "./snapshotGeneration.js";
 import { canonicalJsonStringify } from "./canonicalJson.js";
 import type { BookedTradeEvent, Store } from "../types/store.js";
 import { MCP_REPLAY_POSITION_RUN_QUEUE } from "./mcpPortfolioMaintenance.js";
-import { generateCurrencyWalletSnapshots } from "./currencyWalletSnapshotGeneration.js";
+import { refreshReplayWallets } from "./replayWallets.js";
 
 const PREVIEW_TTL_MS = 30 * 60 * 1000;
 const INITIAL_PREVIEW_PAGE_LIMIT = 50;
@@ -730,6 +730,9 @@ async function simulateMutation(
         } else {
           draftTrade.pointsFunding = materializePurchaseFunding({ ...draftTrade, pointsFunding: update.patch.pointsFunding });
         }
+        if (hashPayload(baseTrade) === hashPayload(draftTrade)) {
+          throw routeError(409, "posted_transaction_mutation_no_changes", "Mutation item produced no changes");
+        }
         bookTradeSettlementRecompute(draftStore, draftTrade);
       }
       if (patch.date && patch.date !== oldTradeDate) {
@@ -1332,21 +1335,10 @@ async function runRebuildSynchronously(
       });
     }
   }
-  try {
-    if (succeeded > 0) await generateCurrencyWalletSnapshots(ownerUserId, persistence);
-  } catch {
-    // Replay status is position-scoped; wallet refresh failures remain best-effort here and in the worker.
-  }
-  const replayTerminalStatus = failed === 0
-    ? "completed"
-    : failed === replayRun.scopes.length
-      ? "failed"
-      : "completed_with_failures";
-  const mutationTerminalStatus = failed === 0
-    ? "completed"
-    : failed === replayRun.scopes.length
-      ? "failed"
-      : "partially_failed";
+  const walletErrors = succeeded > 0 ? await refreshReplayWallets(ownerUserId, persistence) : [];
+  const complete = failed === 0 && walletErrors.length === 0;
+  const replayTerminalStatus = complete ? "completed" : succeeded === 0 ? "failed" : "completed_with_failures";
+  const mutationTerminalStatus = complete ? "completed" : succeeded === 0 ? "failed" : "partially_failed";
   const completedAt = new Date().toISOString();
   await persistence.updateMcpReplayRunStatus({
     runId,
@@ -1362,6 +1354,7 @@ async function runRebuildSynchronously(
     completedAt,
     errors: [
       ...mutationRun.errors,
+      ...walletErrors,
       ...(completedReplayRun?.scopes ?? [])
         .filter((scope) => scope.status === "failed")
         .map((scope) => ({

@@ -3618,9 +3618,13 @@ export type PostedTransactionMutationErrorCode =
   | "posted_transaction_mutation_enqueue_failed";
 export type PostedTransactionMutationScopeStatus = "queued" | "running" | "completed" | "partially_failed" | "failed";
 
+export type SubmittedPointsFunding = Omit<import("@vakwen/domain").PointsFunding, "cashDerived" | "redemptions"> & {
+  redemptions?: Array<import("@vakwen/domain").IndividualRedemption | (import("@vakwen/domain").AggregateRedemption & { amount: number })>;
+};
+
 export interface PostedTransactionMutationUpdatePatchDto {
   /** A complete funding replacement. Explicit null restores cash-only settlement. */
-  pointsFunding?: Omit<import("@vakwen/domain").PointsFunding, "cashDerived"> | null;
+  pointsFunding?: SubmittedPointsFunding | null;
   tradeDate?: string;
   quantity?: number;
   unitPrice?: number;

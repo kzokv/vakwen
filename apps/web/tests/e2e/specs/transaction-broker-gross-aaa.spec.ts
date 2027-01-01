@@ -83,6 +83,10 @@ for (const aggregate of [false, true]) {
   });
 }
 
+async function assertReviewedFunding(page: Page, expected: RegExp) {
+  await page.getByTestId("amend-after").getByText(expected).waitFor();
+}
+
 test("[funding amendment]: review posted cash → approve full redemption → reload one points payment", async ({
   appShell, dashboard, settings, transactions, page,
 }) => {
@@ -94,11 +98,11 @@ test("[funding amendment]: review posted cash → approve full redemption → re
   await form.getByTestId("points-cash").fill("0");
   await form.getByTestId("amend-reason").fill("Reconcile statement");
   await form.getByTestId("preview-amendment").click();
-  await form.getByTestId("amend-after").getByText(/Points contribution.*1,001/).waitFor();
+  await assertReviewedFunding(page, /Points contribution.*1,001/);
   await form.getByTestId("edit-amendment").click();
   await form.getByTestId("points-program").fill("Confirmed program");
   await form.getByTestId("preview-amendment").click();
-  await form.getByTestId("amend-after").getByText(/Confirmed program/).waitFor();
+  await assertReviewedFunding(page, /Confirmed program/);
   await form.getByTestId("confirm-amendment").click();
   await form.getByTestId("amendment-complete").waitFor();
   await page.reload();

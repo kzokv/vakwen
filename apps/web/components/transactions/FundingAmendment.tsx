@@ -6,19 +6,13 @@ import type { PointsFunding } from "@vakwen/domain";
 import type { LocaleCode, PostedTransactionMutationPreviewDto, PostedTransactionMutationRunDto, TransactionHistoryItemDto } from "@vakwen/shared-types";
 import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
 import { confirmPostedTransactionMutation, previewPostedTransactionUpdateBatch } from "../../features/portfolio/services/transactionMutationService";
+import { editableFunding, fundingUpdate, mutationProof } from "../../features/portfolio/fundingAmendmentMapper";
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { formatCurrencyAmount, resolveErrorMessage } from "../../lib/utils";
 import { newRedemption, RedemptionFields } from "../portfolio/RedemptionFields";
 import { Button } from "../ui/Button";
 import { fieldClassName } from "../ui/fieldStyles";
 import { ReviewedPayment } from "./TradeContext";
-
-function editableFunding(recorded?: PointsFunding) {
-  if (!recorded) return null;
-  const { cashDerived, ...points } = recorded;
-  if (cashDerived) delete points.cashAmount;
-  return points;
-}
 
 export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
   item: TransactionHistoryItemDto;
@@ -39,14 +33,10 @@ export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
     setBusy(true);
     setError("");
     try {
-      const commissionAmount = Number(commission);
-      const next = await previewPostedTransactionUpdateBatch(reason.trim(), [{
-        transactionId: item.id,
-        patch: { pointsFunding: funding, ...(commissionAmount !== item.commissionAmount && { commissionAmount }) },
-      }]);
+      const next = await previewPostedTransactionUpdateBatch(reason.trim(), [fundingUpdate(item, funding, Number(commission))]);
       setPreview(next);
     } catch (cause) {
-      setError(resolveErrorMessage(cause));
+      setError(cause instanceof RangeError ? copy.pointsError : resolveErrorMessage(cause));
     } finally {
       setBusy(false);
     }
@@ -57,10 +47,7 @@ export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
     setBusy(true);
     setError("");
     try {
-      const { previewId, previewVersion, fingerprint, confirmationDigest, confirmationSummary, operation } = preview;
-      const result = await confirmPostedTransactionMutation(previewId, {
-        previewVersion, fingerprint, confirmationDigest, confirmationSummary, operation,
-      });
+      const result = await confirmPostedTransactionMutation(preview.previewId, mutationProof(preview));
       setRun(result);
       onPosted();
     } catch (cause) {
@@ -71,7 +58,7 @@ export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
   }
 
   if (run) return <p role="status" data-testid="amendment-complete">
-    {copy.done} · {run.deepLinks.runPath && <Link className="underline" href={run.deepLinks.runPath}>{copy.progress}</Link>}
+    {copy.done} · {(run.rebuildStatus === "partially_failed" || run.rebuildStatus === "failed") && copy.incomplete}  {run.deepLinks.runPath && <Link className="underline" href={run.deepLinks.runPath}>{copy.progress}</Link>}
   </p>;
   const row = preview?.page.items[0];
   const money = (value: number) => formatCurrencyAmount(value, item.priceCurrency, locale, 4);
@@ -90,6 +77,7 @@ export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
           </section>;
         })}
       </div>
+      <p>{copy.positionChange} · {preview.summary.quantityDelta} · {copy.costChange} · {money(preview.summary.costBasisDelta)}</p>
       <p>{copy.change} · {money(preview.summary.cashDelta)} · {copy.gain} · {money(preview.summary.realizedPnlDelta)}</p>
       <p>{copy.dividends} · {preview.summary.reopenedDividendCount} / {preview.summary.deletedDividendCount}</p>
       <p>{copy.replay} · {preview.scopes[0]?.earliestReplayDate}</p>

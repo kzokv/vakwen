@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as wallets from "../../src/services/currencyWalletSnapshotGeneration.js";
 import { MemoryPersistence } from "../../src/persistence/memory.js";
 import type { TransactionWriteContext } from "../../src/persistence/types.js";
 import {
@@ -386,8 +387,29 @@ describe("posted transaction mutation service", () => {
       });
       expect(await persistence.listAiTransactionDraftRows("batch-1")).toMatchObject([{ confirmedTradeEventId: transactionId }]);
       expect(await persistence.getTradeEvent("user-1", transactionId)).toMatchObject({ pointsFunding });
+      await expect(previewPostedTransactionUpdateBatch(persistence, request))
+        .rejects.toMatchObject({ code: "posted_transaction_mutation_no_changes" });
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("posted update: wallet publication fails → flag the incomplete rebuild", async () => {
+    const persistence = new MemoryPersistence();
+    const transactionId = await seedTrade(persistence);
+    const identity = { ownerUserId: "user-1", appBaseUrl: "http://localhost" };
+    const preview = await previewPostedTransactionUpdateBatch(persistence, {
+      ...identity, reason: "Fix charges", items: [{ transactionId, patch: { commissionAmount: 1 } }],
+    });
+    const run = await confirmPostedTransactionMutation(persistence, { ...identity, confirmation: preview });
+    const fault = vi.spyOn(wallets, "generateCurrencyWalletSnapshots").mockRejectedValue(new Error("offline"));
+    try {
+      await dispatchPostedTransactionMutationRebuild(persistence, { ownerUserId: "user-1", runId: run.runId });
+      expect(await getPostedTransactionMutationRun(persistence, { ...identity, runId: run.runId })).toMatchObject({
+        rebuildStatus: "partially_failed", errors: [{ message: expect.stringMatching(/wallet/i) }],
+      });
+    } finally {
+      fault.mockRestore();
     }
   });
 

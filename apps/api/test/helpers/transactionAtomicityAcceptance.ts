@@ -1234,14 +1234,17 @@ export async function verifyFundingAmendment(app: TestApp) {
   const input = transactionPayload({ accountId, ticker, quantity: 1, unitPrice: 1000, tradeDate: "2026-01-05" });
   createTransaction(store, userId, { ...input, id: transactionId, brokerGrossAmount: 1000,
     commissionAmount: 1, taxAmount: 0, feesSource: "MANUAL" });
+  const sale = createTransaction(store, userId, { ...input, id: randomUUID(), type: "SELL",
+    tradeDate: "2026-01-06", unitPrice: 1200, ...zeroCharges, feesSource: "MANUAL" });
   await persistence.saveStore(store);
   const post = (action: string, payload: object) => app.inject({ method: "POST", url: "/portfolio/transactions/mutations/" + action, payload });
   const preview = (pointsFunding: object | null) => post("update-preview", {
     reason: "Reconcile synthetic confirmation", items: [{ transactionId, patch: { pointsFunding } }],
   });
-  const state = async (amount: number) => {
+  const assertTradeAndSettlement = async (amount: number) => {
     const facts = (await persistence.loadStore(userId)).accounting.facts;
-    expect(facts.tradeEvents).toMatchObject([{ id: transactionId, quantity: 1, brokerGrossAmount: 1000 }]);
+    expect(facts.tradeEvents.find(trade => trade.id === transactionId)).toMatchObject({ quantity: 1, brokerGrossAmount: 1000 });
+    expect(facts.tradeEvents.find(trade => trade.id === sale.id)?.realizedPnlAmount).toBe(199);
     expect(facts.cashLedgerEntries.filter(row => row.relatedTradeEventId === transactionId)).toMatchObject([{ amount }]);
   };
   const funding = { currency: "TWD", evidence: "USER_INSTRUCTION", amount: 1001 };
@@ -1268,21 +1271,30 @@ export async function verifyFundingAmendment(app: TestApp) {
       expect(summary).toMatchObject({ quantityDelta: 0, cashDelta, costBasisDelta: 0 });
       expect(page.items[0].after).toMatchObject({ bookedCostAmount: 1001, pointsRedemptionAmount: 1001 + after, cashImpactAmount: after });
       expect(page.items[0].before.cashImpactAmount).toBe(before);
-      await state(before);
+      await assertTradeAndSettlement(before);
       const proof = { previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest };
       const confirm = (payload: object) => post("previews/" + previewId + "/confirm", payload);
       expect((await confirm({ ...proof, confirmationDigest: "wrong" })).statusCode).toBe(409);
       if (pointsFunding === funding) {
+        const prior = await persistence.loadStore(userId);
+        const audits = await persistence.listAuditLog({ page: 1, limit: 100 });
         const original = persistence.commitPostedTransactionMutation.bind(persistence);
         const fault = vi.spyOn(persistence, "commitPostedTransactionMutation").mockImplementationOnce(input => {
           const invalid = structuredClone(input);
-          invalid.accounting.facts.cashLedgerEntries[0]!.amount = -1;
+          invalid.accounting.facts.cashLedgerEntries.find(entry => entry.relatedTradeEventId === transactionId)!.amount = -1;
           return original(invalid);
         });
         try {
           expect((await confirm(proof)).statusCode).toBeGreaterThanOrEqual(400);
           expect(fault).toHaveBeenCalledOnce();
-          await state(before);
+          await assertTradeAndSettlement(before);
+          const rolledBack = await persistence.loadStore(userId);
+          expect(rolledBack.accounting.facts.tradeEvents).toEqual(prior.accounting.facts.tradeEvents);
+          expect(rolledBack.accounting.projections).toEqual(prior.accounting.projections);
+          expect(await persistence.listAuditLog({ page: 1, limit: 100 })).toEqual(audits);
+          const unchanged = await persistence.getPostedTransactionMutationPreview(previewId);
+          expect(unchanged?.confirmedRunId).toBeFalsy();
+          expect(await persistence.getPostedTransactionMutationRun(unchanged!.reservedRunId!)).toBeNull();
         } finally {
           fault.mockRestore();
         }
@@ -1299,11 +1311,16 @@ export async function verifyFundingAmendment(app: TestApp) {
       expect((await confirm(proof)).json().runId).toBe(approved.json().runId);
       expect((await post("previews/" + competing.previewId + "/confirm", { ...proof, fingerprint: competing.fingerprint,
         confirmationDigest: competing.confirmationDigest, confirmationSummary: competing.confirmationSummary })).statusCode).toBe(409);
-      await state(after);
+      await assertTradeAndSettlement(after);
+      const wallets = await persistence.getCurrencyWalletSnapshotsForAccount(userId, accountId, "2026-01-06", "2026-01-06");
+      expect(wallets.find(wallet => wallet.currency === "TWD")?.balanceNative).toBe(1200 + after);
     }
     const history = await app.inject({ method: "GET", url: "/transactions/history?funding=WITH_POINTS" });
     expect(history.json().items).toMatchObject([{ pointsRedemptionAmount: 900, redemptions: detailed.redemptions }]);
-    const deletion = (await post("delete-preview", { reason: "Remove synthetic purchase", items: [{ transactionId }] })).json();
+    const blocked = await post("delete-preview", { reason: "Keep dependent sale", items: [{ transactionId }] });
+    expect(blocked.json()).toMatchObject({ status: "failed" });
+    const deletion = (await post("delete-preview", { reason: "Remove synthetic purchase and sale",
+      items: [{ transactionId }, { transactionId: sale.id }] })).json();
     const { previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest } = deletion;
     expect(deletion.page.items[0].before.pointsRedemptionAmount).toBe(900);
     const removed = await post("previews/" + previewId + "/confirm", {
