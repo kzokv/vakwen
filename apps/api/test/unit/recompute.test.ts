@@ -40,6 +40,16 @@ function addTrade(
 }
 
 describe("recompute preview", () => {
+  it("points purchase: recalculate fees → preserve the confirmed contribution", () => {
+    const store = createStore();
+    const trade = addTrade(store, "points", "CALCULATED", 7);
+    trade.pointsFunding = { currency: "TWD", cashAmount: 0, evidence: "USER_INSTRUCTION" };
+    const job = previewRecompute(store, {
+      userId: store.userId, useFallbackBindings: true, mode: "RECALCULATE_CALCULATED",
+    });
+    expect(job.items[0].nextCommissionAmount).toBe(7);
+  });
+
   it("broker gross: recalculate fees → use reported trade value", () => {
     const store = createStore();
     const trade = addTrade(store, "calculated", "CALCULATED", 7);

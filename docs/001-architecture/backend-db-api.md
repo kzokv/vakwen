@@ -837,7 +837,7 @@ Fields:
 | `account_id` | `TEXT` | `NOT NULL`, FK -> `accounts.id`, composite FK with `user_id` | account |
 | `entry_date` | `DATE` | `NOT NULL` | ledger date |
 | `entry_type` | `TEXT` | `NOT NULL`, checked | `TRADE_SETTLEMENT_IN`, `TRADE_SETTLEMENT_OUT`, `DIVIDEND_RECEIPT`, `DIVIDEND_DEDUCTION`, `MANUAL_ADJUSTMENT`, `FX_TRANSFER_OUT`, `FX_TRANSFER_IN`, `REVERSAL` |
-| `amount` | `INTEGER` | `NOT NULL`, non-zero plus sign checks | signed cash amount |
+| `amount` | `NUMERIC(20,4)` | `NOT NULL`, sign checks | Zero only for a linked points purchase settlement |
 | `currency` | `TEXT DEFAULT 'TWD'` | `NOT NULL` | explicit cash currency |
 | `related_trade_event_id` | `TEXT` | nullable, FK -> `trade_events.id` `ON DELETE CASCADE` (migration `016`) | trade link — row deleted automatically when the trade event is deleted |
 | `related_dividend_ledger_entry_id` | `TEXT` | nullable, FK -> `dividend_ledger_entries.id` | dividend link |
@@ -1094,6 +1094,19 @@ KZO-169 makes BUY/SELL transaction entry market-aware while leaving DIV/STOCK_DI
 `POST /portfolio/transactions` and `POST /portfolio/transactions/estimate` require `marketCode`. The route resolves instruments by `(ticker, marketCode)`, derives trade currency with `currencyFor(marketCode)`, and rejects stale clients or bulk paths with `400 currency_mismatch` when `account.defaultCurrency` differs. Edit mode keeps ticker and market locked, and `TransactionHistoryItemDto.marketCode` is non-null after migration `044`.
 
 Cash purchases accept a positive optional `brokerGrossAmount` in the trade currency. The preview reports `calculatedGrossAmount`, `effectiveGrossAmount`, `grossMismatch`, `commissionMismatch` and `bookedCostAmount`. For example, 37 shares at 27.05 calculate to 1,000.85. A broker gross of 1,000 plus commission of 1 and zero tax books 1,001 and debits 1,001. Omitting the gross books 1,001.85. Apply migrations 126 and 127 before deploying readers and writers. Migration 127 retains sub-cent lot precision across reloads. For rollback, keep both additive migrations in place and pause writes before reverting to an older application version that cannot preserve these fields.
+
+#### Points-only purchases (KZO-292)
+
+The transaction preview and posting endpoints accept one optional `pointsFunding` object for a BUY. Confirm externally earned reward points with `USER_INSTRUCTION` or `BROKER_STATEMENT`. Set `cashAmount` to zero and supply the account currency. Optional `program` and positive `count` are independent. Omit `amount` to derive it from acquisition cost or supply the exact cost with up to four decimal places.
+
+```json
+{"pointsFunding":{"evidence":"USER_INSTRUCTION","currency":"TWD","cashAmount":0,"count":3000}}
+```
+
+The example above applied to a 1,000 purchase with 1 commission gives `pointsRedemptionAmount` and `bookedCostAmount` of 1,001, `settlementAmount` of 0 and `settlementAvailable` of true. The display rate never determines the redeemed amount. The trade owns its single redemption in `trade_events.points_funding` (nullable JSONB). An omitted amount remains distinguishable from a supplied value. Ordinary cash purchases omit the object entirely. Fee recalculation preserves confirmed amounts. Posted updates require a future funding amendment.
+
+Apply migration 128 before deploying readers, writers and replay workers. Writes default to disabled. For a synthetic portfolio set the API's `POINTS_PURCHASE_ACCOUNT_IDS` to a comma-separated list of test account IDs and build the web client with `NEXT_PUBLIC_POINTS_PURCHASES=true`. The server checks the account independently. The bypass browser suite enables the seeded memory account. To disable new writes clear the allowlist. Keep compatible readers and migration 128 in place while points trades exist. An older writer or replay worker could erase funding or debit cash.
+
 
 Direct trades and draft rows accept an optional `note` of up to 1,000 characters and a calendar `settlementDate` independent of `tradeDate`. A BUY also accepts `purchaseMethod` with values `ONE_TIME`, `RECURRING` or `UNKNOWN`. The same query parameter filters purchase history before pagination. Missing methods on existing purchases match `UNKNOWN`. Sales never match a purchase method. Owner history includes individual transaction notes. Delegated history omits them. Draft evidence and batch notes stay separate.
 

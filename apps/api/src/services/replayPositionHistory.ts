@@ -3,7 +3,7 @@ import { heapTelemetry } from "./heapTelemetry.js";
 import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import { applyCapitalReductionReplay, evaluateCapitalReduction, replayActionSource, replayTradeSource, type CapitalReductionReplayResult } from "./capitalReductionReplay.js";
 import { calculateCashCapitalReduction } from "@vakwen/domain";
-import { applyBuyToLots, allocateSellLots, resolvePurchaseAmounts, purchaseLotAmounts, roundToDecimal } from "@vakwen/domain";
+import { applyBuyToLots, allocateSellLots, signedPurchaseSettlement, purchaseLotAmounts, roundToDecimal } from "@vakwen/domain";
 import type { Lot, MarketCode } from "@vakwen/domain";
 import { currencyFor, MARKET_CODES, type MarketCode as SharedMarketCode } from "@vakwen/shared-types";
 import type { Persistence } from "../persistence/types.js";
@@ -98,7 +98,7 @@ function inferScopeMarketCode(
   return marketCode;
 }
 
-export type ReplayLotTradeInput = Pick<BookedTradeEvent, "id" | "accountId" | "ticker" | "type" | "quantity" | "unitPrice" | "brokerGrossAmount" | "tradeDate" | "tradeTimestamp" | "bookingSequence" | "commissionAmount" | "taxAmount" | "priceCurrency" | "bookedAt" | "reversalOfTradeEventId">;
+export type ReplayLotTradeInput = Pick<BookedTradeEvent, "id" | "accountId" | "ticker" | "type" | "quantity" | "unitPrice" | "brokerGrossAmount" | "pointsFunding" | "tradeDate" | "tradeTimestamp" | "bookingSequence" | "commissionAmount" | "taxAmount" | "priceCurrency" | "bookedAt" | "reversalOfTradeEventId">;
 
 export interface ReplayBoundary {
   tradeDate: string;
@@ -227,14 +227,14 @@ export async function replayPositionHistory(
     const grossTradeValue = roundToDecimal(trade.quantity * trade.unitPrice, 2);
     const settlementAmount =
       trade.type === "BUY"
-        ? -resolvePurchaseAmounts(trade).bookedCostAmount
+        ? signedPurchaseSettlement(trade)
         : grossTradeValue - trade.commissionAmount - trade.taxAmount;
 
-    // Skip zero-amount entries (CHECK constraint: amount <> 0)
+    // A confirmed points settlement is a required linked fact even at zero.
     if (settlementAmount !== 0) {
       cashBalanceChange += settlementAmount;
     }
-    if (!options.preserveTradeCashEntries && settlementAmount !== 0) {
+    if (!options.preserveTradeCashEntries && (settlementAmount !== 0 || trade.pointsFunding)) {
       allCashEntries.push({
         id: `cash-replay-${trade.id}`,
         userId,

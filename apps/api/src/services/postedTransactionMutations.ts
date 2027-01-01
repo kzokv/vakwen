@@ -229,7 +229,7 @@ function accountRevisionsMatch(
 function settlementAmountForTrade(trade: BookedTradeEvent): number {
   const gross = roundToDecimal(trade.quantity * trade.unitPrice, 2);
   return trade.type === "BUY"
-    ? resolvePurchaseAmounts(trade).bookedCostAmount
+    ? trade.pointsFunding ? 0 : resolvePurchaseAmounts(trade).bookedCostAmount
     : roundToDecimal(gross - trade.commissionAmount - trade.taxAmount, 2);
 }
 
@@ -565,6 +565,9 @@ function buildScopeImpactFromStores(
 }
 
 function normalizeUpdatePatch(item: PostedTransactionMutationUpdateItemDto, trade: BookedTradeEvent): { patch: TradeEventPatch; changedFields: string[] } {
+  if (trade.pointsFunding) {
+    throw routeError(409, "points_amendment_required", "Changing a points purchase requires a funding amendment");
+  }
   const patch: TradeEventPatch = {};
   const changedFields: string[] = [];
   if (item.patch.tradeDate !== undefined && item.patch.tradeDate !== trade.tradeDate) {

@@ -15,7 +15,13 @@ export function transactionHistoryAmounts(trade: Transaction) {
     brokerGrossAmount: trade.brokerGrossAmount,
     calculatedGrossAmount: purchase?.calculatedGrossAmount,
     grossTradeValueAmount,
-    settlementAmount,
+    settlementAmount: purchase?.settlementAmount ?? settlementAmount,
+    ...(trade.pointsFunding && {
+      pointsRedemptionAmount: purchase?.pointsRedemptionAmount,
+      redemptionRate: purchase?.redemptionRate,
+      pointsProgram: trade.pointsFunding.program,
+      pointsCount: trade.pointsFunding.count,
+    }),
     settlementAvailable: true,
     bookedCostAmount: purchase?.bookedCostAmount ?? null,
   };

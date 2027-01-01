@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -298,6 +298,34 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
 
     expect(html).toContain('data-testid="tx-market-context-single"');
     expect(html).not.toContain('data-testid="tx-market-chip-TW"');
+  });
+
+  it("points purchase: confirm external redemption → preview full cost, zero cash and display rate", () => {
+    vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
+    let draft = valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",
+      quantity: 37, unitPrice: 27.05, brokerGrossAmount: 1000, commissionAmount: 0 });
+    function Harness() {
+      const [value, update] = useState(draft);
+      return <AddTransactionCard value={value} accountOptions={[TWD_ACCOUNT]} pending={false}
+        onChange={(next) => { draft = next; update(next); }} onSubmit={async () => undefined}
+        dict={dict} locale="en" framed={false} priceHint={null} showPriceUnavailableHint={false} feeEstimate={null} />;
+    }
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => root?.render(<Harness />));
+      act(() => { container?.querySelector<HTMLInputElement>('[data-testid="points-only"]')?.click(); });
+      expect(draft.pointsFunding).toEqual({ evidence: "USER_INSTRUCTION", currency: "TWD", cashAmount: 0 });
+      act(() => { setInputValue('[data-testid="points-count"]', "3000"); });
+      expect(container.textContent).toContain("0.333333");
+      expect(container.textContent).toContain("NT$1,000");
+      expect(container.textContent).toContain("NT$0");
+      act(() => { setInputValue('[data-testid="points-value"]', "999"); });
+      expect(container.textContent).toContain("must cover the full cost");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("cash purchase: enter broker gross and explicit commission → compare calculated gross and debit", () => {

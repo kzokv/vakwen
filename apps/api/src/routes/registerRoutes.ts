@@ -1,3 +1,4 @@
+import { resolvePurchaseForRequest } from "../services/portfolio.js";
 import { mapTransactionHistoryItem, matchesPurchaseMethod } from "../services/transactionHistoryItem.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { compareAccountingTimestamps } from "../services/accountingTimestamp.js";
@@ -434,6 +435,14 @@ const tickerChartQuerySchema = z.object({
 
 const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
 const purchaseAmountsSchema = {
+  pointsFunding: z.strictObject({
+    evidence: z.enum(["USER_INSTRUCTION", "BROKER_STATEMENT"]),
+    cashAmount: z.literal(0),
+    currency: currencyCodeSchema,
+    amount: z.number().positive().optional(),
+    count: z.number().positive().optional(),
+    program: z.string().trim().min(1).max(200).optional(),
+  }).optional(),
   brokerGrossAmount: bookedChargeFieldSchema("Broker gross").optional(),
   commissionAmount: bookedChargeFieldSchema("Commission").optional(),
   taxAmount: bookedChargeFieldSchema("Tax").optional(),
@@ -441,14 +450,14 @@ const purchaseAmountsSchema = {
 
 function validPurchaseAmounts(data: {
   type: "BUY" | "SELL"; quantity: number; unitPrice: number;
-  brokerGrossAmount?: number; commissionAmount?: number; taxAmount?: number;
+  pointsFunding?: unknown; brokerGrossAmount?: number; commissionAmount?: number; taxAmount?: number;
 }) {
   // Field validators already report the specific charge and its allowed precision.
   if ([data.brokerGrossAmount, data.commissionAmount, data.taxAmount]
     .some(value => value !== undefined && !isValidBookedCharge(value))) return true;
-  if (data.type === "SELL") return data.brokerGrossAmount === undefined;
+  if (data.type === "SELL") return data.brokerGrossAmount === undefined && data.pointsFunding === undefined;
   try {
-    resolvePurchaseAmounts({ ...data, commissionAmount: data.commissionAmount ?? 0, taxAmount: data.taxAmount ?? 0 });
+    resolvePurchaseAmounts({ ...data, pointsFunding: undefined, commissionAmount: data.commissionAmount ?? 0, taxAmount: data.taxAmount ?? 0 });
     return true;
   } catch (error) {
     if (error instanceof RangeError) return false;
@@ -466,7 +475,22 @@ function validPurchaseMethod(data: { type: "BUY" | "SELL"; purchaseMethod?: stri
   return data.type === "BUY" || data.purchaseMethod === undefined;
 }
 
-const transactionSchema = z.object({
+function checkPointsAccess(input: { accountId: string; pointsFunding?: unknown }) {
+  if (input.pointsFunding && !process.env.POINTS_PURCHASE_ACCOUNT_IDS?.split(",").map(id => id.trim()).includes(input.accountId)) {
+    throw routeError(403, "points_disabled", "Points purchases are disabled for this account");
+  }
+}
+
+const capitalReductionTradeProofSchema = z.object({
+  capitalReductionPreviewId: z.string().min(1).optional(),
+  capitalReductionDependencyDigest: z.string().min(1).optional(),
+  capitalReductionConfirmationDigest: z.string().min(1).optional(),
+});
+const transactionSchema = z.strictObject({
+  ...capitalReductionTradeProofSchema.shape,
+  // Existing draft clients pass row metadata when requesting a trade preview.
+  rowNumber: z.number().int().optional(),
+  recordType: z.literal("trade").optional(),
   ...transactionContextFields,
   accountId: userScopedIdSchema,
   ticker: tickerSchema,
@@ -484,13 +508,10 @@ const transactionSchema = z.object({
   type: z.enum(["BUY", "SELL"]),
   isDayTrade: z.boolean().default(false),
 }).refine(validPurchaseAmounts, "Invalid purchase amounts")
-  .refine(validPurchaseMethod, "Purchase method requires a buy");
+  .refine(validPurchaseMethod, "Purchase method requires a buy")
+  .transform(({ capitalReductionPreviewId: _id, capitalReductionDependencyDigest: _dependency,
+    capitalReductionConfirmationDigest: _confirmation, rowNumber: _row, recordType: _kind, ...trade }) => trade);
 
-const capitalReductionTradeProofSchema = z.object({
-  capitalReductionPreviewId: z.string().min(1).optional(),
-  capitalReductionDependencyDigest: z.string().min(1).optional(),
-  capitalReductionConfirmationDigest: z.string().min(1).optional(),
-});
 const legacyAiTransactionSchema = z.object({
   accountId: userScopedIdSchema,
   proposals: z.array(z.object({
@@ -5505,11 +5526,13 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/portfolio/transactions/preview", async (req) => {
     const input = transactionSchema.parse(req.body);
+    checkPointsAccess(input);
     return previewCapitalReductionTrades(app.persistence, capitalReductionRequestContext(app, req, true), "TRANSACTION", [input]);
   });
 
   app.post("/portfolio/transactions", async (req) => {
     const body = transactionSchema.parse(req.body);
+    checkPointsAccess(body);
     const proof = capitalReductionTradeProofSchema.parse(req.body);
     const idempotencyKey = req.headers["idempotency-key"];
     if (!idempotencyKey || Array.isArray(idempotencyKey)) throw routeError(400, "idempotency_key_required", "idempotency-key header required");
@@ -5557,7 +5580,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
-    return tx;
+    return tx.pointsFunding ? { ...tx, ...resolvePurchaseAmounts(tx) } : tx;
   });
 
   app.get("/portfolio/transactions/sell-availability", async (req) => {
@@ -5587,6 +5610,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     }).refine(validPurchaseAmounts, "Invalid purchase amounts").parse(req.body);
 
     const { contextUserId } = resolveUserId(req, app.oauthConfig?.sessionSecret);
+    checkPointsAccess(body);
     const feeContext = await app.persistence.loadTransactionFeeContext(contextUserId, body.accountId, body.ticker);
     if (!feeContext) {
       throw routeError(404, "account_not_found", "Account not found");
@@ -5634,8 +5658,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         });
 
     return {
-      ...(body.type === "BUY" && (body.brokerGrossAmount !== undefined || body.commissionAmount !== undefined || body.taxAmount !== undefined) && resolvePurchaseAmounts({
-        ...body,
+      ...(body.type === "BUY" && (body.pointsFunding || body.brokerGrossAmount !== undefined || body.commissionAmount !== undefined || body.taxAmount !== undefined) && resolvePurchaseForRequest({
+        ...body, priceCurrency: tradeCurrency,
         commissionAmount: body.commissionAmount ?? fees.commissionAmount,
         taxAmount: body.taxAmount ?? fees.taxAmount,
         suggestedCommissionAmount: fees.commissionAmount,

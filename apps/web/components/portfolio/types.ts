@@ -18,6 +18,7 @@ export interface TransactionInput {
   marketCode: MarketCode | null;
   quantity: number;
   unitPrice: number;
+  pointsFunding?: import("@vakwen/domain").PointsFunding;
   brokerGrossAmount?: number;
   priceCurrency: CurrencyCode;
   tradeDate: string;

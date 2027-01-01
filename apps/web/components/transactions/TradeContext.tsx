@@ -25,6 +25,14 @@ export function HistoryTradeContext({ item, locale }: { item: TransactionHistory
   return (
     <div className="min-w-36 text-xs leading-5">
       <TradeContext item={item} locale={locale} />
+      {item.pointsRedemptionAmount != null && <>
+        <div>{copy.contribution} · {formatCurrencyAmount(item.pointsRedemptionAmount, item.priceCurrency, locale, 4)}</div>
+        {item.settlementAvailable && item.settlementAmount != null &&
+          <div>{copy.cash} · {formatCurrencyAmount(item.settlementAmount, item.priceCurrency, locale, 4)}</div>}
+        {item.pointsProgram && <div className="max-w-xs break-words whitespace-normal">{item.pointsProgram}</div>}
+        {item.pointsCount != null && <div>{copy.count} · {item.pointsCount.toLocaleString(locale)}</div>}
+        {item.redemptionRate != null && <div>{copy.rate} · {item.redemptionRate.toLocaleString(locale, { maximumFractionDigits: 6 })} {item.priceCurrency}</div>}
+      </>}
       {item.brokerGrossAmount != null && <div>{copy.brokerGross} · {formatCurrencyAmount(item.brokerGrossAmount, item.priceCurrency, locale, 4)}</div>}
       {item.type === "BUY" && item.bookedCostAmount != null && <div>{copy.cost} · {formatCurrencyAmount(item.bookedCostAmount, item.priceCurrency, locale, 4)}</div>}
     </div>

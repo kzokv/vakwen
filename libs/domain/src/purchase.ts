@@ -29,7 +29,19 @@ export function resolvePurchaseGross(input: PurchasePrice) {
   return { calculatedGrossAmount, effectiveGrossAmount, grossMismatch: effectiveGrossAmount !== calculatedGrossAmount };
 }
 
+export interface PointsFunding {
+  evidence: "USER_INSTRUCTION" | "BROKER_STATEMENT";
+  currency: string;
+  cashAmount: number;
+  amount?: number;
+  count?: number;
+  program?: string;
+}
+
 interface PurchaseCost extends PurchasePrice {
+  pointsFunding?: PointsFunding;
+  priceCurrency?: string;
+  type?: string;
   commissionAmount: number;
   taxAmount: number;
 }
@@ -39,11 +51,31 @@ export function resolvePurchaseAmounts(input: PurchaseCost & { suggestedCommissi
   const total = units(gross.effectiveGrossAmount) + units(input.commissionAmount) + units(input.taxAmount);
   const bookedCostAmount = total / 10_000;
   if (units(bookedCostAmount) !== total) throw new RangeError("Purchase cost exceeds supported precision");
+  const points = input.pointsFunding;
+  if (points !== undefined && (!points || input.type === "SELL" || !total ||
+    !["USER_INSTRUCTION", "BROKER_STATEMENT"].includes(points.evidence) ||
+    !points.currency || points.currency !== input.priceCurrency || points.cashAmount !== 0 ||
+    (points.amount !== undefined && units(points.amount) !== total) ||
+    (points.count !== undefined && (!(points.count > 0) || !Number.isFinite(points.count) || !Number.isFinite(bookedCostAmount / points.count))) ||
+    (points.program !== undefined && !points.program.trim()))) {
+    throw new RangeError("Confirmed external points must cover the full purchase cost in settlement currency");
+  }
   return {
+    ...(points && {
+      settlementAmount: 0, settlementAvailable: true,
+      pointsRedemptionAmount: bookedCostAmount,
+      redemptionRate: points.count === undefined ? null : bookedCostAmount / points.count,
+      redemptionValueDerived: points.amount === undefined,
+    }),
     ...gross,
     bookedCostAmount,
     commissionMismatch: input.suggestedCommissionAmount !== undefined && input.suggestedCommissionAmount !== input.commissionAmount,
   };
+}
+
+export function signedPurchaseSettlement(input: PurchaseCost) {
+  const purchase = resolvePurchaseAmounts(input);
+  return purchase.settlementAmount ?? -purchase.bookedCostAmount;
 }
 
 // Legacy lots round at allocation, after combining open costs.

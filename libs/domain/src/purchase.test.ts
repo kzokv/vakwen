@@ -35,3 +35,25 @@ it("purchase: invalid source quantity or price → reject even with broker gross
     expect(() => resolvePurchaseAmounts({ ...cash, brokerGrossAmount: 1000, ...detail })).toThrow(RangeError);
   }
 });
+
+it("confirmed external points: explicit zero → derive full cost independently of count", () => {
+  const pointsFunding = { evidence: "USER_INSTRUCTION" as const, cashAmount: 0, currency: "TWD" };
+  const buy = { ...cash, brokerGrossAmount: 1000, priceCurrency: "TWD", pointsFunding };
+  expect(resolvePurchaseAmounts(buy)).toMatchObject({
+    bookedCostAmount: 1001, settlementAmount: 0, settlementAvailable: true, pointsRedemptionAmount: 1001,
+    redemptionRate: null, redemptionValueDerived: true,
+  });
+  expect(resolvePurchaseAmounts({ ...buy, commissionAmount: 0,
+    pointsFunding: { ...pointsFunding, amount: 1000, count: 3000 } }))
+    .toMatchObject({ pointsRedemptionAmount: 1000, redemptionRate: 1 / 3, redemptionValueDerived: false });
+});
+
+it("points-only: contradictory or unsupported funding → reject before booking", () => {
+  const points = { currency: "TWD", cashAmount: 0, evidence: "BROKER_STATEMENT" as const };
+  for (const change of [{ evidence: undefined }, { cashAmount: 1 }, { currency: "USD" },
+    { amount: 1001.8499 }, { amount: 1001.85001 }, { count: 0 }, { count: Infinity }, { program: " " }]) {
+    expect(() => resolvePurchaseAmounts({ ...cash, priceCurrency: "TWD",
+      pointsFunding: { ...points, ...change } as typeof points })).toThrow(RangeError);
+  }
+  expect(() => resolvePurchaseAmounts({ ...cash, type: "SELL", priceCurrency: "TWD", pointsFunding: points })).toThrow(RangeError);
+});

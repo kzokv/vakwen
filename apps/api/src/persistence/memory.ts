@@ -1,3 +1,4 @@
+import { assertPointsSettlements } from "../services/pointsSettlement.js";
 import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } from "../services/accountingTimestamp.js";
 import { isDeepStrictEqual } from "node:util";
 import { capitalReductionDigest, snapshotReplacementMatches, completeSnapshotReplacement, assertCapitalReductionMetadataOnly, invalidateCapitalReductionGenerations, capitalReductionGenerationMatches, completeCapitalReductionGeneration, mergeCapitalReductionFacts } from "../services/capitalReductionReplay.js";
@@ -1374,6 +1375,7 @@ export class MemoryPersistence implements Persistence {
       const writer=shadow.transactionWriter(ownerUserId,this);
       const result=await execute(shadow,writer);
       const finalStore=structuredClone(await shadow.loadStoreMutable(ownerUserId));
+      if (!this.accountingReplaySimulation) assertPointsSettlements(ownerUserId, finalStore.accounting);
       if(!this.accountingReplaySimulation) (await import("../services/capitalReductionReplayInvariant.js")).assertCapitalReductionReplayInvariant(finalStore.accounting);
       this.assertCurrentCapitalAnnouncements(finalStore);
       const ownerState=(store:Store|undefined)=>{if(!store)return store;const copy=structuredClone(store);if(copy.accounting.facts.capitalReductions)copy.accounting.facts.capitalReductions.announcements=[];return copy;};
@@ -3676,6 +3678,7 @@ export class MemoryPersistence implements Persistence {
     if (!trade) {
       throw new Error(`trade event ${tradeEventId} not found in accounting store`);
     }
+    assertPointsSettlements(userId, accounting);
     const cashEntry = accounting.facts.cashLedgerEntries.find((entry) => entry.relatedTradeEventId === tradeEventId);
     if (!cashEntry) {
       throw new Error(`cash ledger entry for trade event ${tradeEventId} not found in accounting store`);

@@ -49,6 +49,32 @@ postgres("capital reduction migration recovery guards", () => {
     await persistence.close(); persistence = new PostgresPersistence({ databaseUrl: databaseUrl!, redisUrl: redisUrl! });
     await persistence.init();
   }
+  it("legacy amount check: upgrade and recover ledger → retain cash trades and four-place values", async () => {
+    await precisionTrade();
+    const before = await financialState();
+    const legacy = await readFile(new URL(`../../../../db/migrations/${migration}`, import.meta.url), "utf8");
+    const direction = legacy.slice(legacy.indexOf("ALTER TABLE cash_ledger_entries DROP CONSTRAINT IF EXISTS ck_cash_ledger_entries_entry_type_amount_direction"),
+      legacy.indexOf("ALTER TABLE cash_ledger_entries DROP CONSTRAINT IF EXISTS ck_cash_ledger_entries_entry_type_links"));
+    await pool.query(`
+      ALTER TABLE trade_events DROP COLUMN points_funding;
+      ALTER TABLE cash_ledger_entries DROP CONSTRAINT cash_ledger_entries_amount_check,
+        ADD CONSTRAINT cash_ledger_entries_amount_ntd_check CHECK (amount <> 0);
+      ${direction}
+      DELETE FROM schema_migrations WHERE name='128_points_settlement.sql';`);
+    await reopen();
+    await reopen();
+    expect(await financialState()).toEqual(before);
+    await expect(pool.query("UPDATE cash_ledger_entries SET amount=0, source='manual' WHERE related_trade_event_id='synthetic-recovery-precision-buy'")).rejects.toThrow(/check constraint/);
+  });
+
+  it.each(["cash_ledger_entries_amount_check", "ck_cash_ledger_entries_entry_type_amount_direction"])(
+    "points recovery: weakened %s → refuse false migration stamp", async name => {
+      await pool.query(`ALTER TABLE cash_ledger_entries DROP CONSTRAINT ${name}, ADD CONSTRAINT ${name} CHECK (true);
+        DELETE FROM schema_migrations WHERE name='128_points_settlement.sql'`);
+      await expect(reopen()).rejects.toThrow(/points settlement constraints/);
+      expect((await pool.query("SELECT name FROM schema_migrations WHERE name='128_points_settlement.sql'")).rows).toHaveLength(0);
+    });
+
   async function ledgerChecksum() {
     return (await pool.query<{ checksum: string }>("SELECT checksum FROM schema_migrations WHERE name=$1", [migration])).rows;
   }

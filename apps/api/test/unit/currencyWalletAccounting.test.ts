@@ -70,6 +70,11 @@ describe("computeRealizedFxPnl", () => {
 // ── applyEntryToWalletState — Case A: no FX rate ─────────────────────────────
 
 describe("applyEntryToWalletState — Case A (fxRateToUsd: null)", () => {
+  it("points settlement: zero without FX → preserve even a sub-cent wallet balance", () => {
+    const prev = { balance: 7.1234, wacFxToUsd: 0.032, realizedFxPnlLifetime: 2.35 };
+    expect(applyEntryToWalletState(prev, entry({ amount: 0, fxRateToUsd: null }))).toEqual(prev);
+  });
+
   it("non-FX inflow: updates balance, WAC and realized unchanged (AC1/AC2)", () => {
     // AC1 prerequisite: entries without FX rate do not touch WAC
     const prev: WalletState = { balance: 1000, wacFxToUsd: 0.032, realizedFxPnlLifetime: 0 };

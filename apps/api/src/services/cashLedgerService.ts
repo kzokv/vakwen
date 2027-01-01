@@ -1,4 +1,4 @@
-import { resolvePurchaseAmounts, roundToDecimal } from "@vakwen/domain";
+import { signedPurchaseSettlement, roundToDecimal } from "@vakwen/domain";
 import type { AccountDto } from "@vakwen/shared-types";
 import { routeError } from "../lib/routeError.js";
 import {
@@ -83,7 +83,7 @@ export function buildTradeSettlementCashEntry(tx: Transaction): CashLedgerEntry 
   const grossTradeValueAmount = roundToDecimal(tx.quantity * tx.unitPrice, 2);
   const settlementAmount =
     tx.type === "BUY"
-      ? -resolvePurchaseAmounts(tx).bookedCostAmount
+      ? signedPurchaseSettlement(tx)
       : grossTradeValueAmount - tx.commissionAmount - tx.taxAmount;
 
   return {

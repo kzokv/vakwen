@@ -1,14 +1,15 @@
-import { test } from "@vakwen/test-e2e/fixtures/appPages";
+import type { Page } from "@playwright/test";
+import { test, type TAppPagesFixtures } from "@vakwen/test-e2e/fixtures/appPages";
 
-test("[cash purchase]: post broker gross and recurring order → reload filtered history with agreed cost", async ({
-  appShell, dashboard, settings, transactions, page,
-}) => {
+type PurchaseFixtures = Pick<TAppPagesFixtures, "appShell" | "dashboard" | "settings" | "transactions"> & { page: Page };
+
+async function enterPurchase({ appShell, dashboard, settings, transactions, page }: PurchaseFixtures) {
   await settings.arrange.seedInstruments([
     { ticker: "8327", name: "Synthetic ETF 8327", instrumentType: "ETF", marketCode: "TW", barsBackfillStatus: "pending" },
-  ]);
+    ]);
   await dashboard.arrange.seedDailyBars([
     { ticker: "8327", barDate: "2026-01-06", open: 27, high: 28, low: 26, close: 27.05, volume: 200_000 },
-  ]);
+    ]);
   await appShell.actions.navigateToRoute("/transactions");
   await transactions.actions.selectFirstAccount();
   await transactions.actions.typeInTickerSearch("8327");
@@ -22,6 +23,9 @@ test("[cash purchase]: post broker gross and recurring order → reload filtered
   await page.getByTestId("tx-settlement-date").fill("2026-01-08");
   await page.getByTestId("tx-purchase-method").selectOption("RECURRING");
   await page.getByTestId("tx-note").fill("Monthly ETF order");
+}
+
+async function postAndReload({ transactions, page }: Pick<PurchaseFixtures, "transactions" | "page">) {
   const response = await transactions.actions.submitTransactionAndWaitForResponse();
   await transactions.assert.mxAssertEqual(response.ok(), true, "purchase posted");
   await page.getByTestId("transaction-history-method-filter").selectOption("RECURRING");
@@ -29,4 +33,21 @@ test("[cash purchase]: post broker gross and recurring order → reload filtered
   await page.reload();
   await transactions.assert.recentTransactionTickerIsVisible("8327");
   await transactions.assert.historyContainsPurchase("Monthly ETF order", "2026-01-08", "1,001");
+}
+
+test("[cash purchase]: post broker gross and recurring order → reload filtered history with agreed cost", async ({
+  appShell, dashboard, settings, transactions, page,
+}) => {
+  await enterPurchase({ appShell, dashboard, settings, transactions, page });
+  await postAndReload({ transactions, page });
+});
+
+test("[points purchase]: confirm external points → reload full cost and zero cash", async ({
+  appShell, dashboard, settings, transactions, page,
+}) => {
+  await enterPurchase({ appShell, dashboard, settings, transactions, page });
+  await page.getByTestId("points-only").check();
+  await page.getByTestId("points-count").fill("3000");
+  await postAndReload({ transactions, page });
+  await transactions.assert.historyContainsPurchase("Monthly ETF order", "3,000", "NT$0");
 });
