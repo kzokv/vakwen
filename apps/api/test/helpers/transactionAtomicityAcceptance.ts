@@ -1170,6 +1170,8 @@ export async function verifyRedemptions(app: TestApp) {
     const history = await app.inject({ method: "GET", url: "/transactions/history?funding=WITH_POINTS" });
     const items = history.json().items;
     expect(items).toHaveLength(3);
+    const selected = await app.inject({ method: "GET", url: "/transactions/history?limit=1&tradeEventId=" + encodeURIComponent(items[2].id) });
+    expect(selected.json()).toMatchObject({ total: 1, items: [items[2]] });
     for (const { expected } of cases) {
       expect(items).toContainEqual(expect.objectContaining({ ...expected, redemptionRate: null,
         redemptions: expected.redemptions.map(line => expect.objectContaining(line)) }));

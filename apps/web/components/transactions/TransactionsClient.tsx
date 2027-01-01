@@ -29,6 +29,22 @@ import { AiInboxPanel } from "./AiInboxPanel";
 import { TransactionHistoryBrowser } from "./TransactionHistoryBrowser";
 import { resolveTransactionMarketCapabilityState } from "../../features/portfolio/transactionMarketCapabilities";
 
+function AmendmentTarget({ tradeEventId }: { tradeEventId: string }) {
+  const { uiDict: dict, locale } = useAppShellData();
+  const query = useMemo(() => ({ tradeEventId, type: "BUY" as const, limit: 1 }), [tradeEventId]);
+  const { data, errorMessage, isLoading } = useTransactionHistory(query);
+  const item = data.items.find(row => row.id === tradeEventId);
+  if (isLoading) return null;
+  if (!item) return <p role="status">{errorMessage || dict.transactions.historyEmpty}</p>;
+  return (
+    <section className="rounded-xl border border-primary p-4" data-testid="amendment-target">
+      <h2 className="font-semibold">{dict.recompute.reviewPurchase} · {item.ticker}</h2>
+      <p className="text-sm">{item.tradeDate} · {item.id}</p>
+      <HistoryTradeContext item={item} locale={locale} />
+    </section>
+  );
+}
+
 interface TransactionsClientProps {
   initialTab?: "posted" | "ai-inbox";
   initialBatchId?: string | null;
@@ -82,7 +98,6 @@ export function TransactionsClient({
   }), [historyState]);
   const history = useTransactionHistory(historyQuery, { enabled: activeTab === "posted" });
   const amendmentId = searchParams?.get("amend");
-  const amendmentTarget = history.data.items.find(item => item.type === "BUY" && item.id === amendmentId);
   const addPanelRef = useRef<HTMLDivElement | null>(null);
   const [marketNormalizationNotice, setMarketNormalizationNotice] = useState<{
     id: number;
@@ -354,12 +369,8 @@ export function TransactionsClient({
                   effectiveLabel={marketNormalizationNotice.effectiveLabel}
                 />
               ) : null}
-              {amendmentTarget && (
-                <section className="rounded-xl border border-primary p-4" data-testid="amendment-target">
-                  <h2 className="font-semibold">{dict.recompute.reviewPurchase} · {amendmentTarget.ticker}</h2>
-                  <p className="text-sm">{amendmentTarget.tradeDate} · {amendmentTarget.id}</p>
-                  <HistoryTradeContext item={amendmentTarget} locale={locale} />
-                </section>
+              {amendmentId && (
+                <AmendmentTarget key={`${contextRefreshSignal}-${amendmentId}`} tradeEventId={amendmentId} />
               )}
               <TransactionHistoryBrowser
                 accountOptions={effectiveTransactionAccountOptions}

@@ -76,9 +76,9 @@ vi.mock("../../../components/portfolio/AddTransactionCard", () => ({
 }));
 
 vi.mock("../../../features/portfolio/hooks/useTransactionHistory", () => ({
-  useTransactionHistory: () => ({
+  useTransactionHistory: (query: { tradeEventId?: string }) => ({
     data: {
-      items: ["first", "second"].map(id => ({
+      items: (query.tradeEventId === "second" ? ["second"] : ["first"]).map(id => ({
         id, type: "BUY", ticker: "2330", accountId: "a", tradeDate: "2026-01-01", note: id,
       })),
       total: 0,
@@ -191,7 +191,7 @@ describe("TransactionsClient shared AI Inbox visibility", () => {
     container.remove();
   });
 
-  it("same-day purchases: follow amendment link → select only the linked trade", () => {
+  it("same-day purchases: follow amendment link → select trade outside the visible page", () => {
     searchParamsValue.value = "amend=second&ticker=2330&accountId=a&from=2026-01-01&to=2026-01-01";
     act(() => root.render(
       <AppShellDataProvider value={buildShellData([])}>
