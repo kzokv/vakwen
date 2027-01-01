@@ -17,7 +17,7 @@ export function pointsContributions(store: Store, filters: ContributionFilters, 
   const { fromDate, toDate, program, limit, offset } = filters;
   if (fromDate && toDate && fromDate > toDate) throw routeError(400, "invalid_date_range", "fromDate must be on or before toDate");
   const ticker = filters.ticker?.toUpperCase();
-  const names = new Map(store.accounts.map(account => [account.id, account]));
+  const accountsById = new Map(store.accounts.map(account => [account.id, account]));
   const items: PointsContributionDto[] = [];
   const purchases = store.accounting.facts.tradeEvents.filter(trade =>
     trade.type === "BUY" && trade.pointsFunding && (!accounts || accounts.has(trade.accountId)) &&
@@ -32,7 +32,7 @@ export function pointsContributions(store: Store, filters: ContributionFilters, 
       if (program && allocation.program !== program) continue;
       items.push({
         ...allocation, currency: trade.priceCurrency, ticker: trade.ticker, marketCode,
-        tradeDate: trade.tradeDate, accountId: trade.accountId, accountName: resolveAccountDisplayName(names, trade.accountId),
+        tradeDate: trade.tradeDate, accountId: trade.accountId, accountName: resolveAccountDisplayName(accountsById, trade.accountId),
       });
     }
   }

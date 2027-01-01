@@ -2910,6 +2910,7 @@ describe("mcp routes", () => {
         expect(response.statusCode, response.body).toBe(200);
       }
     } finally { vi.unstubAllEnvs(); }
+    await createTrade(app, { type: "SELL", quantity: 2, unitPrice: 5100, tradeDate: "2026-01-09" });
     const base = "/portfolio/points-contributions";
     const get = async (query: string) => (await app.inject({ method: "GET", url: base + "?" + query })).json();
     const page = await get("limit=1&offset=1&ticker=2330");
@@ -2930,13 +2931,53 @@ describe("mcp routes", () => {
       return parseMcpJson<{ result: { structuredContent: object; isError?: boolean } }>(response.body).result;
     };
     expect((await read({})).structuredContent).toMatchObject({ total: 0 });
+    expect((await read({ accountId: "acc-1" })).isError).toBe(true);
+    expect((await read({ ownerUserId: "user-1" })).isError).toBe(true);
+    expect((await read({ fromDate: "2026-02-31" })).isError).toBe(true);
+    const deniedHeaders = { ...headers, authorization: `Bearer ${devToken({ userId, scopes: ["transaction_draft:create"] })}` };
+    const deniedSession = await initializeMcpSession(deniedHeaders);
+    const denied = await callMcpTool(deniedHeaders, deniedSession, "get_points_contributions", {});
+    expect(parseMcpJson<{ result: { isError: boolean } }>(denied.body).result.isError).toBe(true);
     const select = { portfolioContextUserId: "user-1", accountNames: [page.items[0].accountName] };
     expect((await read(select)).isError).toBe(true);
     const grant = await app.persistence.createShareGrant({ ownerUserId: "user-1", granteeUserId: userId,
       auditInput: { actorUserId: "user-1", ipAddress: "127.0.0.1" } });
     await app.persistence.setShareCapabilities({ shareId: grant.id, capabilities: ["portfolio:mcp_read"], grantedByUserId: "user-1" });
     expect((await read(select)).structuredContent).toMatchObject(page);
+    const webShare = await app.inject({ method: "GET", url: base + "?limit=1&offset=1&ticker=2330",
+      headers: { "x-user-id": userId, "x-context-user-id": "user-1" } });
+    expect(webShare.json()).toEqual(page);
     expect((await read({ ...select, program: "A" })).structuredContent).toMatchObject({ total: 1, items: [], totals: [{ amount: 6000 }] });
+    const usd = await app.inject({ method: "POST", url: "/accounts", payload: {
+      name: "Synthetic US", defaultCurrency: "USD", accountType: "broker",
+    } });
+    expect(usd.statusCode, usd.body).toBe(200);
+    const accountId = usd.json().id;
+    await app.persistence.upsertInstruments("user-1", [{ ticker: "SYNTH", marketCode: "US", type: "STOCK", name: "No quotes" }]);
+    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+    try {
+      const response = await app.inject({ method: "POST", url: "/portfolio/transactions",
+        headers: { "idempotency-key": "synthetic-us-points" }, payload: {
+          accountId, ticker: "SYNTH", marketCode: "US", priceCurrency: "USD", type: "BUY", tradeDate: "2026-01-10",
+          quantity: 1, unitPrice: 10, commissionAmount: 0, taxAmount: 0,
+          pointsFunding: { currency: "USD", evidence: "USER_INSTRUCTION", amount: 1.2345, program: "A" },
+        } });
+      expect(response.statusCode, response.body).toBe(200);
+    } finally { vi.unstubAllEnvs(); }
+    for (const offset of [0, 2, 4]) {
+      const rest = await get("limit=2&offset=" + offset);
+      expect(rest).toMatchObject({ total: 5, totals: [{ currency: "TWD", amount: 9900 }, { currency: "USD", amount: 1.2345 }] });
+      const all = await read({ portfolioContextUserId: "user-1", ticker: undefined, limit: 2, offset });
+      expect(all.structuredContent).toMatchObject(rest);
+    }
+    expect((await read({ ...select, ticker: undefined })).structuredContent).toMatchObject(page);
+    expect(await get("accountId=" + accountId)).toMatchObject({ total: 1, totals: [{ currency: "USD", amount: 1.2345 }] });
+    const failed = vi.spyOn(app.persistence, "loadStore").mockRejectedValueOnce(new Error("synthetic load failure"));
+    try {
+      const response = await app.inject({ method: "GET", url: base });
+      expect(response.statusCode).toBe(500);
+      expect(response.body).not.toContain("private note");
+    } finally { failed.mockRestore(); }
   });
 
   it("sale precision: preview and post four-decimal charges → totals match settlement and history", async () => {

@@ -187,7 +187,7 @@ import { generateCurrencyWalletSnapshots } from "../services/currencyWalletSnaps
 import { ReadPathTiming } from "../services/readPathTiming.js";
 import { pointsContributions } from "../services/pointsContributions.js";
 import { draftPurchaseInput } from "../services/draftPurchase.js";
-import { checkPointsAccess, currencyCodeSchema, draftPurchaseFields, fundingAmendmentSchema, purchaseAmountsSchema } from "../validation/purchase.js";
+import { contributionFilterFields, checkPointsAccess, currencyCodeSchema, draftPurchaseFields, fundingAmendmentSchema, purchaseAmountsSchema } from "../validation/purchase.js";
 import { bookedChargeFieldSchema, isValidBookedCharge } from "../validation/bookedCharge.js";
 import {
   createFxTransfer,
@@ -6367,9 +6367,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/portfolio/points-contributions", async req => {
     const query = z.strictObject({
-      accountId: userScopedIdSchema.optional(), ticker: tickerSchema.optional(),
-      program: z.string().trim().min(1).max(200).optional(),
-      fromDate: isoDateSchema.optional(), toDate: isoDateSchema.optional(),
+      ...contributionFilterFields,
+      accountId: userScopedIdSchema.optional(),
       limit: z.coerce.number().int().positive().max(100).default(50),
       offset: z.coerce.number().int().nonnegative().default(0),
     }).parse(req.query);

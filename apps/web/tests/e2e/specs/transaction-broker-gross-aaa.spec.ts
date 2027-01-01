@@ -66,16 +66,6 @@ test("[split purchase]: supply redemption → reload filtered debit and contribu
   await transactions.assert.historyContainsPurchase("Monthly ETF order", "-NT$1", "NT$1,000");
 });
 
-async function assertContributionFilter(page: Page, aggregate: boolean) {
-  await page.getByTestId("points-report-toggle").click();
-  await page.getByRole("heading", { name: /TWD.*900/ }).waitFor();
-  await page.getByLabel("Reward program", { exact: true }).fill("Synthetic A");
-  await page.getByTestId("points-report-apply").click();
-  const expected = aggregate ? page.getByText("No matching points contributions.")
-    : page.getByRole("heading", { name: /TWD.*600/ });
-  await expected.waitFor();
-}
-
 for (const aggregate of [false, true]) {
   test(`[reward programs]: record ${aggregate ? "combined evidence" : "two redemptions"} → reload one contribution`, async ({
     appShell, dashboard, settings, transactions, page,
@@ -90,7 +80,10 @@ for (const aggregate of [false, true]) {
     await postAndReload({ transactions, page });
     await transactions.assert.historyContainsPurchase("Monthly ETF order", "Synthetic A", "Synthetic B");
     await transactions.assert.historyContainsPurchase("Monthly ETF order", "NT$900", aggregate ? "-NT$101" : "NT$300");
-    await assertContributionFilter(page, aggregate);
+    await transactions.actions.openContributions();
+    await transactions.assert.contributionTotal("NT$900");
+    await transactions.actions.filterContributions("Synthetic A");
+    await transactions.assert.contributionTotal(aggregate ? null : "NT$600");
   });
 }
 

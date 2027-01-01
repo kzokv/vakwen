@@ -35,6 +35,12 @@ export class TransactionsAssert extends BaseAssert {
   }
 
   @Step()
+  async contributionTotal(expected: string | null): Promise<void> {
+    if (expected === null) await expect(this.el.reportEmpty).toBeVisible();
+    else await expect(this.el.reportTotal).toContainText(expected);
+  }
+
+  @Step()
   async historyContainsPurchase(note: string, settlementDate: string, cost: string): Promise<void> {
     const row = this.el.recentTransactionsTable.getByRole("row").filter({ hasText: note });
     await expect(row).toContainText(settlementDate);

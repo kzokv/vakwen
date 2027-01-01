@@ -1,4 +1,4 @@
-import { draftPurchaseFields, fundingAmendmentSchema } from "../validation/purchase.js";
+import { contributionFilterFields, draftPurchaseFields, fundingAmendmentSchema } from "../validation/purchase.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { capitalReductionInputSchema, capitalReductionConfirmSchema, capitalReductionAnnouncementInputSchema } from "../validation/capitalReduction.js";
 import { z } from "zod";
@@ -323,9 +323,7 @@ const toolDefinitions = {
     description: "Read non-cash reward contributions on posted purchases, including closed positions. Native currency totals cover every matching redemption before pagination and are not investment gains. Filter by inclusive trade dates, ticker, accounts and exact program. Named filters exclude unknown and unallocated amounts.",
     inputSchema: z.strictObject({
       ...mcpSharedInputShape,
-      fromDate: isoDateSchema.optional(), toDate: isoDateSchema.optional(),
-      ticker: z.string().trim().min(1).max(32).optional(),
-      program: z.string().trim().min(1).max(200).optional(),
+      ...contributionFilterFields,
       accountIds: z.array(userScopedIdSchema).min(1).max(100).optional(),
       accountNames: accountNameListSchema.optional(),
       limit: z.number().int().positive().max(100).default(50),

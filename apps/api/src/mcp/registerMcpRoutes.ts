@@ -1109,7 +1109,7 @@ export async function registerMcpRoutes(
         tool.name,
         {
           description: tool.description,
-          inputSchema: tool.name === "get_profile" || tool.name.includes("capital_reduction")
+          inputSchema: tool.name === "get_profile" || tool.name === "get_points_contributions" || tool.name.includes("capital_reduction")
             ? tool.inputSchema
             : tool.inputSchema.shape,
           outputSchema: tool.outputSchema,

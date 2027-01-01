@@ -55,3 +55,10 @@ export function checkPointsAccess(input: { accountId: string; pointsFunding?: un
     throw routeError(403, "points_disabled", "Points purchases are disabled for this account");
   }
 }
+
+export const contributionFilterFields = {
+  fromDate: z.iso.date().optional(),
+  toDate: z.iso.date().optional(),
+  ticker: z.string().trim().min(1).max(32).optional(),
+  program: z.string().trim().min(1).max(200).optional(),
+};

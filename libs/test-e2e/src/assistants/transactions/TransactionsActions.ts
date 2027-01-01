@@ -15,6 +15,17 @@ export class TransactionsActions extends AppBaseActions {
   }
 
   @Step()
+  async openContributions(): Promise<void> {
+    await this.uiActions.click.perform(this.el.reportToggle);
+  }
+
+  @Step()
+  async filterContributions(program: string): Promise<void> {
+    await this.uiActions.fill.perform(this.el.reportProgram, program);
+    await this.uiActions.click.perform(this.el.reportApply);
+  }
+
+  @Step()
   async navigateToTransactions(): Promise<void> {
     await this.mxNavigateToRoute("/transactions", TestEnv.appBaseUrl);
   }
