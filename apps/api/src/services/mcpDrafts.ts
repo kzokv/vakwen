@@ -1116,7 +1116,7 @@ function buildPostingPreview(
       calculatedCommissionAmount: fees.commissionAmount,
       calculatedTaxAmount: fees.taxAmount,
       feesSource: feeSource,
-      netCashImpactAmount: payment?.cashImpactAmount ?? roundToDecimal(tradeValueAmount - commissionAmount - taxAmount, 2),
+      netCashImpactAmount: payment?.cashImpactAmount ?? roundToDecimal(tradeValueAmount - commissionAmount - taxAmount, 4),
       warnings,
       suggestions,
       sourceSnippet: row.sourceSnippet,

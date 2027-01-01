@@ -924,10 +924,10 @@ export function ChatGptTransactionDraftWidget({
                                   <TableCell>{row.side}</TableCell>
                                   <TableCell>{row.quantity ?? "-"}</TableCell>
                                   <TableCell>{row.priceCurrency ? formatCurrencyAmount(row.unitPrice ?? 0, row.priceCurrency, resolvedLocale) : "-"}</TableCell>
-                                  <TableCell>{row.priceCurrency ? formatCurrencyAmount(row.commissionAmount ?? 0, row.priceCurrency, resolvedLocale) : row.commissionAmount ?? "-"}</TableCell>
-                                  <TableCell>{row.priceCurrency ? formatCurrencyAmount(row.taxAmount ?? 0, row.priceCurrency, resolvedLocale) : row.taxAmount ?? "-"}</TableCell>
+                                  <TableCell>{row.priceCurrency ? formatCurrencyAmount(row.commissionAmount ?? 0, row.priceCurrency, resolvedLocale, 4) : row.commissionAmount ?? "-"}</TableCell>
+                                  <TableCell>{row.priceCurrency ? formatCurrencyAmount(row.taxAmount ?? 0, row.priceCurrency, resolvedLocale, 4) : row.taxAmount ?? "-"}</TableCell>
                                   <TableCell>{row.feeSourceLabel ?? copy.feeSourceFallback}</TableCell>
-                                  <TableCell className="text-right">{row.netCashImpactCurrency ? formatCurrencyAmount(row.netCashImpactAmount ?? 0, row.netCashImpactCurrency, resolvedLocale) : "-"}</TableCell>
+                                  <TableCell className="text-right">{row.netCashImpactCurrency ? formatCurrencyAmount(row.netCashImpactAmount ?? 0, row.netCashImpactCurrency, resolvedLocale, 4) : "-"}</TableCell>
                                 </TableRow>
                               ))}
                             </TableBody>
@@ -954,9 +954,9 @@ export function ChatGptTransactionDraftWidget({
                                     <TableCell>{row.currency}</TableCell>
                                     <TableCell>{formatCurrencyAmount(row.totalBuysAmount ?? 0, row.currency, resolvedLocale)}</TableCell>
                                     <TableCell>{formatCurrencyAmount(row.totalSellsAmount ?? 0, row.currency, resolvedLocale)}</TableCell>
-                                    <TableCell>{formatCurrencyAmount(row.totalCommissionAmount ?? 0, row.currency, resolvedLocale)}</TableCell>
-                                    <TableCell>{formatCurrencyAmount(row.totalTaxAmount ?? 0, row.currency, resolvedLocale)}</TableCell>
-                                    <TableCell className="text-right">{formatCurrencyAmount(row.netCashImpactAmount ?? 0, row.currency, resolvedLocale)}</TableCell>
+                                    <TableCell>{formatCurrencyAmount(row.totalCommissionAmount ?? 0, row.currency, resolvedLocale, 4)}</TableCell>
+                                    <TableCell>{formatCurrencyAmount(row.totalTaxAmount ?? 0, row.currency, resolvedLocale, 4)}</TableCell>
+                                    <TableCell className="text-right">{formatCurrencyAmount(row.netCashImpactAmount ?? 0, row.currency, resolvedLocale, 4)}</TableCell>
                                   </TableRow>
                                 ))}
                               </TableBody>

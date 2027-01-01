@@ -20,7 +20,7 @@ export function matchesPurchaseFilters(
 export function transactionHistoryAmounts(trade: Transaction) {
   const purchase = trade.type === "BUY" ? resolvePurchaseAmounts(trade) : undefined;
   const grossTradeValueAmount = purchase?.effectiveGrossAmount ?? roundToDecimal(trade.quantity * trade.unitPrice, 2);
-  const settlementAmount = purchase?.settlementAmount ?? roundToDecimal(grossTradeValueAmount - trade.commissionAmount - trade.taxAmount, 2);
+  const settlementAmount = purchase?.settlementAmount ?? roundToDecimal(grossTradeValueAmount - trade.commissionAmount - trade.taxAmount, 4);
   return {
     brokerGrossAmount: trade.brokerGrossAmount,
     calculatedGrossAmount: purchase?.calculatedGrossAmount,

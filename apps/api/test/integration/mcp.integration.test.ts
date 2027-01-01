@@ -2876,7 +2876,7 @@ describe("mcp routes", () => {
     expect(call.body).toContain("rawPayload");
   });
 
-  it("funded draft: edit broker gross → preview, post and retry bind the corrected breakdown", async () => {
+  async function draftTools() {
     const headers = {
       authorization: `Bearer ${devToken({ userId: "user-1", scopes: ["portfolio:mcp_read", "transaction_draft:create", "transaction_draft:edit", "transaction:write"] })}`,
       accept: "application/json, text/event-stream",
@@ -2889,6 +2889,31 @@ describe("mcp routes", () => {
       return result.structuredContent;
     }
     await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
+    return { call, headers, session };
+  }
+
+  it("sale precision: preview and post four-decimal charges → totals match settlement and history", async () => {
+    await createTrade(app, { tradeDate: "2026-01-05" });
+    const { call } = await draftTools();
+    const { batch } = await call<{ batch: { id: string } }>("create_transaction_draft_batch", { candidates: [{
+      rowNumber: 1, accountId: "acc-1", type: "SELL", ticker: "2330", quantity: 1, unitPrice: 1000,
+      tradeDate: "2026-01-06", commissionAmount: 0.1234, taxAmount: 0.5678,
+    }] });
+    const preview = await call<{ batchVersion: number; selectedRowIds: string[]; capitalReductionDependencyDigest: string }>(
+      "get_transaction_draft_posting_preview", { batchId: batch.id });
+    expect(preview).toMatchObject({ rows: [{ netCashImpactAmount: 999.3088 }], groups: [{ netCashImpactAmount: 999.3088 }] });
+    const detail = await call<{ rows: { id: string; version: number }[] }>("get_transaction_draft_batch", { batchId: batch.id });
+    await call("post_transaction_draft_rows", { batchId: batch.id, rowIds: preview.selectedRowIds,
+      expectedBatchVersion: preview.batchVersion, expectedRowVersions: detail.rows.map(row => ({ rowId: row.id, expectedVersion: row.version })),
+      capitalReductionDependencyDigest: preview.capitalReductionDependencyDigest, idempotencyKey: "fractional-sale" });
+    const ledger = (await app.persistence.loadStore("user-1")).accounting.facts.cashLedgerEntries;
+    expect(ledger.some(entry => Math.abs(entry.amount - 999.3088) < 1e-8)).toBe(true);
+    expect(await call("get_recent_transactions", { fromDate: "2026-01-06", toDate: "2026-01-06" }))
+      .toMatchObject({ items: [{ settlementAmount: 999.3088 }] });
+  });
+
+  it("funded draft: edit broker gross → preview, post and retry bind the corrected breakdown", async () => {
+    const { call, headers, session } = await draftTools();
     vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
     try {
       const pointsFunding = { evidence: "BROKER_STATEMENT", currency: "TWD", cashAmount: 101,
@@ -2941,18 +2966,7 @@ describe("mcp routes", () => {
   });
 
   it("MCP purchase: edit a recurring draft → preview and history keep settlement date and individual note", async () => {
-    const headers = {
-      authorization: `Bearer ${devToken({ userId: "user-1", scopes: ["portfolio:mcp_read", "transaction_draft:create", "transaction_draft:edit", "transaction:write"] })}`,
-      accept: "application/json, text/event-stream",
-    };
-    const session = await initializeMcpSession(headers);
-    async function call<T>(tool: string, args: Record<string, unknown>) {
-      const response = await callMcpTool(headers, session, tool, args);
-      const { result } = parseMcpJson<{ result: { isError?: boolean; structuredContent: T } }>(response.body);
-      expect(result.isError, response.body).not.toBe(true);
-      return result.structuredContent;
-    }
-    await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
+    const { call } = await draftTools();
     const created = await call<{ batch: { id: string } }>("create_transaction_draft_batch", {
       note: "Batch note",
       candidates: [{
