@@ -1151,6 +1151,8 @@ export async function verifyRedemptions(app: TestApp) {
         funding: "POINTS_ONLY", cashImpactAmount: 0, pointsRedemptionAmount: 1000,
         redemptions: [first, { id: "unnamed", amount: 400, source: "MANUAL" }] } },
     ];
+    expect((await post([{ ...aggregate, programs: [{ count: 0.0001 }] }], 100, "/preview")).json())
+      .toMatchObject({ redemptions: [{ programs: [{ count: 0.0001 }], amount: 900, rate: null }] });
     for (const { lines, cash, expected } of cases) {
       expect((await post(lines, cash, "/preview")).json()).toMatchObject(expected);
       expect((await post(lines, cash)).json()).toMatchObject(expected);
@@ -1161,6 +1163,10 @@ export async function verifyRedemptions(app: TestApp) {
     }
     await persistence.saveStore(await persistence.loadStore(userId));
     await replayPositionHistory(persistence, userId, accountId, ticker, { marketCode: "TW" });
+    const invalid = (await persistence.loadStore(userId)).accounting;
+    const combined = invalid.facts.tradeEvents.find(trade => trade.pointsFunding?.redemptions?.[0].kind === "AGGREGATE")!;
+    combined.pointsFunding!.redemptions![0].amount = 899;
+    await expect(persistence.saveAccountingStore(userId, invalid)).rejects.toThrow();
     const history = await app.inject({ method: "GET", url: "/transactions/history?funding=WITH_POINTS" });
     const items = history.json().items;
     expect(items).toHaveLength(3);

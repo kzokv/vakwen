@@ -1127,7 +1127,7 @@ At most one of cash and the individual values may be missing. An unnamed individ
 [{"id":"combined","kind":"AGGREGATE","amount":900,"programs":[{"program":"A","count":3000},{"program":"B"}]}]
 ```
 
-Preview and history return the total once in `pointsRedemptionAmount` and details in `redemptions`. Each individual can have a separate rate. An aggregate appears as Unallocated with program evidence and no rate. Legacy single redemptions read as one line with the purchase-scoped ID `legacy`. Before enabling detailed writes, upgrade all readers and replay workers. Older versions can silently discard attribution.
+Preview and history return the total once in `pointsRedemptionAmount` and details in `redemptions`. Each individual can have a separate rate. An aggregate shows Unallocated when programs are known and Unknown program when none is identified. The supporting `programs` array can be empty. Each entry may retain a name, a positive count or both. An aggregate has no rate. Legacy single redemptions read as one line with the purchase-scoped ID `legacy`. Before enabling detailed writes, upgrade all readers and replay workers. Older versions can silently discard attribution.
 
 Use the `funding` filter on `GET /portfolio/transactions`, `GET /transactions/history` and MCP `get_recent_transactions`. Exact filters are `CASH_ONLY`, `POINTS_ONLY` and `SPLIT`. Split buys appear in both `WITH_CASH` and `WITH_POINTS` even after a sale. All five filters exclude sales.
 

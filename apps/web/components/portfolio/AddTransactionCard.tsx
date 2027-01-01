@@ -15,7 +15,7 @@ import { MARKET_CODES, currencyFor, marketCodeFor } from "@vakwen/shared-types";
 import type { AppDictionary } from "../../lib/i18n";
 import { PurchasePayment } from "../transactions/TradeContext";
 import { TradeDateAndMethod } from "../transactions/TradeDateAndMethod";
-import { resolvePurchaseAmounts } from "@vakwen/domain";
+import { FundingMismatchError, resolvePurchaseAmounts } from "@vakwen/domain";
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { cn, formatCurrencyAmount, formatDateLabel, formatNumber } from "../../lib/utils";
 import { SingleCapabilityContext } from "../../features/portfolio-capabilities/components/SingleCapabilityContext";
@@ -374,6 +374,7 @@ export function AddTransactionCard({
   const effectiveCommissionAmount = value.commissionAmount ?? feeEstimate?.commissionAmount ?? null;
   const effectiveTaxAmount = value.taxAmount ?? feeEstimate?.taxAmount ?? (value.type === "BUY" ? 0 : null);
   let purchase = null;
+  let difference: number | undefined;
   if (value.type === "BUY") {
     try {
       purchase = resolvePurchaseAmounts({
@@ -384,6 +385,7 @@ export function AddTransactionCard({
       });
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
+      if (error instanceof FundingMismatchError) difference = error.difference;
     }
   }
   const points = value.pointsFunding;
@@ -766,7 +768,11 @@ export function AddTransactionCard({
           </>}
         </fieldset>
       )}
-      {invalidPurchase && <p role="alert" className="text-sm text-rose-600">{points ? copy.pointsError : copy.invalidAmounts}</p>}
+      {invalidPurchase && <p role="alert" className="text-sm text-rose-600">{points ? copy.pointsError : copy.invalidAmounts}
+        {difference !== undefined && <span className="block">
+          {difference > 0 ? copy.shortfall : copy.excess} · {formatCurrencyAmount(Math.abs(difference), value.priceCurrency, locale, 4)}
+        </span>}
+      </p>}
 
       {feeTuplelComplete ? (
         <div className="mt-6 grid gap-4 sm:grid-cols-2">

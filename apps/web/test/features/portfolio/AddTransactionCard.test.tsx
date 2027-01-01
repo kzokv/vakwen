@@ -340,12 +340,18 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
       expect(container.textContent).toContain("B · NT$400 · Derived");
       fill("points-value-2", "399");
       expect(container.textContent).toContain("must equal booked cost");
+      expect(container.textContent).toContain("Shortfall · NT$1");
+      fill("points-value-2", "401");
+      expect(container.textContent).toContain("Excess · NT$1");
+      fill("points-value-2", "399");
       click("remove-redemption-1");
       expect(draft.pointsFunding?.redemptions).toMatchObject([{ id, program: "B", amount: 399 }]);
       click("aggregate-redemption");
+      fill("points-count", "0.0001");
       fill("points-program-2", "A");
       fill("points-value", "900");
       expect(container.textContent).toContain("Unallocated · NT$900");
+      expect(container.textContent).toContain("B · 0.0001");
       expect(container.textContent).not.toContain("Value per point");
     } finally {
       vi.unstubAllEnvs();

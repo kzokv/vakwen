@@ -119,6 +119,14 @@ it("aggregate: keep program evidence → one contribution without allocations or
   expect(resolvePurchaseAmounts({ ...multiBuy, pointsFunding })).toMatchObject({
     pointsRedemptionAmount: 900, redemptionRate: null, redemptions: [{ ...combined, rate: null, source: "MANUAL" }],
   });
+  for (const programs of [[], [{ program: "A" }], [{ count: 0.0001 }, { program: "B" }]]) {
+    expect(resolvePurchaseAmounts({ ...multiBuy, pointsFunding: { ...confirmed, redemptions: [{ ...combined, programs }] } }))
+      .toMatchObject({ redemptions: [{ programs, amount: 900, rate: null }] });
+  }
+  for (const programs of [[{ program: " " }], [{ count: 0 }], [{ count: Infinity }]]) {
+    expect(() => resolvePurchaseAmounts({ ...multiBuy, pointsFunding: { ...confirmed, redemptions: [{ ...combined, programs }] } }))
+      .toThrow(RangeError);
+  }
   for (const redemptions of [[combined, first], [{ ...combined, amount: undefined }], [{ ...combined, count: 30 }],
     [{ ...combined, programs: [{ program: "A" }, { program: "A" }] }]]) {
     expect(() => resolvePurchaseAmounts({ ...multiBuy, pointsFunding: { ...confirmed, redemptions } })).toThrow(RangeError);

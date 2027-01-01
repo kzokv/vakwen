@@ -4,8 +4,8 @@ export function tradeCopy(locale: LocaleCode) {
   return locale === "zh-TW" ? {
     redemption: "點數折抵", addRedemption: "新增折抵", remove: "移除", addProgram: "新增計畫",
     aggregate: "僅知道多個計畫的合計折抵金額", combined: "已確認的合計折抵金額",
-    modeNotice: "切換模式會保留計畫與點數，並清除折抵金額。合計須有至少兩個不同計畫。",
-    unknown: "未知計畫", unallocated: "未分配", requiredProgram: "點數計畫名稱",
+    modeNotice: "切換模式會保留計畫與點數，並清除折抵金額。可補充已知的計畫與點數。",
+    unknown: "未知計畫", unallocated: "未分配", requiredProgram: "點數計畫", shortfall: "不足", excess: "超出",
     usePoints: "確認使用外部獲得的點數支付部分或全部成本",
     brokerCash: "現金金額來自券商對帳單", brokerRedemption: "折抵金額來自券商對帳單",
     cashInput: "現金支付（全額折抵請填 0，留空自動計算）",
@@ -27,8 +27,8 @@ export function tradeCopy(locale: LocaleCode) {
   } : {
     redemption: "Redemption", addRedemption: "Add redemption", remove: "Remove", addProgram: "Add program",
     aggregate: "I only know the combined value across programs", combined: "Confirmed combined value",
-    modeNotice: "Switching clears redemption values and keeps program details. A combined value requires at least two distinct programs.",
-    unknown: "Unknown program", unallocated: "Unallocated", requiredProgram: "Program name",
+    modeNotice: "Switching clears redemption values and keeps program details. Include any known program details.",
+    unknown: "Unknown program", unallocated: "Unallocated", requiredProgram: "Program", shortfall: "Shortfall", excess: "Excess",
     usePoints: "I used externally earned reward points for part or all of this purchase",
     brokerCash: "Cash amount from broker statement", brokerRedemption: "Redemption from broker statement",
     cashInput: "Cash paid (enter 0 for points only or leave blank to calculate)",

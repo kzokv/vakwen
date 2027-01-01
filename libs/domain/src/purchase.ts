@@ -41,7 +41,7 @@ export interface IndividualRedemption {
 export interface AggregateRedemption {
   id: string;
   kind: "AGGREGATE";
-  programs: { program: string; count?: number }[];
+  programs: { program?: string; count?: number }[];
   amount?: number;
   source?: "MANUAL" | "BROKER";
 }
@@ -127,12 +127,23 @@ function resolveFunding(input: PurchaseCost, total: number) {
   };
 }
 
-function resolveRedemptions(points: PointsFunding, total: number, fallback: "BROKER" | "MANUAL"): ResolvedRedemption[] {
-  const { amount, count, program, redemptionSource: source } = points;
-  if (points.redemptions && [amount, count, program, source].some(value => value !== undefined)) {
+export class FundingMismatchError extends RangeError {
+  constructor(readonly difference: number) {
+    super("Cash and positive points redemption must equal the purchase cost");
+  }
+}
+
+export function normalizePointsFunding(points: PointsFunding) {
+  const { amount, count, program, redemptionSource: source, redemptions, ...base } = points;
+  if (redemptions && [amount, count, program, source].some(value => value !== undefined)) {
     throw new RangeError("Supply detailed redemptions or a single legacy redemption");
   }
-  const lines: Redemption[] = points.redemptions ?? [{ id: "legacy", kind: "INDIVIDUAL", amount, count, program, source }];
+  const lines: Redemption[] = redemptions ?? [{ id: "legacy", kind: "INDIVIDUAL", amount, count, program, source }];
+  return { ...base, redemptions: lines };
+}
+
+function resolveRedemptions(points: PointsFunding, total: number, fallback: "BROKER" | "MANUAL"): ResolvedRedemption[] {
+  const { redemptions: lines } = normalizePointsFunding(points);
   const ids = new Set<string>();
   let remaining = total - (points.cashAmount === undefined ? 0 : units(points.cashAmount));
   let unknown = points.cashAmount === undefined || points.cashDerived ? 1 : 0;
@@ -143,9 +154,9 @@ function resolveRedemptions(points: PointsFunding, total: number, fallback: "BRO
       throw new RangeError("Invalid redemption details");
     }
     if (line.kind === "AGGREGATE") {
-      const names = new Set(line.programs.map(item => item.program.trim()));
+      const names = line.programs.flatMap(item => item.program === undefined ? [] : [item.program.trim()]);
       if (lines.length !== 1 || line.amount === undefined || "count" in line || "program" in line ||
-        names.size < 2 || names.has("") || names.size !== line.programs.length ||
+        names.includes("") || new Set(names).size !== names.length ||
         line.programs.some(item => item.count !== undefined && (item.count <= 0 || !Number.isFinite(item.count)))) {
         throw new RangeError("Confirm one aggregate with distinct program evidence");
       }
@@ -153,9 +164,11 @@ function resolveRedemptions(points: PointsFunding, total: number, fallback: "BRO
     ids.add(line.id);
     if (line.amount === undefined) unknown++;
     else remaining -= units(line.amount);
-    if (remaining < 0) throw new RangeError("Redemptions exceed available cost");
+    if (!Number.isSafeInteger(remaining)) throw new RangeError("Redemptions exceed supported precision");
   }
   if (!lines.length || unknown > 1) throw new RangeError("Provide all but one funding amount");
+  if (!unknown && remaining !== 0) throw new FundingMismatchError(remaining / 10_000);
+  if (remaining < 0) throw new RangeError("Redemptions exceed available cost");
   return lines.map(line => {
     const value = line.amount ?? remaining / 10_000;
     if (units(value) === 0) throw new RangeError("Redemption must be positive");

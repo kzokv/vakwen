@@ -448,7 +448,7 @@ const redemptionSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     ...redemptionFields, kind: z.literal("AGGREGATE"), amount: z.number().positive(),
-    programs: z.array(z.strictObject({ program: programName, count: pointsCount })).min(2),
+    programs: z.array(z.strictObject({ program: programName.optional(), count: pointsCount })),
   }),
 ]);
 const purchaseAmountsSchema = {
