@@ -1,5 +1,8 @@
 "use client";
 
+import { TradeContext } from "../transactions/TradeContext";
+import { TradeDateAndMethod } from "../transactions/TradeDateAndMethod";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -51,14 +54,16 @@ interface ChatGptTransactionDraftWidgetProps {
   locale?: LocaleCode | string;
 }
 
-type EditableField = "accountName" | "marketCode" | "quantity" | "unitPrice" | "commissionAmount" | "taxAmount" | "note" | "sourceSnippet";
-type EditDraftPatch = Partial<Record<EditableField, number | string>>;
+type EditableField = "accountName" | "marketCode" | "quantity" | "unitPrice" | "commissionAmount" | "taxAmount" | "note" | "sourceSnippet" | "settlementDate" | "purchaseMethod";
+type EditDraftPatch = Partial<Record<EditableField, number | string | null>>;
 
 interface EditDraft {
   accountName: string;
   commissionAmount: string;
   marketCode: string;
   note: string;
+  purchaseMethod: string;
+  settlementDate: string;
   quantity: string;
   sourceSnippet: string;
   taxAmount: string;
@@ -70,6 +75,8 @@ const EMPTY_EDIT_DRAFT: EditDraft = {
   commissionAmount: "",
   marketCode: "",
   note: "",
+  purchaseMethod: "",
+  settlementDate: "",
   quantity: "",
   sourceSnippet: "",
   taxAmount: "",
@@ -82,6 +89,8 @@ function toEditDraft(row: TransactionDraftRowDto): EditDraft {
     commissionAmount: row.commissionAmount === null ? "" : String(row.commissionAmount),
     marketCode: row.marketCode ?? "",
     note: row.note ?? "",
+    purchaseMethod: row.purchaseMethod ?? "",
+    settlementDate: row.settlementDate ?? "",
     quantity: row.quantity === null ? "" : String(row.quantity),
     sourceSnippet: row.sourceSnippet ?? "",
     taxAmount: row.taxAmount === null ? "" : String(row.taxAmount),
@@ -96,7 +105,7 @@ function parseOptionalNumber(raw: string): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-function buildEditDraftPatch(draft: EditDraft): EditDraftPatch {
+function buildEditDraftPatch(draft: EditDraft, row: TransactionDraftRowDto): EditDraftPatch {
   const patch: EditDraftPatch = {};
   const addText = (field: EditableField, raw: string) => {
     const trimmed = raw.trim();
@@ -110,7 +119,9 @@ function buildEditDraftPatch(draft: EditDraft): EditDraftPatch {
   addText("accountName", draft.accountName);
   addNumber("commissionAmount", draft.commissionAmount);
   addText("marketCode", draft.marketCode);
-  addText("note", draft.note);
+  if (draft.note !== (row.note ?? "")) patch.note = draft.note.trim() || null;
+  if (draft.settlementDate !== (row.settlementDate ?? "")) patch.settlementDate = draft.settlementDate || null;
+  if (row.type === "BUY" && draft.purchaseMethod !== (row.purchaseMethod ?? "")) patch.purchaseMethod = draft.purchaseMethod;
   addText("sourceSnippet", draft.sourceSnippet);
   addNumber("taxAmount", draft.taxAmount);
   addNumber("quantity", draft.quantity);
@@ -441,7 +452,7 @@ export function ChatGptTransactionDraftWidget({
         rows: [{
           rowId: activeEditRow.id,
           expectedVersion: activeEditRow.version,
-          patch: buildEditDraftPatch(editDraft),
+          patch: buildEditDraftPatch(editDraft, activeEditRow),
         }],
       },
       copy.rowSaved,
@@ -754,7 +765,7 @@ export function ChatGptTransactionDraftWidget({
                                   </div>
                                   <div className="text-xs text-slate-500">{rowFeeSourceLabel(row, resolvedLocale)}</div>
                                 </TableCell>
-                                <TableCell>{row.tradeDate ?? "-"}</TableCell>
+                                <TableCell>{row.tradeDate ?? "-"}<TradeContext item={row} locale={resolvedLocale} /></TableCell>
                                 <TableCell>
                                   <span
                                     className={cn("inline-flex rounded-full border px-2.5 py-1 text-xs font-semibold capitalize", stateClassName(row.displayState ?? row.state))}
@@ -891,7 +902,12 @@ export function ChatGptTransactionDraftWidget({
                                     <div className="font-medium text-slate-900">{previewAccountLabel(row, accountNameById, resolvedLocale)}</div>
                                     {row.warnings?.length ? <div className="mt-1 text-xs text-amber-700">{row.warnings[0]}</div> : null}
                                   </TableCell>
-                                  <TableCell>{row.ticker}</TableCell>
+                                  <TableCell>
+                                    {row.ticker}
+                                    {data.rows.filter((draft) => draft.id === row.rowId).map((draft) => (
+                                      <TradeContext key={draft.id} item={draft} locale={resolvedLocale} />
+                                    ))}
+                                  </TableCell>
                                   <TableCell>{row.side}</TableCell>
                                   <TableCell>{row.quantity ?? "-"}</TableCell>
                                   <TableCell>{row.priceCurrency ? formatCurrencyAmount(row.unitPrice ?? 0, row.priceCurrency, resolvedLocale) : "-"}</TableCell>
@@ -1068,11 +1084,16 @@ export function ChatGptTransactionDraftWidget({
                               )}
                             </label>
                           ))}
+                          <TradeDateAndMethod locale={resolvedLocale} isBuy={activeEditRow.type === "BUY"}
+                            settlementDate={editDraft.settlementDate} purchaseMethod={editDraft.purchaseMethod}
+                            onDate={(settlementDate) => setEditDraft((current) => ({ ...current, settlementDate }))}
+                            onMethod={(purchaseMethod) => setEditDraft((current) => ({ ...current, purchaseMethod }))} />
                           <label className="sm:col-span-2 text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
                             {copy.note}
                             <textarea
                               className="mt-2 block min-h-20 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-950"
                               onChange={(event) => setEditDraft((current) => ({ ...current, note: event.target.value }))}
+                              maxLength={1000}
                               value={editDraft.note}
                             />
                           </label>

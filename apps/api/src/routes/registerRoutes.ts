@@ -1,3 +1,4 @@
+import { mapTransactionHistoryItem, matchesPurchaseMethod } from "../services/transactionHistoryItem.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { compareAccountingTimestamps } from "../services/accountingTimestamp.js";
 import { capitalReductionAsOfDate, loadCapitalReductionValuations } from "../services/capitalReductionValuation.js";
@@ -31,6 +32,8 @@ import {
 } from "../auth/googleOAuth.js";
 import {
   calculateBuyFees,
+  resolvePurchaseAmounts,
+  resolvePurchaseGross,
   calculateDividendStockEntitlement,
   calculateSellFees,
   classifyInstrument,
@@ -180,7 +183,7 @@ import {
 import { generateHoldingSnapshots, recomputeSnapshotsForTicker } from "../services/snapshotGeneration.js";
 import { generateCurrencyWalletSnapshots } from "../services/currencyWalletSnapshotGeneration.js";
 import { ReadPathTiming } from "../services/readPathTiming.js";
-import { bookedChargeFieldSchema } from "../validation/bookedCharge.js";
+import { bookedChargeFieldSchema, isValidBookedCharge } from "../validation/bookedCharge.js";
 import {
   createFxTransfer,
   estimateFxTransfer,
@@ -429,7 +432,42 @@ const tickerChartQuerySchema = z.object({
   }
 });
 
+const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
+const purchaseAmountsSchema = {
+  brokerGrossAmount: bookedChargeFieldSchema("Broker gross").optional(),
+  commissionAmount: bookedChargeFieldSchema("Commission").optional(),
+  taxAmount: bookedChargeFieldSchema("Tax").optional(),
+};
+
+function validPurchaseAmounts(data: {
+  type: "BUY" | "SELL"; quantity: number; unitPrice: number;
+  brokerGrossAmount?: number; commissionAmount?: number; taxAmount?: number;
+}) {
+  // Field validators already report the specific charge and its allowed precision.
+  if ([data.brokerGrossAmount, data.commissionAmount, data.taxAmount]
+    .some(value => value !== undefined && !isValidBookedCharge(value))) return true;
+  if (data.type === "SELL") return data.brokerGrossAmount === undefined;
+  try {
+    resolvePurchaseAmounts({ ...data, commissionAmount: data.commissionAmount ?? 0, taxAmount: data.taxAmount ?? 0 });
+    return true;
+  } catch (error) {
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
+}
+
+const transactionContextFields = {
+  note: z.string().trim().max(1_000).optional(),
+  settlementDate: isoDateSchema.optional(),
+  purchaseMethod: purchaseMethodSchema.optional(),
+};
+
+function validPurchaseMethod(data: { type: "BUY" | "SELL"; purchaseMethod?: string }) {
+  return data.type === "BUY" || data.purchaseMethod === undefined;
+}
+
 const transactionSchema = z.object({
+  ...transactionContextFields,
   accountId: userScopedIdSchema,
   ticker: tickerSchema,
   // KZO-169: required body field — every trade pins to (ticker, marketCode).
@@ -442,11 +480,11 @@ const transactionSchema = z.object({
   tradeDate: isoDateSchema,
   tradeTimestamp: isoDateTimeSchema.optional(),
   bookingSequence: z.number().int().positive().optional(),
-  commissionAmount: bookedChargeFieldSchema("Commission").optional(),
-  taxAmount: bookedChargeFieldSchema("Tax").optional(),
+  ...purchaseAmountsSchema,
   type: z.enum(["BUY", "SELL"]),
   isDayTrade: z.boolean().default(false),
-});
+}).refine(validPurchaseAmounts, "Invalid purchase amounts")
+  .refine(validPurchaseMethod, "Purchase method requires a buy");
 
 const capitalReductionTradeProofSchema = z.object({
   capitalReductionPreviewId: z.string().min(1).optional(),
@@ -456,11 +494,12 @@ const capitalReductionTradeProofSchema = z.object({
 const legacyAiTransactionSchema = z.object({
   accountId: userScopedIdSchema,
   proposals: z.array(z.object({
+    ...transactionContextFields,
     type: z.enum(["BUY", "SELL"]), ticker: tickerSchema,
     quantity: z.number().int().positive(), unitPrice: z.number().positive().multipleOf(0.01),
     priceCurrency: currencyCodeSchema.default("TWD"), tradeDate: isoDateSchema,
     isDayTrade: z.boolean().default(false),
-  })).min(1).max(200),
+  }).refine(validPurchaseMethod, "Purchase method requires a buy")).min(1).max(200),
 });
 
 const feeProfilePayloadSchema = z.object({
@@ -1587,7 +1626,12 @@ function buildAiDraftDeepLink(app: FastifyInstance, batchId: string, contextUser
   return `${app.appBaseUrl}/transactions?tab=ai-inbox&batch=${encodeURIComponent(batchId)}&context=${encodeURIComponent(contextUserId)}`;
 }
 
-function toTransactionDraftBatchDto(app: FastifyInstance, batch: AiTransactionDraftBatchRecord): TransactionDraftBatchDto & { deepLinkUrl: string } {
+function canReviewDraftEvidence(context: McpResolvedContext): boolean {
+  return !context.shareId || context.shareCapabilities.includes("transaction_draft:edit")
+    || context.shareCapabilities.includes("transaction:write");
+}
+
+function toTransactionDraftBatchDto(app: FastifyInstance, batch: AiTransactionDraftBatchRecord, includeEvidence: boolean): TransactionDraftBatchDto & { deepLinkUrl: string } {
   return {
     id: batch.id,
     ownerUserId: batch.ownerUserId,
@@ -1597,9 +1641,9 @@ function toTransactionDraftBatchDto(app: FastifyInstance, batch: AiTransactionDr
     sourceChannel: batch.sourceChannel,
     status: batch.status,
     version: batch.version,
-    sourceLabel: batch.sourceLabel,
-    sourceFilename: batch.sourceFilename,
-    note: batch.note,
+    sourceLabel: includeEvidence ? batch.sourceLabel : null,
+    sourceFilename: includeEvidence ? batch.sourceFilename : null,
+    note: includeEvidence ? batch.note : null,
     rowCount: batch.rowCount,
     unsupportedCount: batch.unsupportedCount,
     createdAt: batch.createdAt,
@@ -1647,6 +1691,8 @@ function toTransactionDraftRowDto(row: AiTransactionDraftRowRecord & {
     tradeDate: row.tradeDate,
     tradeTimestamp: row.tradeTimestamp,
     bookingSequence: row.bookingSequence,
+    purchaseMethod: row.purchaseMethod,
+    settlementDate: row.settlementDate,
     isDayTrade: row.isDayTrade,
     commissionAmount: row.commissionAmount,
     taxAmount: row.taxAmount,
@@ -1687,6 +1733,7 @@ function toTransactionDraftUnsupportedDto(item: AiTransactionDraftUnsupportedIte
 async function toTransactionDraftDetailDto(
   app: FastifyInstance,
   aggregate: AiTransactionDraftBatchAggregate,
+  context: McpResolvedContext,
 ): Promise<TransactionDraftBatchDetailDto & { deepLinkUrl: string }> {
   const deletedDraftLineages = await app.persistence.listPostedTransactionMutationDeletedDraftLineage(
     aggregate.batch.ownerUserId,
@@ -1695,15 +1742,17 @@ async function toTransactionDraftDetailDto(
   );
   const deletedDraftLineageByTradeId = new Map(deletedDraftLineages.map((lineage) => [lineage.tradeEventId, lineage] as const));
   const deletedDraftLineageByRowId = new Map(deletedDraftLineages.map((lineage) => [lineage.rowId, lineage] as const));
+  const includeEvidence = canReviewDraftEvidence(context);
   return {
-    batch: toTransactionDraftBatchDto(app, aggregate.batch),
+    batch: toTransactionDraftBatchDto(app, aggregate.batch, includeEvidence),
     rows: aggregate.rows.map((row) => toTransactionDraftRowDto({
       ...row,
+      ...(!includeEvidence && { note: null, sourceSnippet: null, sourceRowRef: null }),
       deletedPostedTransaction: (
         row.confirmedTradeEventId ? deletedDraftLineageByTradeId.get(row.confirmedTradeEventId) : undefined
       ) ?? deletedDraftLineageByRowId.get(row.id) ?? null,
     })),
-    unsupportedItems: aggregate.unsupportedItems.map(toTransactionDraftUnsupportedDto),
+    unsupportedItems: aggregate.unsupportedItems.map(item => toTransactionDraftUnsupportedDto(includeEvidence ? item : { ...item, sourceSnippet: null })),
     deepLinkUrl: buildAiDraftDeepLink(app, aggregate.batch.id, aggregate.batch.ownerUserId),
   };
 }
@@ -2533,49 +2582,11 @@ function normalizeBindings(rawBindings: Array<z.infer<typeof feeBindingSchema>>)
   return [...deduped.values()];
 }
 
-function mapTransactionHistoryItem(
-  trade: Transaction,
-  accountById: ReadonlyMap<string, { id: string; name: string }>,
-  buildRealizedPnlBreakdown: (trade: Transaction) => TransactionHistoryItemDto["realizedPnlBreakdown"],
-): TransactionHistoryItemDto {
-  const grossTradeValueAmount = roundToDecimal(trade.quantity * trade.unitPrice, 2);
-  const settlementAmount = trade.type === "BUY"
-    ? roundToDecimal(grossTradeValueAmount + trade.commissionAmount + trade.taxAmount, 2)
-    : roundToDecimal(grossTradeValueAmount - trade.commissionAmount - trade.taxAmount, 2);
-  return {
-    id: trade.id,
-    accountId: trade.accountId,
-    accountName: resolveAccountDisplayName(accountById, trade.accountId),
-    ticker: trade.ticker,
-    marketCode: trade.marketCode,
-    instrumentType: trade.instrumentType,
-    type: trade.type,
-    quantity: trade.quantity,
-    unitPrice: trade.unitPrice,
-    priceCurrency: trade.priceCurrency,
-    tradeDate: trade.tradeDate,
-    tradeTimestamp: trade.tradeTimestamp ?? null,
-    bookingSequence: trade.bookingSequence ?? null,
-    grossTradeValueAmount,
-    commissionAmount: trade.commissionAmount,
-    taxAmount: trade.taxAmount,
-    settlementAmount,
-    settlementAvailable: true,
-    bookedCostAmount: trade.type === "BUY" ? settlementAmount : null,
-    isDayTrade: trade.isDayTrade,
-    realizedPnlAmount: trade.realizedPnlAmount ?? null,
-    realizedPnlCurrency: trade.realizedPnlCurrency ?? null,
-    realizedPnlBreakdown: buildRealizedPnlBreakdown(trade),
-    feeProfileId: trade.feeSnapshot.id,
-    feeProfileName: trade.feeSnapshot.name,
-    bookedAt: trade.bookedAt ?? null,
-    feesSource: trade.feesSource ?? "CALCULATED",
-  };
-}
-
 function buildTransactionHistoryItems(
   store: Store,
   query: {
+    includePrivateNote?: boolean;
+    purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
     ticker?: string;
     accountId?: string;
     accountIds?: string[];
@@ -2587,18 +2598,21 @@ function buildTransactionHistoryItems(
   const buildRealizedPnlBreakdown = createRealizedPnlBreakdownResolver(store.accounting);
   const accountIds = query.accountId ? new Set([query.accountId]) : new Set(query.accountIds ?? []);
   const sortedTrades = listTradeEvents(store)
+    .filter(trade => matchesPurchaseMethod(trade, query.purchaseMethod))
     .filter((trade) => (query.ticker ? trade.ticker === query.ticker : true))
     .filter((trade) => (accountIds.size > 0 ? accountIds.has(trade.accountId) : true))
     .filter((trade) => (query.marketCode ? trade.marketCode === query.marketCode : true))
     .sort(compareTransactionsForHistory);
   const visibleTrades = query.limit ? sortedTrades.slice(0, query.limit) : sortedTrades;
-  return visibleTrades.map((trade) => mapTransactionHistoryItem(trade, accountById, buildRealizedPnlBreakdown));
+  return visibleTrades.map((trade) => mapTransactionHistoryItem(trade, accountById, buildRealizedPnlBreakdown, query.includePrivateNote === true));
 }
 
 type TransactionHistorySortBy = "tradeDate" | "type" | "ticker" | "account" | "realizedPnl";
 type TransactionHistorySortOrder = "asc" | "desc";
 
 interface TransactionHistoryPageQuery {
+  includePrivateNote: boolean;
+  purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
   type: "BUY" | "SELL" | "ALL";
   pnl: "realized" | "any";
   ticker?: string;
@@ -2620,6 +2634,7 @@ function buildTransactionHistoryPage(
   const buildRealizedPnlBreakdown = createRealizedPnlBreakdownResolver(store.accounting);
   const effectiveType = query.pnl === "realized" ? "SELL" : query.type;
   const filteredTrades = listTradeEvents(store)
+    .filter(trade => matchesPurchaseMethod(trade, query.purchaseMethod))
     .filter((trade) => (effectiveType === "ALL" ? true : trade.type === effectiveType))
     .filter((trade) => (query.pnl === "realized" ? trade.realizedPnlAmount !== undefined && trade.realizedPnlAmount !== null : true))
     .filter((trade) => (query.ticker ? trade.ticker === query.ticker : true))
@@ -2632,7 +2647,7 @@ function buildTransactionHistoryPage(
     compareTransactionsForHistorySort(left, right, accountById, query.sortBy, query.sortOrder));
   const visibleTrades = sortedTrades.slice(query.offset, query.offset + query.limit);
   return {
-    items: visibleTrades.map((trade) => mapTransactionHistoryItem(trade, accountById, buildRealizedPnlBreakdown)),
+    items: visibleTrades.map((trade) => mapTransactionHistoryItem(trade, accountById, buildRealizedPnlBreakdown, query.includePrivateNote === true)),
     total: filteredTrades.length,
     limit: query.limit,
     offset: query.offset,
@@ -4409,9 +4424,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     .strict();
   const userPreferencePatchSchema = z
     .object({
-      dashboardPerformanceRanges: z
-        .union([dashboardPerformanceRangesSchema, z.null()])
-        .optional(),
+      dashboardPerformanceRanges: dashboardPerformanceRangesSchema.nullish(),
       cardOrder: z
         .union([cardOrderSchema, z.null()])
         .optional(),
@@ -5560,6 +5573,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/portfolio/transactions/estimate", async (req) => {
     const body = z.object({
+      ...purchaseAmountsSchema,
       ticker: tickerSchema,
       // KZO-169 (G2): estimate body now requires marketCode so the trade
       // currency derives from the instrument's market_code via currencyFor().
@@ -5570,7 +5584,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       type: z.enum(["BUY", "SELL"]),
       isDayTrade: z.boolean().default(false),
       accountId: userScopedIdSchema,
-    }).parse(req.body);
+    }).refine(validPurchaseAmounts, "Invalid purchase amounts").parse(req.body);
 
     const { contextUserId } = resolveUserId(req, app.oauthConfig?.sessionSecret);
     const feeContext = await app.persistence.loadTransactionFeeContext(contextUserId, body.accountId, body.ticker);
@@ -5607,7 +5621,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         `Trade currency ${tradeCurrency} does not match fee profile commission currency ${commissionCurrency}`,
       );
     }
-    const tradeValueAmount = roundToDecimal(body.quantity * body.unitPrice, 2);
+    const tradeValueAmount = body.type === "BUY" ? resolvePurchaseGross(body).effectiveGrossAmount : roundToDecimal(body.quantity * body.unitPrice, 2);
 
     const fees = body.type === "BUY"
       ? calculateBuyFees(profile, tradeValueAmount, tradeCurrency)
@@ -5620,6 +5634,12 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         });
 
     return {
+      ...(body.type === "BUY" && (body.brokerGrossAmount !== undefined || body.commissionAmount !== undefined || body.taxAmount !== undefined) && resolvePurchaseAmounts({
+        ...body,
+        commissionAmount: body.commissionAmount ?? fees.commissionAmount,
+        taxAmount: body.taxAmount ?? fees.taxAmount,
+        suggestedCommissionAmount: fees.commissionAmount,
+      })),
       commissionAmount: fees.commissionAmount,
       taxAmount: fees.taxAmount,
     };
@@ -6314,6 +6334,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/portfolio/transactions", async (req, reply) => {
     const query = z.object({
+      purchaseMethod: purchaseMethodSchema.optional(),
       ticker: tickerSchema.optional(),
       accountId: userScopedIdSchema.optional(),
       accountIds: z.preprocess(normalizeAccountIdsQueryValue, z.array(userScopedIdSchema).max(50).optional()),
@@ -6322,7 +6343,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     }).parse(req.query);
     return withReadPathTiming(req, reply, "/portfolio/transactions", async (timing) => {
       const { store } = await timing.measure("load_store", "db", () => loadUserStore(app, req));
-      return timing.measure("map_transactions", "app", () => Promise.resolve(buildTransactionHistoryItems(store, query)));
+      return timing.measure("map_transactions", "app", () => Promise.resolve(buildTransactionHistoryItems(store, { ...query, includePrivateNote: !req.authContext?.isSharedContext })));
     });
   });
 
@@ -6330,6 +6351,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const query = z.object({
       type: z.enum(["BUY", "SELL", "ALL"]).default("ALL"),
       pnl: z.enum(["realized", "any"]).default("any"),
+      purchaseMethod: purchaseMethodSchema.optional(),
       ticker: tickerSchema.optional(),
       accountId: z.union([userScopedIdSchema, z.literal("ALL")]).optional(),
       marketCode: z.enum(MARKET_FILTER_CODES).default("ALL"),
@@ -6351,6 +6373,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     return withReadPathTiming(req, reply, "/transactions/history", async (timing) => {
       const { store } = await timing.measure("load_store", "db", () => loadUserStore(app, req));
       return timing.measure("map_transactions_history", "app", () => Promise.resolve(buildTransactionHistoryPage(store, {
+        includePrivateNote: !req.authContext?.isSharedContext,
         ...query,
         accountId: query.accountId === "ALL" ? undefined : query.accountId,
         marketCode: query.marketCode === "ALL" ? undefined : query.marketCode,
@@ -6363,7 +6386,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       const { store } = await timing.measure("load_store", "db", () => loadUserStore(app, req));
       const [recentTransactions, accountOptions, portfolioConfig] = await Promise.all([
         timing.measure("list_recent_transactions", "app", () =>
-          Promise.resolve(buildTransactionHistoryItems(store, { limit: 12 }))),
+          Promise.resolve(buildTransactionHistoryItems(store, { limit: 12, includePrivateNote: !req.authContext?.isSharedContext }))),
         timing.measure("map_account_options", "app", () => Promise.resolve(buildTransactionAccountOptions(store))),
         timing.measure("map_portfolio_config", "app", () => Promise.resolve(buildShellPortfolioConfig(store))),
       ]);
@@ -6760,6 +6783,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     const reportingCurrency = resolveReportingCurrency(await app.persistence.getUserPreferences(userId));
     const resolvedTicker = params.ticker.trim().toUpperCase();
     const { details } = await buildTickerDetails({
+      includePrivateNote: !req.authContext?.isSharedContext,
       persistence: app.persistence,
       store,
       userId,
@@ -6807,6 +6831,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       ? await app.persistence.getTickerFundamentals(resolvedTicker, preferredMarketCode)
       : null;
     const { details, marketCode } = await buildTickerDetails({
+      includePrivateNote: !req.authContext?.isSharedContext,
       persistence: app.persistence,
       store,
       userId,
@@ -6883,6 +6908,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       : null;
 
     const { details, marketCode } = await buildTickerDetails({
+      includePrivateNote: !req.authContext?.isSharedContext,
       persistence: app.persistence,
       store,
       userId,
@@ -8473,7 +8499,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       limit: query.limit,
     });
     return {
-      batches: batches.map((batch) => toTransactionDraftBatchDto(app, batch)),
+      batches: batches.map((batch) => toTransactionDraftBatchDto(app, batch, canReviewDraftEvidence(requestContext.resolvedContext))),
     };
   });
 
@@ -8485,7 +8511,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       requestContext.resolvedContext,
       await app.persistence.getAiTransactionDraftBatch(params.batchId),
     );
-    return await toTransactionDraftDetailDto(app, aggregate);
+    return await toTransactionDraftDetailDto(app, aggregate, requestContext.resolvedContext);
   });
 
   const draftRowPatchSchema = z.object({
@@ -8502,6 +8528,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       tradeDate: isoDateSchema.nullish(),
       tradeTimestamp: isoDateTimeSchema.nullish(),
       bookingSequence: z.number().int().positive().nullish(),
+      settlementDate: isoDateSchema.nullish(),
+      purchaseMethod: purchaseMethodSchema.nullish(),
       isDayTrade: z.boolean().nullish(),
       commissionAmount: bookedChargeFieldSchema("Commission").nullish(),
       taxAmount: bookedChargeFieldSchema("Tax").nullish(),
@@ -8543,7 +8571,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       batchId: params.batchId,
       rowId: params.rowId,
     });
-    return await toTransactionDraftDetailDto(app, updated);
+    return await toTransactionDraftDetailDto(app, updated, requestContext.resolvedContext);
   });
 
   const draftRowIdsBodySchema = z.object({
@@ -8581,7 +8609,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       batchId: params.batchId,
       rowIds: body.rowIds,
     });
-    return await toTransactionDraftDetailDto(app, updated);
+    return await toTransactionDraftDetailDto(app, updated, requestContext.resolvedContext);
   }
 
   app.post("/ai/transaction-drafts/:batchId/exclude", (req) =>
@@ -8626,7 +8654,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       batchId: params.batchId,
       status: updated.batch.status,
     });
-    return await toTransactionDraftDetailDto(app, updated);
+    return await toTransactionDraftDetailDto(app, updated, requestContext.resolvedContext);
   });
 
   app.delete("/ai/transaction-drafts/:batchId", async (req) => {
@@ -8702,7 +8730,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       await app.persistence.getAiTransactionDraftBatch(params.batchId),
     );
     return {
-      ...(await toTransactionDraftDetailDto(app, updated)),
+      ...(await toTransactionDraftDetailDto(app, updated, requestContext.resolvedContext)),
       posting,
     };
   });

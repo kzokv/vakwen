@@ -300,6 +300,63 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
     expect(html).not.toContain('data-testid="tx-market-chip-TW"');
   });
 
+  it("cash purchase: enter broker gross and explicit commission → compare calculated gross and debit", () => {
+    const html = renderToStaticMarkup(
+      <AddTransactionCard
+        value={valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",
+          quantity: 37, unitPrice: 27.05, brokerGrossAmount: 1000, commissionAmount: 1 })}
+        accountOptions={[TWD_ACCOUNT]} pending={false} onChange={() => undefined}
+        onSubmit={async () => undefined} dict={dict} locale="en" framed={false}
+        priceHint={null} showPriceUnavailableHint={false}
+        feeEstimate={{ commissionAmount: 2, taxAmount: 0 }}
+      />,
+    );
+    expect(html).toContain("NT$1,000.85");
+    expect(html).toContain("NT$1,001");
+    expect(html).toContain("Broker gross differs");
+    expect(html).toContain("Commission differs");
+  });
+
+  it("trade entry: switch purchase to sale → retain note and date, clear purchase inputs", () => {
+    let draft = valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330", brokerGrossAmount: 1000 });
+    function Harness() {
+      const [value, update] = useState(draft);
+      return <AddTransactionCard value={value} accountOptions={[TWD_ACCOUNT]} pending={false}
+        onChange={(next) => { draft = next; update(next); }} onSubmit={async () => undefined}
+        dict={dict} locale="en" framed={false} priceHint={null} showPriceUnavailableHint={false} feeEstimate={null} />;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root?.render(<Harness />));
+    act(() => { setInputValue('[data-testid="tx-note"]', "First lot"); });
+    act(() => { setInputValue('[data-testid="tx-settlement-date"]', "2026-05-04"); });
+    function select(selector: string, value: string) {
+      const element = document.querySelector(selector) as HTMLSelectElement;
+      element.value = value;
+      act(() => { element.dispatchEvent(new Event("change", { bubbles: true })); });
+    }
+    select('[data-testid="tx-purchase-method"]', "RECURRING");
+    expect(draft.purchaseMethod).toBe("RECURRING");
+    select('[data-testid="tx-type-select"]', "SELL");
+    expect(draft).toMatchObject({ type: "SELL", settlementDate: "2026-05-04", note: "First lot" });
+    expect(draft.purchaseMethod).toBeUndefined();
+    expect(draft.brokerGrossAmount).toBeUndefined();
+  });
+
+  it("cash purchase: fractional price and four-place fee → preview the same cost as booking", () => {
+    const html = renderToStaticMarkup(
+      <AddTransactionCard
+        value={valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",
+          quantity: 1, unitPrice: 2.675, commissionAmount: 0.0001 })}
+        accountOptions={[TWD_ACCOUNT]} pending={false} onChange={() => undefined}
+        onSubmit={async () => undefined} dict={dict} locale="en" framed={false}
+        priceHint={null} showPriceUnavailableHint={false} feeEstimate={null}
+      />,
+    );
+    expect(html).toContain("NT$2.6701");
+  });
+
   it("renders gross trade value plus BUY cash-out using manual fee overrides ahead of estimates", () => {
     const html = renderToStaticMarkup(
       <AddTransactionCard

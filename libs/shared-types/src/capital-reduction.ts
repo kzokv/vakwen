@@ -241,6 +241,14 @@ export interface CapitalReductionDependentChangeDto {
 }
 
 export interface CapitalReductionTradePreviewDto {
+  calculatedGrossAmount?: number;
+  effectiveGrossAmount?: number;
+  brokerGrossAmount?: number;
+  grossMismatch?: boolean;
+  commissionMismatch?: boolean;
+  bookedCostAmount?: number;
+  commissionAmount?: number;
+  taxAmount?: number;
   previewId: string;
   dependentCapitalReductions: CapitalReductionDependentChangeDto[];
   capitalReductionDependencyDigest: string;

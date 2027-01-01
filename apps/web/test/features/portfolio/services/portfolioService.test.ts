@@ -162,6 +162,11 @@ describe("fetchTransactionHistoryPage", () => {
     vi.mocked(getJson).mockReset();
   });
 
+  it("purchase method: request recurring orders → forward history filter", async () => {
+    await fetchTransactionHistoryPage({ purchaseMethod: "RECURRING" });
+    expect(getJson).toHaveBeenCalledWith("/transactions/history?purchaseMethod=RECURRING");
+  });
+
   it("calls the transaction history endpoint with normalized query params", async () => {
     await fetchTransactionHistoryPage({
       type: "SELL",

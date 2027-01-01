@@ -111,6 +111,7 @@ export interface FeeProfile {
 }
 
 export interface Lot {
+  preserveSubcentCost?: boolean;
   id: string;
   accountId: string;
   ticker: string;

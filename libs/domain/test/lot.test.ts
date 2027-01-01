@@ -260,3 +260,13 @@ describe("weighted-average lot accounting", () => {
     ]);
   });
 });
+
+it("four-place booked charges: average → partial sale → liquidation exhausts exact cost", () => {
+  const buy = applyBuyToLots(
+    [{ ...existingLot, openQuantity: 1, preserveSubcentCost: true, totalCostAmount: 1001.2345 }],
+    { ...nextBuyLot, openQuantity: 1, totalCostAmount: 1000 },
+  );
+  const first = allocateSellLots(buy.updatedLots, 1);
+  expect(first.allocatedCostAmount).toBe(1000.6173);
+  expect(allocateSellLots(first.updatedLots, 1).allocatedCostAmount).toBe(1000.6172);
+});

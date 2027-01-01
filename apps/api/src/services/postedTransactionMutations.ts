@@ -1,6 +1,6 @@
 import { capitalReductionDigest } from "./capitalReductionReplay.js";
 import { createHash, randomUUID } from "node:crypto";
-import { calculateBuyFees, calculateSellFees, roundToDecimal } from "@vakwen/domain";
+import { calculateBuyFees, calculateSellFees, resolvePurchaseGross, resolvePurchaseAmounts, roundToDecimal } from "@vakwen/domain";
 import type {
   MarketCode,
   PostedTransactionMutationConfirmRequestDto,
@@ -229,17 +229,19 @@ function accountRevisionsMatch(
 function settlementAmountForTrade(trade: BookedTradeEvent): number {
   const gross = roundToDecimal(trade.quantity * trade.unitPrice, 2);
   return trade.type === "BUY"
-    ? roundToDecimal(gross + trade.commissionAmount + trade.taxAmount, 2)
+    ? resolvePurchaseAmounts(trade).bookedCostAmount
     : roundToDecimal(gross - trade.commissionAmount - trade.taxAmount, 2);
 }
 
 function bookedCostForTrade(trade: BookedTradeEvent): number | null {
   if (trade.type !== "BUY") return null;
-  return roundToDecimal((trade.quantity * trade.unitPrice) + trade.commissionAmount + trade.taxAmount, 2);
+  return resolvePurchaseAmounts(trade).bookedCostAmount;
 }
 
 function toTradeFacts(trade: BookedTradeEvent, accountName: string): PostedTransactionMutationTransactionFactsDto {
-  const grossTradeValueAmount = roundToDecimal(trade.quantity * trade.unitPrice, 2);
+  const grossTradeValueAmount = trade.type === "BUY"
+    ? resolvePurchaseGross(trade).effectiveGrossAmount
+    : roundToDecimal(trade.quantity * trade.unitPrice, 2);
   return {
     transactionId: trade.id,
     accountId: trade.accountId,
@@ -318,9 +320,9 @@ function cashEffectForFacts(facts: PostedTransactionMutationTransactionFactsDto 
 function buildImpact(before: PostedTransactionMutationTransactionFactsDto | null, after: PostedTransactionMutationTransactionFactsDto | null): PostedTransactionMutationImpactSummaryDto {
   return {
     quantityDelta: roundToDecimal(positionEffectForFacts(after) - positionEffectForFacts(before), 8),
-    costBasisDelta: roundToDecimal((after?.bookedCostAmount ?? 0) - (before?.bookedCostAmount ?? 0), 2),
+    costBasisDelta: roundToDecimal((after?.bookedCostAmount ?? 0) - (before?.bookedCostAmount ?? 0), 4),
     realizedPnlDelta: 0,
-    cashDelta: roundToDecimal(cashEffectForFacts(after) - cashEffectForFacts(before), 2),
+    cashDelta: roundToDecimal(cashEffectForFacts(after) - cashEffectForFacts(before), 4),
     reopenedDividendCount: 0,
     deletedDividendCount: before && !after ? 1 : 0,
   };
@@ -414,6 +416,7 @@ function buildScopeFingerprint(trades: readonly BookedTradeEvent[], scope: Scope
       side: trade.type,
       quantity: trade.quantity,
       unitPrice: trade.unitPrice,
+      brokerGrossAmount: trade.brokerGrossAmount,
       commissionAmount: trade.commissionAmount,
       taxAmount: trade.taxAmount,
       isDayTrade: trade.isDayTrade,
@@ -549,13 +552,13 @@ function buildScopeImpactFromStores(
   const afterDividends = buildScopeDividendImpact(afterStore, scope);
   return {
     quantityDelta: roundToDecimal(positionEffectForFacts(afterFacts) - positionEffectForFacts(beforeFacts), 8),
-    costBasisDelta: roundToDecimal((afterFacts?.bookedCostAmount ?? 0) - (beforeFacts?.bookedCostAmount ?? 0), 2),
+    costBasisDelta: roundToDecimal((afterFacts?.bookedCostAmount ?? 0) - (beforeFacts?.bookedCostAmount ?? 0), 4),
     realizedPnlDelta: roundToDecimal(
       afterTrades.reduce((sum, trade) => sum + (trade.realizedPnlAmount ?? 0), 0)
         - beforeTrades.reduce((sum, trade) => sum + (trade.realizedPnlAmount ?? 0), 0),
       2,
     ),
-    cashDelta: roundToDecimal(cashEffectForFacts(afterFacts) - cashEffectForFacts(beforeFacts), 2),
+    cashDelta: roundToDecimal(cashEffectForFacts(afterFacts) - cashEffectForFacts(beforeFacts), 4),
     reopenedDividendCount: [...afterDividends.openLedgerIds].filter((id) => !beforeDividends.openLedgerIds.has(id)).length,
     deletedDividendCount: [...beforeDividends.ledgerIds].filter((id) => !afterDividends.ledgerIds.has(id)).length,
   };
@@ -577,6 +580,9 @@ function normalizeUpdatePatch(item: PostedTransactionMutationUpdateItemDto, trad
     changedFields.push("unitPrice");
   }
   if (item.patch.side !== undefined && item.patch.side !== trade.type) {
+    if (item.patch.side === "SELL" && (trade.brokerGrossAmount !== undefined || trade.purchaseMethod !== undefined)) {
+      throw routeError(400, "incompatible_purchase_facts", "A sale cannot retain a broker purchase gross or purchase method");
+    }
     patch.side = item.patch.side;
     changedFields.push("side");
   }
@@ -606,7 +612,9 @@ function normalizeUpdatePatch(item: PostedTransactionMutationUpdateItemDto, trad
       const quantity = patch.quantity ?? trade.quantity;
       const unitPrice = patch.price ?? trade.unitPrice;
       const side = patch.side ?? trade.type;
-      const tradeValue = quantity * unitPrice;
+      const tradeValue = side === "BUY"
+        ? resolvePurchaseGross({ quantity, unitPrice, brokerGrossAmount: trade.brokerGrossAmount }).effectiveGrossAmount
+        : quantity * unitPrice;
       const fees = side === "BUY"
         ? calculateBuyFees(trade.feeSnapshot, tradeValue, trade.priceCurrency)
         : calculateSellFees(trade.feeSnapshot, {
@@ -860,9 +868,9 @@ async function simulateMutation(
   }
   const itemSummary = previewItems.reduce<PostedTransactionMutationImpactSummaryDto>((acc, item) => ({
     quantityDelta: roundToDecimal(acc.quantityDelta + item.impacts.quantityDelta, 8),
-    costBasisDelta: roundToDecimal(acc.costBasisDelta + item.impacts.costBasisDelta, 2),
+    costBasisDelta: roundToDecimal(acc.costBasisDelta + item.impacts.costBasisDelta, 4),
     realizedPnlDelta: acc.realizedPnlDelta,
-    cashDelta: roundToDecimal(acc.cashDelta + item.impacts.cashDelta, 2),
+    cashDelta: roundToDecimal(acc.cashDelta + item.impacts.cashDelta, 4),
     reopenedDividendCount: acc.reopenedDividendCount,
     deletedDividendCount: acc.deletedDividendCount,
   }), {

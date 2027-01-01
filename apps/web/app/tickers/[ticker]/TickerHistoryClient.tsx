@@ -159,6 +159,10 @@ function transactionInputsEqual(left: TransactionInput, right: TransactionInput)
     && left.unitPrice === right.unitPrice
     && left.priceCurrency === right.priceCurrency
     && left.tradeDate === right.tradeDate
+    && left.settlementDate === right.settlementDate
+    && left.brokerGrossAmount === right.brokerGrossAmount
+    && left.purchaseMethod === right.purchaseMethod
+    && left.note === right.note
     && left.commissionAmount === right.commissionAmount
     && left.taxAmount === right.taxAmount
     && left.type === right.type

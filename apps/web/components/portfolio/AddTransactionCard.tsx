@@ -13,6 +13,9 @@ import type {
 } from "@vakwen/shared-types";
 import { MARKET_CODES, currencyFor, marketCodeFor } from "@vakwen/shared-types";
 import type { AppDictionary } from "../../lib/i18n";
+import { TradeDateAndMethod } from "../transactions/TradeDateAndMethod";
+import { resolvePurchaseAmounts } from "@vakwen/domain";
+import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { cn, formatCurrencyAmount, formatDateLabel, formatNumber } from "../../lib/utils";
 import { SingleCapabilityContext } from "../../features/portfolio-capabilities/components/SingleCapabilityContext";
 import { TooltipInfo } from "../ui/TooltipInfo";
@@ -318,16 +321,6 @@ export function AddTransactionCard({
     && (isSellAvailabilityLoading || unavailableSellAvailability !== null || hasKnownOversell)
   );
 
-  const submitDisabled =
-    pending ||
-    !value.accountId ||
-    !selectedAccount ||
-    !value.ticker.trim() ||
-    !value.marketCode ||
-    hasInvalidQuantity ||
-    noCompatibleAccount ||
-    sellAvailabilityBlocksSubmit;
-
   function handleChipChange(nextChip: MarketCode) {
     if (instrumentReadOnly) return;
     setExplicitChip(nextChip);
@@ -375,16 +368,41 @@ export function AddTransactionCard({
     && value.ticker.trim().length > 0
     && value.quantity > 0
     && value.unitPrice > 0;
-  const grossTradeValue = roundMoney(value.quantity * value.unitPrice);
+  const copy = tradeCopy(locale);
   const effectiveCommissionAmount = value.commissionAmount ?? feeEstimate?.commissionAmount ?? null;
   const effectiveTaxAmount = value.taxAmount ?? feeEstimate?.taxAmount ?? (value.type === "BUY" ? 0 : null);
+  let purchase = null;
+  if (value.type === "BUY") {
+    try {
+      purchase = resolvePurchaseAmounts({
+        ...value,
+        commissionAmount: effectiveCommissionAmount ?? 0,
+        taxAmount: effectiveTaxAmount ?? 0,
+        suggestedCommissionAmount: feeEstimate?.commissionAmount,
+      });
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+    }
+  }
+  const invalidPurchase = value.type === "BUY" && !purchase;
+  const grossTradeValue = purchase?.calculatedGrossAmount ?? roundMoney(value.quantity * value.unitPrice);
   const settlementAmount = effectiveCommissionAmount !== null && effectiveTaxAmount !== null
-    ? roundMoney(
-        value.type === "BUY"
-          ? grossTradeValue + effectiveCommissionAmount + effectiveTaxAmount
-          : grossTradeValue - effectiveCommissionAmount - effectiveTaxAmount,
-      )
+    ? value.type === "BUY"
+      ? purchase?.bookedCostAmount ?? null
+      : roundMoney(grossTradeValue - effectiveCommissionAmount - effectiveTaxAmount)
     : null;
+
+  const submitDisabled =
+    (value.brokerGrossAmount !== undefined && effectiveCommissionAmount === null) ||
+    pending ||
+    !value.accountId ||
+    !selectedAccount ||
+    !value.ticker.trim() ||
+    !value.marketCode ||
+    hasInvalidQuantity ||
+    invalidPurchase ||
+    noCompatibleAccount ||
+    sellAvailabilityBlocksSubmit;
 
   const content = (
     <>
@@ -510,7 +528,7 @@ export function AddTransactionCard({
           </span>
           <select
             value={value.type}
-            onChange={(event) => setField("type", event.target.value as "BUY" | "SELL")}
+            onChange={(event) => onChange({ ...value, type: event.target.value as "BUY" | "SELL", brokerGrossAmount: undefined, purchaseMethod: undefined })}
             className={fieldClassName}
             data-testid="tx-type-select"
           >
@@ -704,7 +722,30 @@ export function AddTransactionCard({
             <option value="yes">{dict.transactions.dayTradeYes}</option>
           </select>
         </label>
+        <TradeDateAndMethod locale={locale} isBuy={value.type === "BUY"}
+          settlementDate={value.settlementDate} purchaseMethod={value.purchaseMethod}
+          onDate={(date) => setField("settlementDate", date || undefined)}
+          onMethod={(method) => setField("purchaseMethod", method)} />
+        <label className="min-w-0 space-y-2 text-sm sm:col-span-2">
+          <span>{copy.note}</span>
+          <input className={fieldClassName} maxLength={1000} data-testid="tx-note"
+            value={value.note ?? ""} onChange={(event) => setField("note", event.target.value || undefined)} />
+        </label>
       </div>
+
+      {value.type === "BUY" && (
+        <label className="mt-4 block space-y-2 text-sm">
+          <span>{copy.brokerGross} ({value.priceCurrency})</span>
+          <input type="number" min="0.0001" step="0.0001" className={fieldClassName}
+            value={value.brokerGrossAmount ?? ""} data-testid="broker-gross-input"
+            onChange={(event) => setField("brokerGrossAmount", parseOptionalNumber(event.target.value))} />
+          {purchase?.grossMismatch && (
+            <span role="status" className="block text-xs text-amber-700">{copy.grossWarning}</span>
+          )}
+        </label>
+      )}
+
+      {invalidPurchase && <p role="alert" className="text-sm text-rose-600">{copy.invalidAmounts}</p>}
 
       {feeTuplelComplete ? (
         <div className="mt-6 grid gap-4 sm:grid-cols-2">
@@ -715,7 +756,7 @@ export function AddTransactionCard({
                 {feeEstimate
                   ? dict.transactions.estimatedLabel.replace(
                       "{amount}",
-                      formatCurrencyAmount(feeEstimate.commissionAmount, value.priceCurrency, locale),
+                      formatCurrencyAmount(feeEstimate.commissionAmount, value.priceCurrency, locale, 4),
                     )
                   : dict.transactions.estimatedUnavailable}
               </p>
@@ -739,6 +780,9 @@ export function AddTransactionCard({
               placeholder={dict.transactions.overrideAmountPlaceholder}
               data-testid="commission-override-input"
             />
+            {purchase?.commissionMismatch && (
+              <p role="status" className="text-xs text-amber-700">{copy.commissionWarning}</p>
+            )}
           </section>
 
           {value.type === "SELL" ? (
@@ -749,7 +793,7 @@ export function AddTransactionCard({
                   {feeEstimate
                     ? dict.transactions.estimatedLabel.replace(
                         "{amount}",
-                        formatCurrencyAmount(feeEstimate.taxAmount, value.priceCurrency, locale),
+                        formatCurrencyAmount(feeEstimate.taxAmount, value.priceCurrency, locale, 4),
                       )
                     : dict.transactions.estimatedUnavailable}
                 </p>
@@ -782,7 +826,7 @@ export function AddTransactionCard({
         <section className="space-y-2 px-1 py-1" data-testid="gross-trade-value-section">
           <p className="text-[11px] uppercase tracking-[0.18em] text-muted-foreground">{dict.transactions.grossTradeValueLabel}</p>
           <p className="text-base font-semibold text-foreground" data-testid="gross-trade-value-amount">
-            {formatCurrencyAmount(grossTradeValue, value.priceCurrency, locale)}
+            {formatCurrencyAmount(grossTradeValue, value.priceCurrency, locale, 4)}
           </p>
         </section>
         <section className="space-y-2 px-1 py-1" data-testid="settlement-value-section">
@@ -792,7 +836,7 @@ export function AddTransactionCard({
           <p className="text-base font-semibold text-foreground" data-testid="settlement-value-amount">
             {settlementAmount === null
               ? dict.transactions.estimatedUnavailable
-              : formatCurrencyAmount(settlementAmount, value.priceCurrency, locale)}
+              : formatCurrencyAmount(settlementAmount, value.priceCurrency, locale, 4)}
           </p>
           {settlementAmount === null ? (
             <p className="text-xs text-amber-700" data-testid="settlement-value-unavailable">

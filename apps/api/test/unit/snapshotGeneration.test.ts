@@ -75,6 +75,20 @@ afterEach(async () => {
 });
 
 describe("generateHoldingSnapshots", () => {
+  it("broker gross: generate snapshots → retain basis and realize profit on sale", async () => {
+    const store = await persistence.loadStore("user-1");
+    store.accounting.facts.tradeEvents.push(
+      makeTrade({ quantity: 37, unitPrice: 27.05, brokerGrossAmount: 1000, commissionAmount: 1.2345 }),
+      makeTrade({ tradeDate: "2025-01-03", type: "SELL", quantity: 37, unitPrice: 30, commissionAmount: 1 }),
+    );
+    await persistence.saveStore(store);
+    persistence._seedDailyBars([makeBar("2330", "2025-01-02", 29), makeBar("2330", "2025-01-03", 30)]);
+    await generateHoldingSnapshots("user-1", persistence);
+    const rows = await persistence.getHoldingSnapshotsForTicker("user-1", "acc-1", "2330", "2025-01-02", "2025-01-03");
+    expect(rows[0].costBasis).toBe(1001.2345);
+    expect(rows[1].cumulativeRealizedPnl).toBe(107.77);
+  });
+
   it("buy → hold: generates snapshot rows on trading days", async () => {
     const store = await persistence.loadStore("user-1");
     store.accounting.facts.tradeEvents.push(

@@ -2,6 +2,8 @@ import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } f
 import { calculateCashCapitalReduction } from "@vakwen/domain";
 import {
   applyBuyToLots,
+  purchaseLotAmounts,
+  resolvePurchaseGross,
   allocateSellLots,
   calculateBuyFees,
   calculateSellFees,
@@ -68,6 +70,10 @@ export function assertTradeMarketMatchesAccount(
 }
 
 export interface CreateTransactionInput {
+  brokerGrossAmount?: number;
+  purchaseMethod?: import("@vakwen/shared-types").PurchaseMethod;
+  settlementDate?: string;
+  note?: string;
   id: string;
   accountId: string;
   ticker: string;
@@ -131,7 +137,13 @@ export function buildTransactionRecord(
     throw routeError(400, "currency_mismatch", "Trade currency must match fee profile commission currency");
   }
 
-  const tradeValueAmount = roundToDecimal(input.quantity * input.unitPrice, 2);
+  if (input.brokerGrossAmount !== undefined && (input.type !== "BUY" || input.brokerGrossAmount <= 0)) {
+    throw routeError(400, "invalid_broker_gross", "Broker gross must be positive and is only supported for purchases");
+  }
+  assertBookedCharge(input.brokerGrossAmount, "Broker gross");
+  const tradeValueAmount = input.type === "BUY"
+    ? resolvePurchaseGross(input).effectiveGrossAmount
+    : roundToDecimal(input.quantity * input.unitPrice, 2);
   assertTradeTimestampMatchesTradeDate(input.tradeDate, input.tradeTimestamp);
   assertBookedCharge(input.commissionAmount, "Commission");
   assertBookedCharge(input.taxAmount, "Tax");
@@ -159,11 +171,15 @@ export function buildTransactionRecord(
     type: input.type,
     quantity: input.quantity,
     unitPrice: input.unitPrice,
+    ...(input.brokerGrossAmount !== undefined && { brokerGrossAmount: input.brokerGrossAmount }),
     priceCurrency: input.priceCurrency,
     tradeDate: input.tradeDate,
     tradeTimestamp: normalizeExecutableAccountingTimestamp(input.tradeTimestamp ?? `${input.tradeDate}T00:00:00.000Z`),
     commissionAmount,
     taxAmount,
+    ...(input.purchaseMethod && { purchaseMethod: input.purchaseMethod }),
+    ...(input.settlementDate && { settlementDate: input.settlementDate }),
+    ...(input.note && { note: input.note }),
     isDayTrade: input.isDayTrade,
     feeSnapshot: { ...profile },
     bookingSequence,
@@ -192,7 +208,7 @@ function applyToLots(store: Store, tx: Transaction): void {
       accountId: tx.accountId,
       ticker: tx.ticker,
       openQuantity: tx.quantity,
-      totalCostAmount: roundToDecimal(tx.unitPrice * tx.quantity, 2) + tx.commissionAmount + tx.taxAmount,
+      ...purchaseLotAmounts(tx),
       costCurrency: tx.priceCurrency,
       openedAt: tx.tradeDate,
       openedSequence: tx.bookingSequence,
@@ -363,7 +379,7 @@ function buildLotsBeforePositionAction(store: Store, input: PositionActionInput)
         accountId: trade.accountId,
         ticker: trade.ticker,
         openQuantity: trade.quantity,
-        totalCostAmount: roundToDecimal(trade.unitPrice * trade.quantity, 2) + trade.commissionAmount + trade.taxAmount,
+        ...purchaseLotAmounts(trade),
         costCurrency: trade.priceCurrency,
         openedAt: trade.tradeDate,
         openedSequence: trade.bookingSequence ?? 1,

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   allocateSellLots,
   applyBuyToLots,
+  purchaseLotAmounts,
   calculateDividendCashReconciliation,
   derivePortfolioCapabilities,
   resolveDividendStockEntitlement,
@@ -2557,6 +2558,8 @@ export class MemoryPersistence implements Persistence {
       tradeDate: input.tradeDate ?? null,
       tradeTimestamp: input.tradeTimestamp ? normalizeExecutableAccountingTimestamp(input.tradeTimestamp) : null,
       bookingSequence: input.bookingSequence ?? null,
+      settlementDate: input.settlementDate ?? null,
+      purchaseMethod: input.purchaseMethod ?? null,
       isDayTrade: input.isDayTrade ?? null,
       commissionAmount: input.commissionAmount ?? null,
       taxAmount: input.taxAmount ?? null,
@@ -5846,6 +5849,7 @@ export class MemoryPersistence implements Persistence {
         type: t.type as "BUY" | "SELL",
         quantity: t.quantity,
         unitPrice: t.unitPrice,
+        brokerGrossAmount: t.brokerGrossAmount,
         tradeDate: t.tradeDate,
         tradeTimestamp: t.tradeTimestamp,
         bookingSequence: t.bookingSequence,
@@ -11413,9 +11417,7 @@ function deriveGeneratedDividendReviewEligibleQuantity(
           accountId: entry.trade.accountId,
           ticker: entry.trade.ticker,
           openQuantity: entry.trade.quantity,
-          totalCostAmount: roundToDecimal(entry.trade.unitPrice * entry.trade.quantity, 2)
-            + entry.trade.commissionAmount
-            + entry.trade.taxAmount,
+          ...purchaseLotAmounts(entry.trade),
           costCurrency: entry.trade.priceCurrency,
           openedAt: entry.trade.tradeDate,
           openedSequence: entry.trade.bookingSequence ?? 1,

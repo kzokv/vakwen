@@ -1,9 +1,45 @@
 import { describe, expect, it } from "vitest";
 import { buildRealizedPnlBreakdown } from "../../src/services/realizedPnlBreakdown.js";
+import { createTransaction, listHoldings } from "../../src/services/portfolio.js";
 import { createDefaultFeeProfile, createStore } from "../../src/services/store.js";
 
 describe("buildRealizedPnlBreakdown", () => {
-  it("reports exact and rounded weighted-average cost separately", () => {
+  it("legacy buys: two fractional commissions → normalize at the weighted-average boundary", () => {
+    const store = createStore();
+    for (const day of ["01", "02"]) {
+      createTransaction(store, store.userId, {
+        accountId: "acc-1", ticker: "2330", marketCode: "TW", priceCurrency: "TWD",
+        quantity: 1, taxAmount: 0, isDayTrade: false, id: day, type: "BUY",
+        tradeDate: `2026-01-${day}`, unitPrice: 10, commissionAmount: 0.004,
+      });
+    }
+    expect(listHoldings(store, store.userId)[0].costBasisAmount).toBe(20.01);
+  });
+
+  it("broker gross: four-place charges → preserve basis in holdings and sale breakdown", () => {
+    const store = createStore();
+    const base = {
+      accountId: "acc-1", ticker: "2330", marketCode: "TW" as const, priceCurrency: "TWD",
+      quantity: 37, taxAmount: 0, isDayTrade: false,
+    };
+    createTransaction(store, store.userId, {
+      ...base, id: "buy", type: "BUY", tradeDate: "2026-01-01", unitPrice: 27.05,
+      brokerGrossAmount: 1000, commissionAmount: 1.2345,
+    });
+    expect(listHoldings(store, store.userId)[0].costBasisAmount).toBe(1001.2345);
+    expect(store.accounting.facts.cashLedgerEntries[0].amount).toBe(-1001.2345);
+    const sale = createTransaction(store, store.userId, {
+      ...base, id: "sell", type: "SELL", tradeDate: "2026-01-02", unitPrice: 30, commissionAmount: 1,
+    });
+    expect(buildRealizedPnlBreakdown(store.accounting, sale)).toMatchObject({
+      preSaleOpenCostAmount: 1001.2345, allocatedCostAmount: 1001.2345, realizedPnlAmount: 107.77,
+    });
+  });
+
+  it.each([
+    { unitPrice: 33.333333, brokerGrossAmount: undefined },
+    { unitPrice: 33.35, brokerGrossAmount: 100 },
+  ])("weighted-average sale: price $unitPrice, broker gross $brokerGrossAmount → separate exact and rounded basis", ({ unitPrice, brokerGrossAmount }) => {
     const store = createStore();
     const feeProfile = createDefaultFeeProfile("acc-1", "TWD", "fp-test");
     store.feeProfiles = [feeProfile];
@@ -18,7 +54,8 @@ describe("buildRealizedPnlBreakdown", () => {
         instrumentType: "STOCK",
         type: "BUY",
         quantity: 3,
-        unitPrice: 33.333333,
+        unitPrice,
+        brokerGrossAmount,
         priceCurrency: "TWD",
         tradeDate: "2026-01-01",
         commissionAmount: 0,

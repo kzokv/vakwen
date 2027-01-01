@@ -16,6 +16,7 @@
 - [Backend, DB & API](001-architecture/backend-db-api.md) — Postgres schema, ER diagram, API routes, persistence write paths
 - [Web Frontend](001-architecture/web-frontend.md) — component layering, auth middleware, session resolution
 - [Canonical Accounting Model](001-architecture/canonical-accounting-model.md) — entities, terminology, invariants
+- [Reward points purchases](001-architecture/reward-points-purchases.md) — v1 implementation plan, migration, acceptance tests and rollout
 - [Glossary](001-architecture/glossary.md) — domain terms, project conventions, system concepts
 
 ## Operations (`002-operations/`)
@@ -29,6 +30,7 @@
 ## ADRs (`003-adr/`)
 
 - [Commission Discount Percent-Off Locale Semantics](003-adr/adr-commission-discount-percent-off-locale-semantics.md)
+- [Redeemed points count as non-cash contributions](003-adr/0005-redeemed-points-as-non-cash-contributions.md)
 
 ## Notes (`004-notes/`) — frozen snapshots
 

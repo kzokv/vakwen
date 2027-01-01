@@ -6,14 +6,14 @@ export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
 
-export function formatCurrencyAmount(value: number, currency: CurrencyCode, locale: LocaleCode): string {
+export function formatCurrencyAmount(value: number, currency: CurrencyCode, locale: LocaleCode, maximumFractionDigits = 2): string {
   const intlLocale = locale === "zh-TW" ? "zh-TW" : "en-US";
   const hasDecimals = value % 1 !== 0;
   return new Intl.NumberFormat(intlLocale, {
     style: "currency",
     currency,
     minimumFractionDigits: hasDecimals ? 2 : 0,
-    maximumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: hasDecimals ? maximumFractionDigits : 0,
   }).format(value);
 }
 

@@ -21,6 +21,7 @@ vi.mock("../../../hooks/useEventStream", () => ({
   useEventStream: vi.fn(),
 }));
 
+import { updateDraftRow } from "../../../features/ai-inbox/service";
 import { AiInboxPanel } from "../../../components/transactions/AiInboxPanel";
 import { buildMockTransactionDraftWidgetData } from "../../../components/chatgpt/mockTransactionDraftWidgetData";
 
@@ -72,6 +73,27 @@ describe("AiInboxPanel", () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+  });
+
+  it("inbox: edit a purchase method → retain the row note and settlement date", async () => {
+    const widget = buildMockTransactionDraftWidgetData();
+    const row = { ...widget.rows[0], note: "First lot", settlementDate: "2026-01-08", purchaseMethod: "RECURRING" };
+    mockFetchDraftBatch.mockResolvedValue({ ...widget, rows: [row] });
+    await act(async () => root.render(<AiInboxPanel locale="en" />));
+    await flushEffects();
+    expect(container.textContent).toContain("First lot");
+    expect(container.textContent).toContain("Recurring");
+    const click = async (label: string) => {
+      const button = Array.from(container.querySelectorAll("button")).find((entry) => entry.textContent?.includes(label));
+      await act(async () => { button!.click(); });
+    };
+    await click("Edit row");
+    const method = container.querySelector('[data-testid="tx-purchase-method"]') as HTMLSelectElement;
+    method.value = "ONE_TIME";
+    act(() => { method.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("Save row");
+    expect(updateDraftRow).toHaveBeenCalledWith(widget.batch.id, row.id, row.version,
+      expect.objectContaining({ purchaseMethod: "ONE_TIME", settlementDate: "2026-01-08", note: "First lot" }));
   });
 
   it("surfaces connector provenance and deep-link handoff details for mcp batches", async () => {

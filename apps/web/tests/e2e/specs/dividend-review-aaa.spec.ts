@@ -427,6 +427,8 @@ test.describe("dividend review — filter auto-apply", () => {
     await dividendReview.actions.navigateToReview();
     await dividendReview.assert.pageLoaded();
     await dividendReview.actions.clickPreset("custom");
+    await dividendReview.assert.dateFromHasValue("");
+    await dividendReview.assert.dateToHasValue("");
     await dividendReview.actions.fillDateFrom(`${new Date().getUTCFullYear()}-01-01`);
     await dividendReview.actions.fillDateTo(`${new Date().getUTCFullYear()}-01-31`);
     await dividendReview.actions.blurDateInputs();
@@ -455,6 +457,8 @@ test.describe("dividend review — filter auto-apply", () => {
     await dividendReview.actions.navigateToReview();
     await dividendReview.assert.pageLoaded();
     await dividendReview.actions.clickPreset("custom");
+    await dividendReview.assert.dateFromHasValue("");
+    await dividendReview.assert.dateToHasValue("");
     await dividendReview.actions.fillDateFrom(yearStart());
     await dividendReview.actions.clearDateTo();
 
@@ -531,6 +535,9 @@ test.describe("dividend review — filter auto-apply", () => {
 // ─── Group 2: Chart interactions ────────────────────────────────────────────
 
 test.describe("dividend review — chart interactions", () => {
+  const chartRange = () =>
+    `preset=custom&fromPaymentDate=${isoDateForMonth(1, -2)}&toPaymentDate=${isoDateForMonth(28)}`;
+
   test("accumulated tab: click → area chart renders, no bar chart", async ({
     dividendReview,
   }) => {
@@ -558,7 +565,7 @@ test.describe("dividend review — chart interactions", () => {
     });
 
     // ACT
-    await dividendReview.actions.navigateToReview();
+    await dividendReview.actions.navigateToReviewWithParams(chartRange());
     await dividendReview.assert.pageLoaded();
     await dividendReview.actions.clickChartTab("accumulated");
 
@@ -616,7 +623,7 @@ test.describe("dividend review — chart interactions", () => {
       receivedCashAmount: 135,
     });
 
-    await dividendReview.actions.navigateToReview();
+    await dividendReview.actions.navigateToReviewWithParams(chartRange());
     await dividendReview.assert.pageLoaded();
     await dividendReview.assert.chartContainerIsVisible();
 
@@ -1351,6 +1358,7 @@ test.describe("dividend review — server seed and lazy drawer", () => {
         await dividendReview.actions.selectMobileSortField("ticker");
         await dividendReview.actions.selectMobileSortDirection("asc");
       } else await dividendReview.actions.clickColumnHeader("ticker");
+      await dividendReview.assert.locatorIsVisible(page.getByTestId(`review-row-${ledger.id}`));
       const ids = await dividendReview.assert.orderedRowIds();
       await dividendReview.actions.clickRow(ledger.id);
       await dividendReview.assert.drawerLoadingIsVisible();
@@ -1388,6 +1396,7 @@ test.describe("dividend review — server seed and lazy drawer", () => {
         await dividendReview.actions.selectMobileSortField("ticker");
         await dividendReview.actions.selectMobileSortDirection("asc");
       } else await dividendReview.actions.clickColumnHeader("ticker");
+      await dividendReview.assert.locatorIsVisible(page.getByTestId(`review-row-${ledger.id}`));
       const ids = await dividendReview.assert.orderedRowIds();
       await dividendReview.actions.clickRow(ledger.id);
       await dividendReview.assert.drawerErrorIsVisible();

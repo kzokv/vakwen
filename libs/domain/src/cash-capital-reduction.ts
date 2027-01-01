@@ -1,3 +1,4 @@
+import { lotCostPrecision } from "./lot.js";
 import type { Lot } from "./types.js";
 
 export interface CashCapitalReductionInput {
@@ -105,6 +106,13 @@ function cents(amount: number): bigint {
   if (Math.abs(Number(value.n) / Number(value.d) - amount) > 1e-8) throw new Error("Currency amount must have at most two decimal places");
   return value.n * 100n / value.d;
 }
+function costUnits(amount: number, unitsPerCent: bigint): bigint {
+  if (unitsPerCent === 1n) return cents(amount);
+  if (!Number.isFinite(amount) || amount < 0 || Number(amount.toFixed(4)) !== amount) {
+    throw new Error("Cost must be nonnegative with at most four decimal places");
+  }
+  return BigInt(amount.toFixed(4).replace(".", ""));
+}
 function money(value: bigint): number { return safeNumber(value) / 100; }
 function lotOrder(a: Lot, b: Lot): number {
   return a.openedAt.localeCompare(b.openedAt) || (a.openedSequence ?? 0) - (b.openedSequence ?? 0) || a.id.localeCompare(b.id);
@@ -154,20 +162,28 @@ export function calculateCashCapitalReduction(input: CashCapitalReductionInput):
     if (!sharesLeft) break;
     row.amount += 1n; sharesLeft -= 1n;
   }
-  const oldCosts = lots.map((lot) => cents(lot.totalCostAmount));
+  // Allocate repayments in cents even when the retained basis needs finer units.
+  const unitsPerCent = lotCostPrecision(lots) === 4 ? 100n : 1n;
+  const costAmount = (units: bigint) => safeNumber(units) / Number(100n * unitsPerCent);
+  const oldCosts = lots.map((lot) => costUnits(lot.totalCostAmount, unitsPerCent));
   const oldCost = oldCosts.reduce((a, b) => a + b, 0n);
   // Published TWD payout rounds once to whole dollars at account scope.
   const gross = rounded(multiply({ n: oldQuantity, d: 1n }, decimal(input.repaymentPerOldShare)), input.payoutRounding) * 100n;
-  if (gross > oldCost) throw new Error("Gross repayment exceeds remaining acquisition cost");
+  if (gross * unitsPerCent > oldCost) throw new Error("Gross repayment exceeds remaining acquisition cost");
   const repayments = allocate(gross, quantities);
-  if (repayments.some((amount, index) => amount > oldCosts[index])) throw new Error("Repayment allocated to a lot exceeds its remaining cost");
-  const remaining = oldCost - gross;
+  if (repayments.some((amount, index) => amount * unitsPerCent > oldCosts[index])) throw new Error("Repayment allocated to a lot exceeds its remaining cost");
+  const remaining = oldCost - gross * unitsPerCent;
   const [wholeCost, fractionalCost] = allocate(remaining, [whole * theoretical.d, fractional.n]);
   const retainedCosts = allocate(wholeCost, shareRows.map((row) => row.amount));
-  const next = lots.map((lot, index) => ({ ...lot, openQuantity: safeNumber(shareRows[index].amount), totalCostAmount: money(retainedCosts[index]) }));
+  const next = lots.map((lot, index) => ({
+    ...lot,
+    openQuantity: safeNumber(shareRows[index].amount),
+    totalCostAmount: costAmount(retainedCosts[index]),
+    ...(unitsPerCent === 100n && shareRows[index].amount > 0n && { preserveSubcentCost: true }),
+  }));
   return {
     theoreticalQuantity: exactString(theoretical), wholeQuantity: safeNumber(whole), fractionalQuantity: exactString(fractional),
-    grossRepaymentAmount: money(gross), remainingCostAmount: money(remaining), wholeCostAmount: money(wholeCost), fractionalCostAmount: money(fractionalCost),
+    grossRepaymentAmount: money(gross), remainingCostAmount: costAmount(remaining), wholeCostAmount: costAmount(wholeCost), fractionalCostAmount: costAmount(fractionalCost),
     estimatedFractionAmount: !fractional.n ? 0 : input.fractionReferencePrice === undefined ? null : safeNumber(rounded(multiply(fractional, decimal(input.fractionReferencePrice)), "FLOOR")),
     lots: input.lots.map((lot) => next.find((row) => row.id === lot.id) ?? { ...lot }),
     allocations: lots.map((lot, index) => ({ lotId: lot.id, oldQuantity: lot.openQuantity, oldCostAmount: lot.totalCostAmount, wholeQuantity: next[index].openQuantity, repaymentAmount: money(repayments[index]), wholeCostAmount: next[index].totalCostAmount })),
@@ -195,7 +211,7 @@ export function calculateCapitalReductionSettlement(conversion: CashCapitalReduc
   }
   const outstanding = cents(conversion.grossRepaymentAmount) - settled;
   if (outstanding < 0n) throw new Error("Repayment settlement exceeds outstanding receivable");
-  let fractionalRealized = 0n; let outstandingFractionFee = 0n; let outstandingFractionProceeds = 0n;
+  let fractionalRealized = 0; let outstandingFractionFee = 0n; let outstandingFractionProceeds = 0n;
   const fraction = input.fractionSettlement;
   if (fraction) {
     if (conversion.fractionalQuantity === "0") throw new Error("No fractional entitlement to settle");
@@ -209,7 +225,9 @@ export function calculateCapitalReductionSettlement(conversion: CashCapitalReduc
       if (dated[index+1]?.occurredDate===component.occurredDate) continue;
       if (offset>proceeds || offset>expense || deposit+offset>proceeds || offset+paid>expense) throw new Error("Fraction settlement timeline exceeds supported proceeds or fee balance");
     }
-    fractionalRealized = proceeds - cents(conversion.fractionalCostAmount);
+    const cost = conversion.fractionalCostAmount;
+    const unitsPerCent = Number(cost.toFixed(2)) === cost ? 1n : 100n;
+    fractionalRealized = safeNumber(proceeds * unitsPerCent - costUnits(cost, unitsPerCent)) / Number(100n * unitsPerCent);
     outstandingFractionFee = expense - offset - paid;
     outstandingFractionProceeds = proceeds - offset - deposit;
     cash += deposit - paid; fee += expense;
@@ -217,7 +235,7 @@ export function calculateCapitalReductionSettlement(conversion: CashCapitalReduc
   if (!fraction && input.fractionAdjustments?.length) throw new Error("Fraction adjustment requires confirmed gross settlement");
   return {
     outstandingRepaymentAmount: money(outstanding), cashAmount: money(cash), feeAmount: money(fee),
-    fractionalRealizedAmount: money(fractionalRealized), outstandingFractionFeeAmount: money(outstandingFractionFee), outstandingFractionProceedsAmount: money(outstandingFractionProceeds),
+    fractionalRealizedAmount: fractionalRealized, outstandingFractionFeeAmount: money(outstandingFractionFee), outstandingFractionProceedsAmount: money(outstandingFractionProceeds),
     fractionalStatus: fraction ? "SETTLED" as const : conversion.fractionalQuantity === "0" ? "NONE" as const : "PENDING" as const,
     reconciled: outstanding === 0n && (conversion.fractionalQuantity === "0" || !!fraction) && outstandingFractionFee === 0n && outstandingFractionProceeds === 0n,
   };

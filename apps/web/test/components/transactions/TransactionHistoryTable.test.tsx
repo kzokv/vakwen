@@ -63,6 +63,21 @@ describe("TransactionHistoryTable", () => {
     container.remove();
   });
 
+  it.each([
+    [false, "en", "Recurring", "Booked cost"],
+    [true, "zh-TW", "定期定額", "取得成本"],
+  ] as const)("transaction history: mobile=%s → read %s purchase details", (mobile, locale, method, cost) => {
+    isSmallScreenValue.value = mobile;
+    act(() => root.render(<TransactionHistoryTable
+      dict={getDictionary(locale)} locale={locale} mode="full"
+      items={[{ ...item, type: "BUY", purchaseMethod: "RECURRING", note: "First lot",
+        settlementDate: "2026-06-03", brokerGrossAmount: 1000, bookedCostAmount: 1001 }]}
+    />));
+    for (const text of [method, cost, "First lot", "2026-06-03", "1,001"]) {
+      expect(container.textContent).toContain(text);
+    }
+  });
+
   it("renders compact mode without the extra full-history columns", () => {
     act(() => {
       root.render(

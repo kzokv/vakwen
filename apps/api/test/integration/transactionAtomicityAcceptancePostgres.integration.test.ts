@@ -22,6 +22,7 @@ import { createTransaction } from "../../src/services/portfolio.js";
 import { capitalReductionInput, confirmation, postCapitalReduction, seedCapitalReductionHolding } from "../helpers/capitalReductionFixtures.js";
 import { loadMigrationManifest } from "../../src/persistence/migrationManifest.js";
 import {
+  verifyBrokerGrossReplay,
   verifyBackdatedSellReplayCommit,
   verifyDecreasingActionSellRace,
   verifyIncreasingActionSellRace,
@@ -92,6 +93,10 @@ describePostgres("transaction atomicity acceptance (Postgres)", () => {
 
   afterEach(async () => {
     if (app) await app.close();
+  });
+
+  it("cash purchase: broker gross → reload → replay → sale preserves cost and legacy debit", async () => {
+    await verifyBrokerGrossReplay(app);
   });
 
   it("serializes a quantity-increasing position action before a competing SELL", async () => {

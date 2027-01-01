@@ -208,6 +208,7 @@ export function upsertDividendLedgerEntry(store: Store, dividendLedgerEntry: Div
 export function rebuildHoldingProjection(store: Store): HoldingProjection[] {
   const keyMap = new Map<string, HoldingProjection>();
 
+  const subcentPositions = new Set<string>();
   for (const lot of store.accounting.projections.lots) {
     if (lot.openQuantity <= 0) continue;
     const key = `${lot.accountId}:${lot.ticker}`;
@@ -219,13 +220,14 @@ export function rebuildHoldingProjection(store: Store): HoldingProjection[] {
       currency: lot.costCurrency,
     };
     current.quantity += lot.openQuantity;
+    if (lot.preserveSubcentCost) subcentPositions.add(key);
     current.costBasisAmount += lot.totalCostAmount;
     keyMap.set(key, current);
   }
 
-  store.accounting.projections.holdings = [...keyMap.values()].map((holding) => ({
+  store.accounting.projections.holdings = [...keyMap].map(([key, holding]) => ({
     ...holding,
-    costBasisAmount: roundToDecimal(holding.costBasisAmount, 2),
+    costBasisAmount: roundToDecimal(holding.costBasisAmount, subcentPositions.has(key) ? 4 : 2),
   }));
   return store.accounting.projections.holdings;
 }

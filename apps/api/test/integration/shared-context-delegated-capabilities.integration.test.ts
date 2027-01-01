@@ -151,6 +151,28 @@ describe("shared-context delegated capabilities", () => {
     await replayPositionHistory(app.persistence, "user-1", "acc-1", "2330", { marketCode: "TW" });
   }
 
+  it("[shared history]: delegated reader → purchase context without the owner's note", async () => {
+    const { viewerUserId } = await createViewerShare(["portfolio:mcp_read"]);
+    const created = await app.inject({
+      method: "POST", url: "/portfolio/transactions",
+      headers: { "x-user-id": "user-1", "idempotency-key": "note-owner" },
+      payload: {
+        accountId: "acc-1", ticker: "2330", marketCode: "TW", quantity: 1, unitPrice: 100,
+        tradeDate: "2026-01-02", type: "BUY", note: "Private order", purchaseMethod: "ONE_TIME",
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    for (const url of ["/transactions/history", "/portfolio/transactions", "/transactions/primary"]) {
+      const history = await app.inject({
+        method: "GET", url,
+        headers: { "x-user-id": viewerUserId, "x-user-role": "viewer", "x-context-user-id": "user-1" },
+      });
+      expect(history.statusCode).toBe(200);
+      expect(history.body).toContain("ONE_TIME");
+      expect(history.body).not.toContain("Private order");
+    }
+  });
+
   it("[shared transaction write]: viewer with transaction:write can create and patch owner transaction", async () => {
     const { viewerUserId } = await createViewerShare(["portfolio:mcp_read", "transaction:write"]);
     const commitMutation = vi.spyOn(app.persistence, "commitPostedTransactionMutation");

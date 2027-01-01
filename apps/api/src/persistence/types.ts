@@ -890,6 +890,8 @@ export interface AiTransactionDraftRowRecord {
   tradeDate: string | null;
   tradeTimestamp: string | null;
   bookingSequence: number | null;
+  settlementDate?: string | null;
+  purchaseMethod?: import("@vakwen/shared-types").PurchaseMethod | null;
   isDayTrade: boolean | null;
   commissionAmount: number | null;
   taxAmount: number | null;
@@ -926,6 +928,8 @@ export interface SaveAiTransactionDraftRowInput {
   tradeDate?: string | null;
   tradeTimestamp?: string | null;
   bookingSequence?: number | null;
+  settlementDate?: string | null;
+  purchaseMethod?: import("@vakwen/shared-types").PurchaseMethod | null;
   isDayTrade?: boolean | null;
   commissionAmount?: number | null;
   taxAmount?: number | null;
@@ -2704,6 +2708,7 @@ export interface SnapshotDividendInput {
  * walker does not need.
  */
 export interface SnapshotTradeInput {
+  brokerGrossAmount?: number;
   id: string;
   accountId: string;
   ticker: string;

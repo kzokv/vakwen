@@ -29,7 +29,7 @@ import { capitalReductionEffectsAtDate, capitalReductionGenerationStates } from 
  *   - `"missing"`  — every contributing row's pair failed.
  */
 
-import { resolveRangeBounds, roundToDecimal } from "@vakwen/domain";
+import { resolveRangeBounds, resolvePurchaseAmounts, roundToDecimal } from "@vakwen/domain";
 import type { QuoteSnapshot } from "@vakwen/domain";
 import type {
   AccountDefaultCurrency,
@@ -87,7 +87,7 @@ type PerformanceCoverageTrade = Pick<
 
 type PerformanceFinanceTrade = PerformanceCoverageTrade & Pick<
   BookedTradeEvent | SnapshotTradeInput,
-  "unitPrice" | "commissionAmount" | "taxAmount" | "priceCurrency"
+  "unitPrice" | "brokerGrossAmount" | "commissionAmount" | "taxAmount" | "priceCurrency"
 > & {
   realizedPnlAmount?: number | null;
   realizedPnlCurrency?: string | null;
@@ -1073,7 +1073,7 @@ async function buildDatedPerformanceFinanceFromInputs(
     const tradeFx = await fxFor(trade.priceCurrency, trade.tradeDate);
 
     if (trade.type === "BUY") {
-      const nativeCost = roundToDecimal(trade.quantity * trade.unitPrice, 2) + trade.commissionAmount + trade.taxAmount;
+      const nativeCost = resolvePurchaseAmounts(trade).bookedCostAmount;
       positions.set(key, {
         quantity: previous.quantity + trade.quantity,
         bookCostAmount: tradeFx === null

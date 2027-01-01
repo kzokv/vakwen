@@ -81,7 +81,9 @@ test("dividends review mobile: consolidated cash/stock cards → retired sort fi
     sourceLines: [],
   });
 
-  await appShell.actions.navigateToRouteForResponsiveTest("/dividends?view=ledger");
+  await appShell.actions.navigateToRouteForResponsiveTest(
+    `/dividends?view=ledger&preset=custom&fromPaymentDate=${TEST_MONTH}-01&toPaymentDate=${TEST_MONTH}-31`,
+  );
   await dividendReview.assert.pageLoaded();
   const row = page.getByTestId(`review-row-${seeded.dividendLedgerEntryId}`);
   await dividendReview.assert.locatorContains(row, /Cash \+ Stock/);

@@ -552,15 +552,7 @@ export async function registerMcpRoutes(
         case "get_recent_transactions":
           result = await getRecentTransactions(
             { app, requestContext, tradingCalendar: app.tradingCalendarCache },
-            args as {
-              fromDate?: string;
-              toDate?: string;
-              limit: number;
-              offset: number;
-              tickers?: string[];
-              accountIds?: string[];
-              accountNames?: string[];
-            },
+            args as Parameters<typeof getRecentTransactions>[1],
           );
           break;
         case "preview_update_posted_transactions": {

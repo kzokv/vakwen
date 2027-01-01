@@ -1,3 +1,4 @@
+import { calculateBuyFees, resolvePurchaseAmounts, resolvePurchaseGross } from "@vakwen/domain";
 import { randomUUID } from "node:crypto";
 import { currencyFor } from "@vakwen/shared-types";
 import type { CapitalReductionTradePreviewDto, TradeConfirmationProofDto } from "@vakwen/shared-types";
@@ -110,7 +111,17 @@ export async function previewCapitalReductionTrades(persistence: Persistence, co
     const result = await simulate(replayInput, reserved.trades, previewId, reserved.instruments);
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
     const inputDigest = capitalReductionDigest(inputs);
-    const preview = { previewId, dependentCapitalReductions: result.changes, capitalReductionDependencyDigest: result.dependencyDigest, expiresAt,
+    const trade = reserved.trades[0];
+    const purchase = kind === "TRANSACTION" && trade?.type === "BUY" ? {
+      brokerGrossAmount: trade.brokerGrossAmount,
+      commissionAmount: trade.commissionAmount,
+      taxAmount: trade.taxAmount,
+      ...resolvePurchaseAmounts({
+        ...trade,
+        suggestedCommissionAmount: calculateBuyFees(trade.feeSnapshot, resolvePurchaseGross(trade).effectiveGrossAmount, trade.priceCurrency).commissionAmount,
+      }),
+    } : {};
+    const preview = { ...purchase, previewId, dependentCapitalReductions: result.changes, capitalReductionDependencyDigest: result.dependencyDigest, expiresAt,
       confirmationDigest: capitalReductionDigest({ previewId, kind, actorId: context.actorId, owner: context.ownerUserId, accessDigest, inputDigest, accounting, dependencyDigest: result.dependencyDigest, expiresAt }) };
     (state(store).tradePreviews ??= []).push({ kind, actorId: context.actorId, accessDigest, accountingDigest: accounting, inputDigest, affectedAccountIds, trades: reserved.trades, preview });
     await writer.saveCapitalReductionStore(context.ownerUserId, store);

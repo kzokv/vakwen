@@ -33,6 +33,7 @@ export default [
       '**/build/**',
       '**/.turbo/**',
       '**/vitest-report/**',
+      '**/playwright-report*/**',
       '.worktrees/**',
       '.claude/worktrees/**',
       'docs/**/*.js',

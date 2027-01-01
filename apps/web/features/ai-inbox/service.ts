@@ -57,6 +57,8 @@ export interface DraftRowPatch {
   unitPrice?: number | null;
   priceCurrency?: string | null;
   tradeDate?: string | null;
+  settlementDate?: string | null;
+  purchaseMethod?: DraftRow["purchaseMethod"];
   tradeTimestamp?: string | null;
   bookingSequence?: number | null;
   isDayTrade?: boolean | null;
