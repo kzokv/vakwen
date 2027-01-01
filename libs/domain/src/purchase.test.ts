@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { resolvePurchaseAmounts, purchaseLotAmounts } from "./index.js";
+import { compareConfirmedFunding, resolvePurchaseAmounts, purchaseLotAmounts } from "./index.js";
 
 const cash = { quantity: 37, unitPrice: 27.05, commissionAmount: 1, taxAmount: 0 };
 
@@ -131,4 +131,13 @@ it("aggregate: keep program evidence → one contribution without allocations or
     [{ ...combined, programs: [{ program: "A" }, { program: "A" }] }]]) {
     expect(() => resolvePurchaseAmounts({ ...multiBuy, pointsFunding: { ...confirmed, redemptions } })).toThrow(RangeError);
   }
+});
+
+it("fee change: proposed subcent decrease → keep previously derived values and report excess", () => {
+  const trade = { ...multiBuy, commissionAmount: 0.0125, pointsFunding: { ...confirmed, redemptions: [first, second] } };
+  expect(compareConfirmedFunding(trade, { commissionAmount: 0.0124, taxAmount: 0 })).toEqual({
+    confirmedAmount: 1000.0125, proposedCostAmount: 1000.0124, differenceAmount: -0.0001,
+  });
+  expect(() => compareConfirmedFunding(trade, { commissionAmount: 0.00001, taxAmount: 0 })).toThrow(RangeError);
+  expect(compareConfirmedFunding(multiBuy, { commissionAmount: 1, taxAmount: 0 })).toBeNull();
 });

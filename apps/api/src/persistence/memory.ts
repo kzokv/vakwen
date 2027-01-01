@@ -1,7 +1,7 @@
 import { assertPointsSettlements } from "../services/pointsSettlement.js";
 import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } from "../services/accountingTimestamp.js";
 import { isDeepStrictEqual } from "node:util";
-import { capitalReductionDigest, snapshotReplacementMatches, completeSnapshotReplacement, assertCapitalReductionMetadataOnly, invalidateCapitalReductionGenerations, capitalReductionGenerationMatches, completeCapitalReductionGeneration, mergeCapitalReductionFacts } from "../services/capitalReductionReplay.js";
+import { snapshotReplacementMatches, completeSnapshotReplacement, assertCapitalReductionMetadataOnly, invalidateCapitalReductionGenerations, capitalReductionGenerationMatches, completeCapitalReductionGeneration, mergeCapitalReductionFacts } from "../services/capitalReductionReplay.js";
 import { randomUUID } from "node:crypto";
 import {
   allocateSellLots,
@@ -52,7 +52,7 @@ import {
   recomputeFeeConfigFingerprint,
   recomputeReferencedProfileIds,
 } from "../services/recomputeFeeConfigFingerprint.js";
-import { isRecomputeRunningLeaseExpired } from "../services/recomputeLifecycle.js";
+import { isRecomputeRunningLeaseExpired, saveRecomputeReview } from "../services/recomputeLifecycle.js";
 import type {
   AccountingStore,
   BookedTradeEvent,
@@ -3347,9 +3347,7 @@ export class MemoryPersistence implements Persistence {
       if (index === -1) store.recomputeJobs.push(cloned);
       else if (store.recomputeJobs[index]!.status === "PREVIEWED" && cloned.status === "PREVIEWED") store.recomputeJobs[index] = cloned;
       else return;
-      const facts=store.accounting.facts.capitalReductions ??= {announcements:[],actions:[],previews:[]};
-      facts.recomputePreviews=(facts.recomputePreviews ?? []).filter(record=>record.jobId!==job.id);
-      facts.recomputePreviews.push({jobId:job.id,affectedAccountIds:[...new Set([...Object.keys(job.accountRevisions),...(job.accountId?[job.accountId]:[]),...store.accounting.facts.tradeEvents.filter(trade=>job.items.some(item=>item.tradeEventId===trade.id)).map(trade=>trade.accountId)])].sort(),dependentCapitalReductions:structuredClone(job.dependentCapitalReductions ?? []),capitalReductionDependencyDigest:job.capitalReductionDependencyDigest ?? capitalReductionDigest([])});
+      saveRecomputeReview(store, job);
     });
   }
 

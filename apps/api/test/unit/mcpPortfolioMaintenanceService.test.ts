@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildTradeSettlementCashEntry } from "../../src/services/cashLedgerService.js";
 import { MemoryPersistence } from "../../src/persistence/memory.js";
 import { createDefaultFeeProfile, createStore } from "../../src/services/store.js";
 import {
@@ -86,6 +87,25 @@ async function seedRecomputableTrade(persistence: MemoryPersistence) {
 }
 
 describe("MCP portfolio maintenance service", () => {
+  it("fee recompute: one confirmed split → disclose exclusion and require matching approval", async () => {
+    const persistence = new MemoryPersistence();
+    await seedRecomputableTrade(persistence);
+    const store = await persistence.loadStore("user-1");
+    const trade = store.accounting.facts.tradeEvents[0]!;
+    trade.pointsFunding = { evidence: "BROKER_STATEMENT", currency: "TWD", amount: 900, cashAmount: 101 };
+    store.accounting.facts.cashLedgerEntries.push(buildTradeSettlementCashEntry(trade));
+    await persistence.saveStore(store);
+    const deps = buildDeps(persistence);
+    const preview = await previewRecomputePortfolioFees(deps, { mode: "RECALCULATE_CALCULATED" });
+    expect(preview).toMatchObject({ fundingExclusions: [{ tradeEventId: trade.id, differenceAmount: 19 }],
+      counts: { excluded: 1, changed: 0 }, affectedItemCount: 0 });
+    expect(preview.confirmationSummary).toContain("1 excluded");
+    await expect(recomputePortfolioFees(deps, {
+      jobId: preview.jobId, confirmationSummary: preview.confirmationSummary,
+      confirmationDigest: preview.confirmationDigest, fingerprint: preview.fingerprint,
+    })).resolves.toMatchObject({ counts: { excluded: 1 }, affectedItemCount: 0 });
+  });
+
   it("requires a matching recompute preview confirmation before applying fee changes", async () => {
     const persistence = new MemoryPersistence();
     await seedRecomputableTrade(persistence);

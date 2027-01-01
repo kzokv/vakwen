@@ -16,7 +16,10 @@ const preview: RecomputePreviewDto = {
   mode: "RECALCULATE_CALCULATED",
   fingerprint: "fingerprint-1",
   expiresAt: "2026-07-14T10:00:00.000Z",
-  counts: { total: 8, calculated: 5, preserved: 3, changed: 2 },
+  counts: { total: 8, calculated: 5, preserved: 4, changed: 2, excluded: 1 },
+  fundingExclusions: [{ tradeEventId: "trade-1", accountId: "acc-1", ticker: "2330", tradeDate: "2026-01-05",
+    currency: "TWD", reason: "FUNDING_SHORTFALL", confirmedAmount: 1001, proposedCostAmount: 1003,
+    differenceAmount: 2, proposedCommissionAmount: 3, proposedTaxAmount: 0 }],
   impactsByCurrency: [
     { currency: "TWD", commissionDelta: 12, taxDelta: -3 },
     { currency: "USD", commissionDelta: 0, taxDelta: 0 },
@@ -94,7 +97,10 @@ describe("RecomputeConfirmDialog", () => {
     const impact = document.querySelector("[data-testid='recompute-impact-preview']");
     expect(impact?.textContent).toContain("TWD");
     expect(impact?.textContent).toContain("USD");
-    expect(impact?.textContent).toContain("2");
+    expect(impact?.textContent).toContain("Excluded purchases · 1");
+    expect(impact?.textContent).toContain("Shortfall · NT$2");
+    expect(impact?.textContent).toContain("2330");
+    expect(impact?.querySelector("a")?.getAttribute("href")).toContain("amend=trade-1");
     const action = document.querySelector<HTMLButtonElement>("[data-testid='recompute-confirm-dialog-cta']");
     expect(action?.textContent).toContain("Apply recompute");
     act(() => action?.click());

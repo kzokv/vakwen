@@ -181,6 +181,20 @@ function resolveRedemptions(points: PointsFunding, total: number, fallback: "BRO
   });
 }
 
+/** Resolve omitted components against the recorded cost before pricing a fee proposal. */
+export function compareConfirmedFunding(input: PurchaseCost, proposed: Pick<PurchaseCost, "commissionAmount" | "taxAmount">) {
+  if (!input.pointsFunding) return null;
+  const recorded = resolvePurchaseAmounts(input);
+  const confirmedUnits = units(recorded.settlementAmount) + units(recorded.pointsRedemptionAmount);
+  const proposedUnits = units(recorded.effectiveGrossAmount) + units(proposed.commissionAmount) + units(proposed.taxAmount);
+  if (units(proposedUnits / 10_000) !== proposedUnits) throw new RangeError("Unsupported proposed cost");
+  return {
+    confirmedAmount: confirmedUnits / 10_000,
+    proposedCostAmount: proposedUnits / 10_000,
+    differenceAmount: (proposedUnits - confirmedUnits) / 10_000,
+  };
+}
+
 export function signedPurchaseSettlement(input: PurchaseCost) {
   return resolvePurchaseAmounts(input).cashImpactAmount;
 }

@@ -1985,6 +1985,13 @@ export interface AppDictionary {
     calculatedCount: string;
     preservedCount: string;
     changedCount: string;
+    excludedCount: string;
+    fundingReason: string;
+    reviewPurchase: string;
+    confirmed: string;
+    proposed: string;
+    shortfall: string;
+    excess: string;
     commissionDelta: string;
     taxDelta: string;
     noFeeChanges: string;

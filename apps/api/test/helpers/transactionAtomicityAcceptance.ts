@@ -1170,6 +1170,8 @@ export async function verifyRedemptions(app: TestApp) {
     const history = await app.inject({ method: "GET", url: "/transactions/history?funding=WITH_POINTS" });
     const items = history.json().items;
     expect(items).toHaveLength(3);
+    const selected = await app.inject({ method: "GET", url: "/transactions/history?limit=1&tradeEventId=" + encodeURIComponent(items[2].id) });
+    expect(selected.json()).toMatchObject({ total: 1, items: [items[2]] });
     for (const { expected } of cases) {
       expect(items).toContainEqual(expect.objectContaining({ ...expected, redemptionRate: null,
         redemptions: expected.redemptions.map(line => expect.objectContaining(line)) }));
@@ -1177,4 +1179,47 @@ export async function verifyRedemptions(app: TestApp) {
   } finally {
     vi.unstubAllEnvs();
   }
+}
+
+export async function verifyFundingRecompute(app: TestApp) {
+  const { persistence } = app;
+  const userId = "user-1";
+  await persistence.upsertInstruments(userId, [{ ticker, type: "STOCK", marketCode: "TW", name: "Synthetic fee guard" }]);
+  const store = await persistence.loadStore(userId);
+  const account = store.accounts[0]!;
+  const accountId = account.id;
+  const profile = store.feeProfiles.find(row => row.id === account.feeProfileId)!;
+  profile.minimumCommissionAmount = 1;
+  const input = transactionPayload({ accountId, ticker, quantity: 1, unitPrice: 1000, tradeDate: "2026-01-05" });
+  const pointsFunding = { evidence: "USER_INSTRUCTION" as const, currency: "TWD", cashAmount: 0,
+    redemptions: [{ id: "a", kind: "INDIVIDUAL" as const, amount: 600 }, { id: "b", kind: "INDIVIDUAL" as const }] };
+  const funded = createTransaction(store, userId, { ...input, id: randomUUID(), pointsFunding });
+  const cash = createTransaction(store, userId, { ...input, id: randomUUID(), tradeDate: "2026-01-06" });
+  expect(funded.commissionAmount).toBe(1);
+  profile.minimumCommissionAmount = 3;
+  await persistence.saveStore(store);
+  const post = (action: string, payload: object) => app.inject({ method: "POST", url: "/portfolio/recompute/" + action, payload });
+  const preview = await post("preview", { mode: "RECALCULATE_CALCULATED", accountId });
+  const counts = { total: 2, excluded: 1, preserved: 1, changed: 1 };
+  expect(preview.json()).toMatchObject({ counts, fundingExclusions: [{ tradeEventId: funded.id,
+    confirmedAmount: 1001, differenceAmount: 2, reason: "FUNDING_SHORTFALL", proposedCommissionAmount: 3 }] });
+  const { jobId, fingerprint } = preview.json();
+  expect((await post("confirm", { jobId, fingerprint, fundingExclusions: [] })).statusCode).toBe(400);
+  const result = await post("confirm", { jobId, fingerprint });
+  expect(result.statusCode, result.body).toBe(200);
+  expect(result.json()).toMatchObject({ counts, status: "CONFIRMED" });
+  await expect.poll(async () => {
+    const wallets = await persistence.getCurrencyWalletSnapshotsForAccount(userId, accountId, "2026-01-06", "2026-01-06");
+    return wallets.find(row => row.currency === "TWD")?.balanceNative;
+  }, { timeout: 10_000 }).toBe(-1003);
+  await replayPositionHistory(persistence, userId, accountId, ticker, { marketCode: "TW" });
+  const reloaded = await persistence.loadStore(userId);
+  expect(reloaded.recomputeJobs.find(row => row.id === jobId)).toMatchObject({ counts, fundingExclusions: preview.json().fundingExclusions });
+  const { tradeEvents, cashLedgerEntries } = reloaded.accounting.facts;
+  expect(tradeEvents.find(row => row.id === funded.id)).toMatchObject({ commissionAmount: 1, pointsFunding });
+  expect(tradeEvents.find(row => row.id === cash.id)).toMatchObject({ commissionAmount: 3 });
+  expect(cashLedgerEntries.filter(row => row.relatedTradeEventId === funded.id)).toMatchObject([{ amount: 0 }]);
+  const history = await app.inject({ method: "GET", url: "/transactions/history?funding=POINTS_ONLY" });
+  expect(history.json().items).toMatchObject([{ bookedCostAmount: 1001, pointsRedemptionAmount: 1001,
+    redemptions: [{ amount: 600 }, { amount: 401 }] }]);
 }

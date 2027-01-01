@@ -24,9 +24,26 @@ import { ZeroAccountSetupGate } from "../../features/portfolio-capabilities/comp
 import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "../ui/Tabs";
+import { HistoryTradeContext } from "./TradeContext";
 import { AiInboxPanel } from "./AiInboxPanel";
 import { TransactionHistoryBrowser } from "./TransactionHistoryBrowser";
 import { resolveTransactionMarketCapabilityState } from "../../features/portfolio/transactionMarketCapabilities";
+
+function AmendmentTarget({ tradeEventId }: { tradeEventId: string }) {
+  const { uiDict: dict, locale } = useAppShellData();
+  const query = useMemo(() => ({ tradeEventId, type: "BUY" as const, limit: 1 }), [tradeEventId]);
+  const { data, errorMessage, isLoading } = useTransactionHistory(query);
+  const item = data.items.find(row => row.id === tradeEventId);
+  if (isLoading) return null;
+  if (!item) return <p role="status">{errorMessage || dict.transactions.historyEmpty}</p>;
+  return (
+    <section className="rounded-xl border border-primary p-4" data-testid="amendment-target">
+      <h2 className="font-semibold">{dict.recompute.reviewPurchase} · {item.ticker}</h2>
+      <p className="text-sm">{item.tradeDate} · {item.id}</p>
+      <HistoryTradeContext item={item} locale={locale} />
+    </section>
+  );
+}
 
 interface TransactionsClientProps {
   initialTab?: "posted" | "ai-inbox";
@@ -80,6 +97,7 @@ export function TransactionsClient({
     type: historyState.type,
   }), [historyState]);
   const history = useTransactionHistory(historyQuery, { enabled: activeTab === "posted" });
+  const amendmentId = searchParams?.get("amend");
   const addPanelRef = useRef<HTMLDivElement | null>(null);
   const [marketNormalizationNotice, setMarketNormalizationNotice] = useState<{
     id: number;
@@ -351,6 +369,9 @@ export function TransactionsClient({
                   effectiveLabel={marketNormalizationNotice.effectiveLabel}
                 />
               ) : null}
+              {amendmentId && (
+                <AmendmentTarget key={`${contextRefreshSignal}-${amendmentId}`} tradeEventId={amendmentId} />
+              )}
               <TransactionHistoryBrowser
                 accountOptions={effectiveTransactionAccountOptions}
                 availableMarkets={marketCapabilities.configuredMarkets}

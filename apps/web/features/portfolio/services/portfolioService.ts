@@ -166,6 +166,7 @@ export async function fetchTransactionHistory(filters: {
 }
 
 export interface TransactionHistoryPageQuery {
+  tradeEventId?: string;
   funding?: PurchaseFundingFilter;
   purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
   type?: "BUY" | "SELL" | "ALL";
@@ -185,6 +186,7 @@ export async function fetchTransactionHistoryPage(query: TransactionHistoryPageQ
   const params = new URLSearchParams();
 
   if (query.type && query.type !== "ALL") params.set("type", query.type);
+  if (query.tradeEventId) params.set("tradeEventId", query.tradeEventId);
   if (query.funding) params.set("funding", query.funding);
   if (query.purchaseMethod) params.set("purchaseMethod", query.purchaseMethod);
   if (query.pnl && query.pnl !== "any") params.set("pnl", query.pnl);

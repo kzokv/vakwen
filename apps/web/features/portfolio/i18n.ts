@@ -15,12 +15,12 @@ export function mapRecomputeStatus(locale: LocaleCode, status: string): string {
   return status;
 }
 
-export function formatRecomputeMessage(locale: LocaleCode, status: string, itemsCount: number): string {
+export function formatRecomputeMessage(locale: LocaleCode, status: string, itemsCount: number, excluded = 0): string {
   const localizedStatus = mapRecomputeStatus(locale, status);
   if (locale === "zh-TW") {
-    return `重算${localizedStatus}，共 ${itemsCount} 筆項目`;
+    return `重算${localizedStatus}，共 ${itemsCount} 筆項目` + (excluded ? `，已排除 ${excluded} 筆` : "");
   }
-  return `Recompute ${localizedStatus}, items: ${itemsCount}`;
+  return `Recompute ${localizedStatus}, items: ${itemsCount}` + (excluded ? `, ${excluded} excluded` : "");
 }
 
 export const portfolioI18n: Record<"en" | "zh-TW", Pick<AppDictionary, "recompute" | "transactions" | "priceHint" | "holdings" | "feeProfiles"> & {
@@ -71,6 +71,13 @@ export const portfolioI18n: Record<"en" | "zh-TW", Pick<AppDictionary, "recomput
       calculatedCount: "Calculated",
       preservedCount: "Preserved",
       changedCount: "Changed",
+      excludedCount: "Excluded purchases",
+      fundingReason: "The new cost would differ from the confirmed cash and points. Review a separate amendment to change these purchases.",
+      reviewPurchase: "Review purchase for amendment",
+      confirmed: "Confirmed payment",
+      proposed: "Proposed cost",
+      shortfall: "Shortfall",
+      excess: "Excess",
       commissionDelta: "Commission delta",
       taxDelta: "Tax delta",
       noFeeChanges: "No recorded fee amounts will change. Derived portfolio history will still be rebuilt.",
@@ -427,6 +434,13 @@ export const portfolioI18n: Record<"en" | "zh-TW", Pick<AppDictionary, "recomput
       calculatedCount: "系統計算",
       preservedCount: "維持不變",
       changedCount: "將變更",
+      excludedCount: "已排除的買入交易",
+      fundingReason: "新成本與已確認的現金及點數折抵合計不符。如需調整，請另行檢視並確認交易更正。",
+      reviewPurchase: "檢視買入交易以進行更正",
+      confirmed: "已確認付款",
+      proposed: "重算後成本",
+      shortfall: "不足",
+      excess: "超出",
       commissionDelta: "手續費差額",
       taxDelta: "交易稅差額",
       noFeeChanges: "已記錄的費用金額不會變更，但仍會重建投資組合衍生歷史。",

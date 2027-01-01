@@ -345,6 +345,7 @@ export async function previewRecomputePortfolioFees(
   });
   await deps.app.persistence.saveRecomputeJob(job);
   const confirmation = buildRecomputeConfirmation(job);
+  const included = includedTrades(job);
   return {
     jobId: job.id,
     status: job.status,
@@ -352,18 +353,19 @@ export async function previewRecomputePortfolioFees(
     fingerprint: job.fingerprint,
     counts: job.counts,
     impactsByCurrency: job.impactsByCurrency,
+    fundingExclusions: job.fundingExclusions ?? [],
     dependentCapitalReductions:job.dependentCapitalReductions ?? [],
     capitalReductionDependencyDigest:job.capitalReductionDependencyDigest,
-    affectedItemCount: job.items.length,
+    affectedItemCount: included.length,
     confirmationSummary: confirmation.summary,
     confirmationDigest: confirmation.digest,
     expiresAt: job.expiresAt,
-    deltas: job.items.slice(0, 100).map((item) => ({
+    deltas: included.slice(0, 100).map((item) => ({
       tradeEventId: item.tradeEventId,
       commissionDelta: item.nextCommissionAmount - item.previousCommissionAmount,
       taxDelta: item.nextTaxAmount - item.previousTaxAmount,
     })),
-    deltasTruncated: job.items.length > 100,
+    deltasTruncated: included.length > 100,
   };
 }
 
@@ -434,17 +436,23 @@ export async function recomputePortfolioFees(
     status: job.status,
     mode: job.mode,
     counts: job.counts,
-    affectedItemCount: job.items.length,
+    affectedItemCount: includedTrades(job).length,
     holdingSnapshotGenerationRunId: snapshotRunId,
     walletSnapshotRefreshQueued: true,
   };
+}
+
+function includedTrades(job: RecomputeJob) {
+  const excluded = new Set(job.fundingExclusions?.map(row => row.tradeEventId));
+  return job.items.filter(item => !excluded.has(item.tradeEventId));
 }
 
 function buildRecomputeConfirmation(job: RecomputeJob): { summary: string; digest: string } {
   const impactParts = job.impactsByCurrency.map((impact) => (
     `${impact.currency}: commission ${impact.commissionDelta >= 0 ? "+" : ""}${impact.commissionDelta}, tax ${impact.taxDelta >= 0 ? "+" : ""}${impact.taxDelta}`
   ));
-  const base = `${job.mode}: recompute history for ${job.items.length} trade event(s) in ${job.accountId ? `account ${job.accountId}` : "all selected accounts"}; expires ${job.expiresAt}`;
+  const base = `${job.mode}: recompute history for ${includedTrades(job).length} trade event(s) in ${job.accountId ? `account ${job.accountId}` : "all selected accounts"}; expires ${job.expiresAt}`;
+  if (job.counts.excluded) impactParts.unshift(`${job.counts.excluded} excluded for confirmed funding conflicts. Review a separate purchase amendment.`);
   const summary = buildBoundedConfirmationSummary(base, impactParts);
   const digest = createHash("sha256").update(canonicalJsonStringify({
     jobId: job.id,
@@ -456,6 +464,7 @@ function buildRecomputeConfirmation(job: RecomputeJob): { summary: string; diges
     expiresAt: job.expiresAt,
     counts: job.counts,
     impactsByCurrency: job.impactsByCurrency,
+    fundingExclusions: job.fundingExclusions ?? [],
     dependentCapitalReductions:job.dependentCapitalReductions ?? [],
     capitalReductionDependencyDigest:job.capitalReductionDependencyDigest,
     createdAt: job.createdAt,

@@ -2653,6 +2653,7 @@ type TransactionHistorySortBy = "tradeDate" | "type" | "ticker" | "account" | "r
 type TransactionHistorySortOrder = "asc" | "desc";
 
 interface TransactionHistoryPageQuery {
+  tradeEventId?: string;
   includePrivateNote: boolean;
   purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
   funding?: PurchaseFundingFilter;
@@ -2677,6 +2678,7 @@ function buildTransactionHistoryPage(
   const buildRealizedPnlBreakdown = createRealizedPnlBreakdownResolver(store.accounting);
   const effectiveType = query.pnl === "realized" ? "SELL" : query.type;
   const filteredTrades = listTradeEvents(store)
+    .filter(trade => !query.tradeEventId || trade.id === query.tradeEventId)
     .filter(trade => matchesPurchaseFilters(trade, query))
     .filter((trade) => (effectiveType === "ALL" ? true : trade.type === effectiveType))
     .filter((trade) => (query.pnl === "realized" ? trade.realizedPnlAmount !== undefined && trade.realizedPnlAmount !== null : true))
@@ -6396,6 +6398,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/transactions/history", async (req, reply): Promise<TransactionHistoryPageDto> => {
     const query = z.object({
+      tradeEventId: userScopedIdSchema.optional(),
       type: z.enum(["BUY", "SELL", "ALL"]).default("ALL"),
       pnl: z.enum(["realized", "any"]).default("any"),
       purchaseMethod: purchaseMethodSchema.optional(),
@@ -8359,13 +8362,14 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       expiresAt: job.expiresAt,
       counts: job.counts,
       impactsByCurrency: job.impactsByCurrency,
+      fundingExclusions: job.fundingExclusions ?? [],
       dependentCapitalReductions:job.dependentCapitalReductions ?? [],
       capitalReductionDependencyDigest:job.capitalReductionDependencyDigest,
     };
   });
 
   app.post("/portfolio/recompute/confirm", async (req) => {
-    const body = z.object({
+    const body = z.strictObject({
       jobId: userScopedIdSchema,
       fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
     }).parse(req.body);

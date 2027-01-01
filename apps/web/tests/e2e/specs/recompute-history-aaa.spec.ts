@@ -116,6 +116,12 @@ for (const viewport of viewports) {
     await page.setViewportSize(viewport);
     const first = preview(`recalculate-${viewport.label}-1`, "RECALCULATE_CALCULATED", 2);
     const refreshed = preview(`recalculate-${viewport.label}-2`, "RECALCULATE_CALCULATED", 1);
+    refreshed.counts = { ...refreshed.counts, preserved: 3, excluded: 1 };
+    refreshed.fundingExclusions = [{
+      accountId: "acc-1", tradeEventId: "funded-1", ticker: "2330", tradeDate: "2026-01-05", currency: "TWD",
+      reason: "FUNDING_SHORTFALL", differenceAmount: 2, proposedCostAmount: 1003, confirmedAmount: 1001,
+      proposedCommissionAmount: 3, proposedTaxAmount: 0,
+    }];
     let previewCalls = 0;
     let confirmCalls = 0;
     const previewBodies: unknown[] = [];
@@ -153,6 +159,9 @@ for (const viewport of viewports) {
     await dashboard.assert.recomputeDialogIsVisible();
     await dashboard.assert.recomputeStatusMessageContains(/refreshed|重新整理/);
     await dashboard.assert.recomputeImpactContains(/TWD/);
+    await dashboard.assert.recomputeImpactContains(/Excluded purchases · 1|已排除的買入交易 · 1/);
+    await dashboard.assert.recomputeImpactContains(/Shortfall|不足/);
+    await dashboard.assert.viewportHasNoHorizontalOverflow();
     dashboard.assert.valueEquals(confirmCalls, 1);
 
     await dashboard.actions.clickRecomputeDialogAction();

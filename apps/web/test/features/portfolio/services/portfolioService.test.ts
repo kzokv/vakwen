@@ -162,6 +162,11 @@ describe("fetchTransactionHistoryPage", () => {
     vi.mocked(getJson).mockReset();
   });
 
+  it("purchase link: request one trade → use its ID independently of page filters", async () => {
+    await fetchTransactionHistoryPage({ tradeEventId: "trade-2" });
+    expect(getJson).toHaveBeenCalledWith("/transactions/history?tradeEventId=trade-2");
+  });
+
   it("funding: request split purchases → forward history filter", async () => {
     await fetchTransactionHistoryPage({ funding: "SPLIT" });
     expect(getJson).toHaveBeenCalledWith("/transactions/history?funding=SPLIT");
