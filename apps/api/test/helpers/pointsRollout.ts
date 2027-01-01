@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, vi } from "vitest";
+import type { SubmittedPointsFunding } from "@vakwen/shared-types";
 import type { buildApp } from "../../src/app.js";
 import { buildCurrencyWalletSnapshots } from "../../src/services/currencyWalletSnapshotBuilder.js";
 import { getPointsContributions } from "../../src/services/mcpPortfolioRead.js";
@@ -11,7 +12,7 @@ import { rewardPurchaseFixture } from "./fixtures.js";
 type App = Awaited<ReturnType<typeof buildApp>>;
 const userId = "user-1";
 const ticker = "8477";
-const paused = "POINTS_PURCHASE_NEW_WRITES_PAUSED";
+const pauseEnvKey = "POINTS_PURCHASE_NEW_WRITES_PAUSED";
 
 // Replay persisted settlements with an independent FX gain as a regression control.
 async function verifyWalletGain(app: App, accountId: string, balance: number) {
@@ -49,7 +50,7 @@ export async function verifyPointsRollout(app: App) {
     return rest.totals;
   };
   vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
-  vi.stubEnv(paused, "false");
+  vi.stubEnv(pauseEnvKey, "false");
   try {
     const { batch } = await createTransactionDraftBatch(deps, { candidates: [{ ...buy, rowNumber: 1, recordType: "trade",
       pointsFunding, purchaseMethod: "RECURRING", settlementDate: "2026-01-08", note: "Synthetic recurring order" }] });
@@ -59,9 +60,9 @@ export async function verifyPointsRollout(app: App) {
     const confirm = () => postTransactionDraftRows(deps, { batchId: batch.id, expectedBatchVersion: preview.batchVersion,
       rowIds: [row.id], expectedRowVersions: [{ rowId: row.id, expectedVersion: row.version }],
       capitalReductionDependencyDigest: preview.capitalReductionDependencyDigest, idempotencyKey: "synthetic-rollout" });
-    vi.stubEnv(paused, "true");
+    vi.stubEnv(pauseEnvKey, "true");
     await expect(confirm()).rejects.toMatchObject({ code: "points_paused" });
-    vi.stubEnv(paused, "false");
+    vi.stubEnv(pauseEnvKey, "false");
     const posted = await confirm();
     expect(await confirm()).toEqual(posted);
     const fundedId = posted.createdTransactionIds[0]!;
@@ -105,7 +106,7 @@ export async function verifyPointsRollout(app: App) {
       } });
     expect(extra.statusCode, extra.body).toBe(200);
     const mutate = (action: string, payload: object) => post("/portfolio/transactions/mutations/" + action, payload);
-    const amend = async (funding: object) => {
+    const amend = async (funding: SubmittedPointsFunding) => {
       const build = () => mutate("update-preview", { reason: "Synthetic statement correction", items: [{ transactionId: cashId, patch: { pointsFunding: funding } }] });
       const review = await build();
       expect(review.statusCode, review.body).toBe(200);
@@ -123,7 +124,7 @@ export async function verifyPointsRollout(app: App) {
     await amend(rewardPurchaseFixture().pointsFunding);
     expect(await report()).toMatchObject([{ amount: 9900, unknownAmount: 1000, unallocatedAmount: 900,
       programs: [{ program: "A", amount: 6000 }, { program: "B", amount: 2000 }] }]);
-    vi.stubEnv(paused, "true");
+    vi.stubEnv(pauseEnvKey, "true");
     expect((await post("/portfolio/transactions", { ...buy, tradeDate: "2026-01-10", pointsFunding })).statusCode).toBe(403);
     await amend({ evidence: "BROKER_STATEMENT", currency: "TWD", redemptions: [
       { kind: "INDIVIDUAL", id: "a", amount: 600, program: "A" }, { kind: "INDIVIDUAL", id: "b", amount: 300, program: "B" },
@@ -133,6 +134,8 @@ export async function verifyPointsRollout(app: App) {
     expect(await report()).toMatchObject([{ amount: 9900, unknownAmount: 1000, unallocatedAmount: 0,
       programs: [{ program: "A", amount: 6600 }, { program: "B", amount: 2300 }] }]);
     const final = await load();
+    const daily = await persistence.getHoldingSnapshotsForTicker(userId, accountId, ticker, "2026-01-09", "2026-01-09");
+    expect(daily).toMatchObject([{ quantity: 38, costBasisNative: 9002 }]);
     expect(final.accounting.facts.tradeEvents.find(item => item.id === sale.json().id)?.realizedPnlAmount).toBe(200);
     expect(final.accounting.projections.holdings.find(item => item.ticker === ticker)).toMatchObject({ quantity: 38, costBasisAmount: 9002 });
     expect(await persistence.listAiTransactionDraftRows(batch.id)).toMatchObject([{ confirmedTradeEventId: fundedId }]);

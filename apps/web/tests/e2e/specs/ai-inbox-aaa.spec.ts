@@ -32,6 +32,14 @@ async function initializeMcpSession(request: APIRequestContext, headers: Record<
 }
 
 async function seedDraftBatch(request: APIRequestContext, userId: string): Promise<string> {
+  const recurring = {
+    quantity: 37, unitPrice: 27.05, brokerGrossAmount: 1000, commissionAmount: 1, taxAmount: 0,
+    purchaseMethod: "RECURRING", settlementDate: "2026-01-12", marketCode: "TW", priceCurrency: "TWD",
+  };
+  const controls = [
+    { ...recurring, note: "Inbox rewards", pointsFunding: { currency: "TWD", cashAmount: 0, evidence: "USER_INSTRUCTION" } },
+    { ...recurring, note: "Inbox cash" },
+  ];
   const headers = {
     authorization: `Bearer ${devToken({
       userId,
@@ -59,10 +67,9 @@ async function seedDraftBatch(request: APIRequestContext, userId: string): Promi
             accountId: "acc-1",
             type: "BUY",
             ticker: "2330",
-            quantity: index + 1,
-            unitPrice: 100 + index,
             tradeDate: "2026-01-08",
             bookingSequence: index + 1,
+            ...(controls[index] ?? { quantity: index + 1, unitPrice: 100 + index }),
           })),
         },
       },
@@ -116,6 +123,7 @@ test.describe("ai inbox", () => {
     page,
     request,
     testUser,
+    transactions,
   }) => {
     const batchId = await seedDraftBatch(request, testUser.userId);
 
@@ -152,5 +160,9 @@ test.describe("ai inbox", () => {
     await confirmResponse;
 
     await page.getByText("Rows posted.").waitFor({ state: "visible" });
+    await page.goto("/transactions?purchaseMethod=RECURRING");
+    await page.reload();
+    await transactions.assert.historyContainsPurchase("Inbox rewards", "NT$0", "1,001");
+    await transactions.assert.historyContainsPurchase("Inbox cash", "2026-01-12", "1,001");
   });
 });

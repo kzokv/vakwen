@@ -421,6 +421,13 @@ describe("mcp routes", () => {
     expect(body.result.tools.find(tool => tool.name === "get_points_contributions")).toMatchObject({
       description: expect.stringContaining("before pagination"),
     });
+    const publishedInput = (name: string) => JSON.stringify(body.result.tools.find(tool => tool.name === name)?.inputSchema);
+    for (const name of ["create_transaction_draft_batch", "create_transaction_draft_batch_by_name"]) {
+      expect(publishedInput(name)).toContain("Actual wallet debit");
+      expect(publishedInput(name)).toContain("Positive number of points redeemed");
+      expect(publishedInput(name)).toContain("Ordered redemption lines");
+    }
+    expect(publishedInput("preview_update_posted_transactions")).toContain("Replace the complete BUY payment");
     const overviewTool = body.result.tools.find((tool) => tool.name === "get_portfolio_overview");
     expect(overviewTool?.securitySchemes).toEqual([
       { type: "oauth2", scopes: ["portfolio:mcp_read"] },

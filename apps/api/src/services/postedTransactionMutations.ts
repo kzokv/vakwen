@@ -581,8 +581,7 @@ function normalizeUpdatePatch(item: PostedTransactionMutationUpdateItemDto, trad
     if (trade.type !== "BUY" || item.patch.side === "SELL") {
       throw routeError(400, "invalid_purchase", "Only a purchase may have a funding correction");
     }
-    checkPointsAccess({ accountId: trade.accountId, pointsFunding: item.patch.pointsFunding },
-      trade.pointsFunding ? "correct" : "new");
+    checkPointsAccess({ accountId: trade.accountId, pointsFunding: item.patch.pointsFunding }, trade);
     if (hashPayload(item.patch.pointsFunding) !== hashPayload(trade.pointsFunding ?? null)) changedFields.push("pointsFunding");
   }
   if (item.patch.tradeDate !== undefined && item.patch.tradeDate !== trade.tradeDate) {
@@ -1558,8 +1557,7 @@ export async function confirmPostedTransactionMutation(
     for (const item of preview.items) {
       const pointsFunding = item.before?.pointsFunding ?? item.after?.pointsFunding;
       if (!pointsFunding) continue;
-      checkPointsAccess({ accountId: String(item.before?.accountId), pointsFunding },
-        item.before?.pointsFunding ? "correct" : "new");
+      checkPointsAccess({ accountId: String(item.before?.accountId), pointsFunding }, item.before);
       const trade = preview.finalAccounting.facts.tradeEvents.find(row => row.id === item.transactionId);
       if (!trade || hashPayload(toTradeFacts(trade, String(item.after?.accountName))) !== hashPayload(item.after)) {
         throw routeError(409, "posted_transaction_mutation_confirmation_conflict", "Funding differs from the reviewed purchase");

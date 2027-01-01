@@ -4,6 +4,7 @@ import * as migrations from "../../src/persistence/migrationManifest.js";
 import { PostgresPersistence } from "../../src/persistence/postgres.js";
 
 type Options = { databaseUrl: string; redisUrl: string };
+type UpgradeFixture = { pool: Pool; options: Options };
 const pointsMigration = "128_points_settlement.sql";
 
 async function balances(pool: Pool) {
@@ -23,7 +24,7 @@ async function migrate(options: Options) {
   try { await persistence.init(); } finally { await persistence.close(); }
 }
 
-export async function seedLegacyPortfolio(pool: Pool, options: Options, directory: string) {
+export async function seedLegacyPortfolio({ pool, options }: UpgradeFixture, directory: string) {
   const manifest = await migrations.loadMigrationManifest(directory);
   // Run the actual bootstrap and numbered migrations with the pre-purchase manifest.
   const historical = vi.spyOn(migrations, "loadMigrationManifest").mockResolvedValueOnce({
@@ -62,7 +63,7 @@ export async function seedLegacyPortfolio(pool: Pool, options: Options, director
   } finally { historical.mockRestore(); await legacy.close(); }
 }
 
-export async function verifyUpgradedPortfolio(pool: Pool, options: Options, before: Awaited<ReturnType<typeof balances>>) {
+export async function verifyUpgradedPortfolio({ pool, options }: UpgradeFixture, before: Awaited<ReturnType<typeof balances>>) {
   for (let pass = 0; pass < 2; pass++) {
     await migrate(options);
     expect(await balances(pool)).toEqual(before);
@@ -87,7 +88,7 @@ export async function verifyUpgradedPortfolio(pool: Pool, options: Options, befo
   expect(await balances(pool)).toEqual(before);
 }
 
-export async function verifyPointsRecovery(pool: Pool, options: Options, ids: { fundedId: string; cashId: string }) {
+export async function verifyPointsRecovery({ pool, options }: UpgradeFixture, ids: { fundedId: string; cashId: string }) {
   const before = await balances(pool);
   const facts = async () => (await pool.query(`SELECT t.id,t.points_funding,c.id AS entry_id,c.amount::float8 AS amount
     FROM trade_events t JOIN cash_ledger_entries c ON c.related_trade_event_id=t.id ORDER BY t.id`)).rows;
