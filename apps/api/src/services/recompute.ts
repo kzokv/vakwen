@@ -208,7 +208,7 @@ function buildPreview(
       : mustGetProfile(store, fallbackProfileId);
     referencedProfileIds.add(resolvedProfile.id);
     const feesSource = trade.feesSource ?? "CALCULATED";
-    const shouldRecalculate = input.mode === "RECALCULATE_CALCULATED" && feesSource === "CALCULATED";
+    const shouldRecalculate = !trade.pointsFunding && input.mode === "RECALCULATE_CALCULATED" && feesSource === "CALCULATED";
     const currency = trade.priceCurrency ?? resolvedProfile.commissionCurrency ?? "TWD";
     const next = shouldRecalculate
       ? calculateTradeFees(trade, resolvedProfile, currency)
@@ -224,6 +224,7 @@ function buildPreview(
       quantity: trade.quantity,
       unitPrice: trade.unitPrice,
       brokerGrossAmount: trade.brokerGrossAmount,
+      pointsFunding: trade.pointsFunding,
       priceCurrency: trade.priceCurrency,
       tradeDate: trade.tradeDate,
       isDayTrade: trade.isDayTrade,

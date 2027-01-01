@@ -3,6 +3,7 @@ import { calculateCashCapitalReduction } from "@vakwen/domain";
 import {
   applyBuyToLots,
   purchaseLotAmounts,
+  resolvePurchaseAmounts,
   resolvePurchaseGross,
   allocateSellLots,
   calculateBuyFees,
@@ -70,6 +71,7 @@ export function assertTradeMarketMatchesAccount(
 }
 
 export interface CreateTransactionInput {
+  pointsFunding?: import("@vakwen/domain").PointsFunding;
   brokerGrossAmount?: number;
   purchaseMethod?: import("@vakwen/shared-types").PurchaseMethod;
   settlementDate?: string;
@@ -161,7 +163,11 @@ export function buildTransactionRecord(
   const commissionAmount = input.commissionAmount ?? suggestedFees.commissionAmount;
   const taxAmount = input.taxAmount ?? suggestedFees.taxAmount;
 
+  if (input.pointsFunding) {
+    resolvePurchaseForRequest({ ...input, commissionAmount, taxAmount });
+  }
   return {
+    ...(input.pointsFunding && { pointsFunding: { ...input.pointsFunding } }),
     id: input.id,
     userId,
     accountId: input.accountId,
@@ -628,3 +634,12 @@ function assertTradeTimestampMatchesTradeDate(tradeDate: string, tradeTimestamp?
 // KZO-167: `buildTradeSettlementCashEntry` lives in `cashLedgerService.ts`
 // and is imported above. The local copy was removed to consolidate the
 // builder shared with `recompute.ts`.
+
+export function resolvePurchaseForRequest(input: Parameters<typeof resolvePurchaseAmounts>[0]) {
+  try {
+    return resolvePurchaseAmounts(input);
+  } catch (error) {
+    if (error instanceof RangeError) throw routeError(400, "invalid_purchase", error.message);
+    throw error;
+  }
+}

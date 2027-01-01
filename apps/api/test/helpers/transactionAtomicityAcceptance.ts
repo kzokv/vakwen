@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import type { buildApp } from "../../src/app.js";
 import { createDividendEvent } from "../../src/services/dividends.js";
 import { executeReplayRun, previewReplayPortfolioPositions } from "../../src/services/mcpPortfolioMaintenance.js";
@@ -1009,4 +1009,56 @@ export async function verifyBrokerGrossReplay(app: TestApp) {
   });
   expect(reopened.accounting.projections.holdings.find(holding => holding.ticker === ticker))
     .toMatchObject({ quantity: 1, costBasisAmount: 10.0021 });
+}
+
+export async function verifyPointsPurchase(app: TestApp) {
+  const persistence = app.persistence;
+  await persistence.upsertInstruments("user-1", [{ ticker, type: "STOCK", marketCode: "TW", name: "Synthetic points" }]);
+  const load = () => persistence.loadStore("user-1");
+  const accountId = (await load()).accounts[0]!.id;
+  const pointsFunding = { evidence: "USER_INSTRUCTION", currency: "TWD", cashAmount: 0, program: "Any issuer" };
+  const payload = { ...transactionPayload({ accountId, ticker, quantity: 37, unitPrice: 27.05, commissionAmount: 1, taxAmount: 0 }),
+    brokerGrossAmount: 1000, pointsFunding, tradeDate: "2026-01-02", settlementDate: "2026-01-05" };
+  const post = (body: object, suffix = "") => app.inject({ method: "POST", url: "/portfolio/transactions" + suffix,
+    headers: { "idempotency-key": randomUUID() }, payload: body });
+  expect((await post(payload)).statusCode).toBe(403);
+  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+  try {
+    for (const invalid of [{ ...payload, type: "SELL" }, { ...payload, pointsFunding: { cashAmount: 0 } },
+      { ...payload, cashAmount: 0, pointsFunding: undefined }, { ...payload, pointsFunding: { ...pointsFunding, currency: "USD" } },
+      { ...payload, pointsFunding: { ...pointsFunding, amount: 999 } }]) {
+      expect((await post(invalid)).statusCode).toBe(400);
+    }
+    const expected = { settlementAmount: 0, settlementAvailable: true, bookedCostAmount: 1001, pointsRedemptionAmount: 1001 };
+    const preview = await post(payload, "/preview");
+    expect(preview.json()).toMatchObject({ ...expected, calculatedGrossAmount: 1000.85, grossMismatch: true });
+    const response = await post({ ...payload, capitalReductionPreviewId: preview.json().previewId,
+      capitalReductionDependencyDigest: preview.json().capitalReductionDependencyDigest,
+      capitalReductionConfirmationDigest: preview.json().confirmationDigest });
+    expect(response.statusCode, response.body).toBe(200);
+    const id = response.json().id;
+    const verify = async () => {
+      const store = await load();
+      expect(store.accounting.facts.tradeEvents.filter(row => row.id === id)).toMatchObject([{ pointsFunding, tradeDate: payload.tradeDate }]);
+      expect(store.accounting.facts.cashLedgerEntries.filter(row => row.relatedTradeEventId === id))
+        .toMatchObject([{ amount: 0, entryType: "TRADE_SETTLEMENT_OUT", accountId }]);
+      expect(store.accounting.projections.holdings.find(row => row.ticker === ticker)).toMatchObject({ quantity: 37, costBasisAmount: 1001 });
+      return store;
+    };
+    const booked = await verify();
+    const linked = booked.accounting.facts.cashLedgerEntries.find(row => row.relatedTradeEventId === id)!;
+    for (const replacement of [[], [linked, { ...linked, id: randomUUID() }], [{ ...linked, amount: -1001 }],
+      [{ ...linked, userId: "unrelated" }], [{ ...linked, currency: "USD" }]]) {
+      const invalid = structuredClone(booked.accounting);
+      invalid.facts.cashLedgerEntries = [...invalid.facts.cashLedgerEntries.filter(row => row.relatedTradeEventId !== id), ...replacement];
+      await expect(persistence.saveAccountingStore(booked.userId, invalid)).rejects.toThrow(/settlement/i);
+    }
+    await persistence.saveStore(booked);
+    await replayPositionHistory(persistence, booked.userId, accountId, ticker, { marketCode: "TW" });
+    await verify();
+    const history = await app.inject({ method: "GET", url: "/transactions/history" });
+    expect(history.json().items.filter((row: {id: string}) => row.id === id)).toMatchObject([{ ...expected, tradeDate: payload.tradeDate }]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 }

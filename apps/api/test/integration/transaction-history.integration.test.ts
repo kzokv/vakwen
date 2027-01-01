@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { replayPositionHistory } from "../../src/services/replayPositionHistory.js";
 import { buildApp } from "../../src/app.js";
 import { transactionPayload } from "../helpers/fixtures.js";
 
@@ -10,7 +11,49 @@ describe("transaction history route", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     if (app) await app.close();
+  });
+
+  it.each(["missing", "duplicate"])("points purchase: %s settlement → reject replay before replacing facts", async fault => {
+    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    const buy = await app.inject({ method: "POST", url: "/portfolio/transactions", headers: { "idempotency-key": fault },
+      payload: { ...transactionPayload(), pointsFunding: { evidence: "USER_INSTRUCTION", currency: "TWD", cashAmount: 0 } } });
+    expect(buy.statusCode).toBe(200);
+    const lock = app.persistence.withTransactionWriteLock.bind(app.persistence);
+    vi.spyOn(app.persistence, "withTransactionWriteLock").mockImplementationOnce((owner, run) =>
+      lock(owner, writer => run({
+        ...writer,
+        loadStore: async (id, options) => {
+          const store = structuredClone(await writer.loadStore(id, options));
+          const facts = store.accounting.facts;
+          const linked = facts.cashLedgerEntries.find(e => e.relatedTradeEventId === buy.json().id)!;
+          facts.cashLedgerEntries = fault === "missing" ? [] : [linked, { ...linked, id: "duplicate" }];
+          return store;
+        },
+      })));
+    await expect(replayPositionHistory(app.persistence, "user-1", "acc-1", "2330", { marketCode: "TW" }))
+      .rejects.toThrow(/settlement/i);
+  });
+
+  it("points purchase: sale after 3,000 points → retain contribution and realize only the gain", async () => {
+    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    const post = (payload: object, key: string) => app.inject({ method: "POST", url: "/portfolio/transactions",
+      headers: { "idempotency-key": key }, payload });
+    const trade = transactionPayload({ commissionAmount: 0, taxAmount: 0 });
+    const buy = await post({ ...trade, pointsFunding: { evidence: "BROKER_STATEMENT",
+      currency: "TWD", count: 3000, cashAmount: 0, amount: 1000 } }, "points-control");
+    expect(buy.json()).toMatchObject({ redemptionRate: 1 / 3, pointsRedemptionAmount: 1000 });
+    const patch = await app.inject({ method: "PATCH", url: "/portfolio/transactions/" + buy.json().id,
+      payload: { commissionAmount: 1 } });
+    expect(patch.statusCode).toBe(409);
+    const sale = await post({ ...trade, type: "SELL", unitPrice: 120, tradeDate: "2026-02-02" }, "points-sale");
+    expect(sale.json()).toMatchObject({ realizedPnlAmount: 200 });
+    const history = await app.inject({ method: "GET", url: "/transactions/history" });
+    expect(history.json().items).toMatchObject([
+      { type: "SELL", settlementAmount: 1200 },
+      { type: "BUY", pointsRedemptionAmount: 1000, pointsCount: 3000, settlementAmount: 0 },
+    ]);
   });
 
   it("direct purchase: post → retain note, method and settlement date in history", async () => {

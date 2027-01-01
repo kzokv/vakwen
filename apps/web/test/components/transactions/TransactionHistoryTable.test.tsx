@@ -71,9 +71,10 @@ describe("TransactionHistoryTable", () => {
     act(() => root.render(<TransactionHistoryTable
       dict={getDictionary(locale)} locale={locale} mode="full"
       items={[{ ...item, type: "BUY", purchaseMethod: "RECURRING", note: "First lot",
-        settlementDate: "2026-06-03", brokerGrossAmount: 1000, bookedCostAmount: 1001 }]}
+        settlementDate: "2026-06-03", brokerGrossAmount: 1000, bookedCostAmount: 1001,
+        pointsRedemptionAmount: 1001, pointsProgram: "Any issuer", settlementAmount: 0, settlementAvailable: true }]}
     />));
-    for (const text of [method, cost, "First lot", "2026-06-03", "1,001"]) {
+    for (const text of [method, cost, "Any issuer", "First lot", "2026-06-03", "1,001"]) {
       expect(container.textContent).toContain(text);
     }
   });

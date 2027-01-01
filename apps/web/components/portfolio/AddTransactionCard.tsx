@@ -384,16 +384,17 @@ export function AddTransactionCard({
       if (!(error instanceof RangeError)) throw error;
     }
   }
+  const points = value.pointsFunding;
   const invalidPurchase = value.type === "BUY" && !purchase;
   const grossTradeValue = purchase?.calculatedGrossAmount ?? roundMoney(value.quantity * value.unitPrice);
   const settlementAmount = effectiveCommissionAmount !== null && effectiveTaxAmount !== null
     ? value.type === "BUY"
-      ? purchase?.bookedCostAmount ?? null
+      ? purchase?.settlementAmount ?? purchase?.bookedCostAmount ?? null
       : roundMoney(grossTradeValue - effectiveCommissionAmount - effectiveTaxAmount)
     : null;
 
   const submitDisabled =
-    (value.brokerGrossAmount !== undefined && effectiveCommissionAmount === null) ||
+    ((points || value.brokerGrossAmount !== undefined) && effectiveCommissionAmount === null) ||
     pending ||
     !value.accountId ||
     !selectedAccount ||
@@ -528,7 +529,7 @@ export function AddTransactionCard({
           </span>
           <select
             value={value.type}
-            onChange={(event) => onChange({ ...value, type: event.target.value as "BUY" | "SELL", brokerGrossAmount: undefined, purchaseMethod: undefined })}
+            onChange={(event) => onChange({ ...value, type: event.target.value as "BUY" | "SELL", pointsFunding: undefined, brokerGrossAmount: undefined, purchaseMethod: undefined })}
             className={fieldClassName}
             data-testid="tx-type-select"
           >
@@ -745,7 +746,36 @@ export function AddTransactionCard({
         </label>
       )}
 
-      {invalidPurchase && <p role="alert" className="text-sm text-rose-600">{copy.invalidAmounts}</p>}
+      {value.type === "BUY" && process.env.NEXT_PUBLIC_POINTS_PURCHASES === "true" && (
+        <fieldset className="mt-4 space-y-3 text-sm">
+          <label className="flex items-center gap-2">
+            <input type="checkbox" data-testid="points-only" checked={!!points}
+              onChange={event => setField("pointsFunding", event.target.checked
+                ? { evidence: "USER_INSTRUCTION", currency: value.priceCurrency, cashAmount: 0 } : undefined)} />
+            {copy.pointsOnly}
+          </label>
+          {points && <>
+            <label className="block">{copy.program}
+              <input className={fieldClassName} maxLength={200} value={points.program ?? ""}
+                onChange={event => setField("pointsFunding", { ...points, program: event.target.value || undefined })} />
+            </label>
+            <label className="block">{copy.count}
+              <input className={fieldClassName} data-testid="points-count" type="number" step="any" min="0"
+                value={points.count ?? ""} onChange={event => setField("pointsFunding", { ...points, count: parseOptionalNumber(event.target.value) })} />
+            </label>
+            <label className="block">{copy.amount} ({points.currency})
+              <input className={fieldClassName} data-testid="points-value" type="number" step="0.0001" min="0.0001"
+                value={points.amount ?? ""} onChange={event => setField("pointsFunding", { ...points, amount: parseOptionalNumber(event.target.value) })} />
+            </label>
+            {purchase && effectiveCommissionAmount !== null && <div aria-live="polite">
+              <p>{copy.cost} · {formatCurrencyAmount(purchase.bookedCostAmount, value.priceCurrency, locale, 4)}</p>
+              <p>{copy.contribution} · {formatCurrencyAmount(purchase.bookedCostAmount, value.priceCurrency, locale, 4)} · {value.tradeDate}</p>
+              {purchase.redemptionRate != null && <p>{copy.rate} · {purchase.redemptionRate.toLocaleString(locale, { maximumFractionDigits: 6 })} {points.currency}</p>}
+            </div>}
+          </>}
+        </fieldset>
+      )}
+      {invalidPurchase && <p role="alert" className="text-sm text-rose-600">{points ? copy.pointsError : copy.invalidAmounts}</p>}
 
       {feeTuplelComplete ? (
         <div className="mt-6 grid gap-4 sm:grid-cols-2">

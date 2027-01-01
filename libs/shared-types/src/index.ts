@@ -2364,6 +2364,10 @@ export interface UnrealizedPnlAnalysisDto {
 export type PurchaseMethod = "ONE_TIME" | "RECURRING" | "UNKNOWN";
 
 export interface TransactionHistoryItemDto {
+  pointsRedemptionAmount?: number;
+  redemptionRate?: number | null;
+  pointsCount?: number;
+  pointsProgram?: string;
   purchaseMethod?: PurchaseMethod;
   settlementDate?: string;
   note?: string;

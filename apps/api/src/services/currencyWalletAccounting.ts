@@ -142,8 +142,7 @@ export function computeRealizedFxPnl(
  *   A: fxRateToUsd === null → balance += amount, WAC + realized unchanged.
  *   B: fxRateToUsd !== null, amount > 0 → weighted-average WAC update.
  *   C: fxRateToUsd !== null, amount < 0 → crystallize realized FX P&L.
- *   D: fxRateToUsd !== null, amount === 0 → return prev unchanged (DB CHECK
- *      prevents this; defensive guard only).
+ *   D: amount === 0 → preserve all wallet values before applying A–C.
  *
  * Throws InsufficientWalletBalanceError on:
  *   - outflow (amount < 0) that would take balance negative.
@@ -158,6 +157,9 @@ export function computeRealizedFxPnl(
 export function applyEntryToWalletState(prev: WalletState, entry: WalletEntry): WalletState {
   const { amount, fxRateToUsd, entryDate, currency, accountId } = entry;
 
+  // Points settlements must not round an existing sub-cent balance.
+  if (amount === 0) return { ...prev };
+
   // Case A: no FX rate stamped
   if (fxRateToUsd === null) {
     return {
@@ -165,11 +167,6 @@ export function applyEntryToWalletState(prev: WalletState, entry: WalletEntry): 
       wacFxToUsd: prev.wacFxToUsd,
       realizedFxPnlLifetime: prev.realizedFxPnlLifetime,
     };
-  }
-
-  // Case D: zero-amount FX entry (defensive; DB CHECK amount <> 0 prevents this)
-  if (amount === 0) {
-    return { ...prev };
   }
 
   // Case B: FX rate stamped, inflow

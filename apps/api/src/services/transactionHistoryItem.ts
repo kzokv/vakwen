@@ -10,12 +10,18 @@ export function matchesPurchaseMethod(trade: Transaction, method: TransactionHis
 export function transactionHistoryAmounts(trade: Transaction) {
   const purchase = trade.type === "BUY" ? resolvePurchaseAmounts(trade) : undefined;
   const grossTradeValueAmount = purchase?.effectiveGrossAmount ?? roundToDecimal(trade.quantity * trade.unitPrice, 2);
-  const settlementAmount = purchase?.bookedCostAmount ?? roundToDecimal(grossTradeValueAmount - trade.commissionAmount - trade.taxAmount, 2);
+  const settlementAmount = purchase?.settlementAmount ?? purchase?.bookedCostAmount ?? roundToDecimal(grossTradeValueAmount - trade.commissionAmount - trade.taxAmount, 2);
   return {
     brokerGrossAmount: trade.brokerGrossAmount,
     calculatedGrossAmount: purchase?.calculatedGrossAmount,
     grossTradeValueAmount,
     settlementAmount,
+    ...(trade.pointsFunding && {
+      pointsRedemptionAmount: purchase?.pointsRedemptionAmount,
+      redemptionRate: purchase?.redemptionRate,
+      pointsProgram: trade.pointsFunding.program,
+      pointsCount: trade.pointsFunding.count,
+    }),
     settlementAvailable: true,
     bookedCostAmount: purchase?.bookedCostAmount ?? null,
   };

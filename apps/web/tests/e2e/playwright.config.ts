@@ -26,6 +26,7 @@ export default createPlaywrightConfig({
   retries: 1,
   videoMode: "off",
   apiEnvOverrides: {
+    POINTS_PURCHASE_ACCOUNT_IDS: "acc-1",
     // Independent scenarios reuse fixture identities on one API process.
     // Keep quota enforcement active without accumulating a minute of cross-test traffic.
     RATE_LIMIT_WINDOW_MS: "1000",

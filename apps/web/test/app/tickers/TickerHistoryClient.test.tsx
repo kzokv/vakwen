@@ -1007,6 +1007,25 @@ describe("TickerHistoryClient", () => {
     ]);
   });
 
+  it("ticker purchase: confirm external points → retain the funding controls", async () => {
+    vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
+    try {
+      vi.mocked(fetchTickerDetailsHydration).mockImplementation(async input => input.primaryDetails);
+      const accounts = [testAccount("acc-twd", "TWD Brokerage", "TWD")];
+      const element = renderTickerHistoryClient(details, tickerInstrument, undefined, {
+        accounts, feeProfiles: feeProfilesFor(accounts), transactionMarketFilter: "TW",
+      });
+      await flushEffects();
+      await act(async () => findButtonByText(element, dict.tickerHistory.recordTransaction).click());
+      const checkbox = document.body.querySelector<HTMLInputElement>('[data-testid="points-only"]')!;
+      await act(async () => checkbox.click());
+      expect(checkbox.checked).toBe(true);
+      expect(document.body.querySelector('[data-testid="points-count"]')).not.toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("opens record transactions on market-scoped ticker pages with the first compatible account selected", async () => {
     vi.mocked(fetchTickerDetailsHydration).mockImplementation(async (input) => input.primaryDetails);
     const mixedCurrencyAccounts: AccountDto[] = [
