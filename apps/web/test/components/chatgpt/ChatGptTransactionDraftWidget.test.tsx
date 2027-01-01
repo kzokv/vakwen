@@ -398,6 +398,26 @@ describe("ChatGptTransactionDraftWidget", () => {
     expect(document.body.textContent).toContain("Reconnect in ChatGPT and opt in during consent");
     expect(buttonByText("Post selected").disabled).toBe(true);
   });
+  it("[points draft]: reviewed cash and contribution → second explicit review click posts the exact selected-row digest", async () => {
+    const initial = buildMockTransactionDraftWidgetData(); initial.selectedRowIds = ["row-1"];
+    const canonical = selectedPreview(initial); Object.assign(canonical.rows[0]!, {
+      pointsFunding: { evidence: "BROKER_STATEMENT", currency: "TWD", cashAmount: 0 },
+      netCashImpactAmount: 0, pointsRedemptionAmount: 1001.1234, bookedCostAmount: 1001.1234, sourceSnippet: "Reviewed payment excerpt",
+    }); canonical.capitalReductionDependencyDigest = "d".repeat(64);
+    const callTool = vi.fn().mockResolvedValueOnce({ structuredContent: canonical }).mockResolvedValue({ structuredContent: initial, _meta: { widget: initial } });
+    window.openai = { toolOutput: initial, toolResponseMetadata: { widget: initial }, widgetState: { mode: "post", selectedRowIds: initial.selectedRowIds, editRowId: null, confirmText: "POST 1 TRADES" }, callTool, setWidgetState: vi.fn(), notifyIntrinsicHeight: vi.fn() };
+    await act(async () => root.render(<ChatGptTransactionDraftWidget />)); await flushEffects();
+    await act(async () => { buttonByText("Post selected").click(); await Promise.resolve(); }); await flushEffects();
+    expect(callTool).toHaveBeenCalledTimes(1); expect(callTool).toHaveBeenNthCalledWith(1, initial.tools.previewPosting, { batchId: initial.batch.id, rowIds: ["row-1"], expectedBatchVersion: initial.batch.version });
+    const review = document.querySelector('[aria-label="Review payments"]');
+    expect(review?.textContent).toContain("1,001.1234");
+    expect(review?.textContent).toContain("Points contribution");
+    expect(review?.textContent).toContain("Reviewed payment excerpt");
+    const postButton = Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("Confirm") && button.textContent?.toLowerCase().includes("post"));
+    expect(postButton).toBeDefined();
+    await act(async () => { postButton!.click(); await Promise.resolve(); }); await flushEffects();
+    expect(callTool).toHaveBeenCalledWith(initial.tools.postRows, expect.objectContaining({ rowIds: ["row-1"], expectedRowVersions: [{ rowId: "row-1", expectedVersion: initial.rows[0]!.version }], capitalReductionDependencyDigest: canonical.capitalReductionDependencyDigest }));
+  });
   it("[dependent draft]: canonical material preview → second explicit review click posts the exact selected-row digest", async () => {
     const initial = buildMockTransactionDraftWidgetData(); initial.selectedRowIds = ["row-1"];
     const canonical = selectedPreview(initial); canonical.dependentCapitalReductions = [dependentChange()]; canonical.capitalReductionDependencyDigest = "d".repeat(64);

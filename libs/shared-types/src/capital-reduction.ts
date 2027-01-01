@@ -1,4 +1,4 @@
-import type { PurchasePaymentDto } from "./index.js";
+import type { PurchasePaymentDto, DraftPurchaseInput, McpTransactionDraftPostingPreviewGroupDto } from "./index.js";
 
 /** Decimal source inputs remain strings; displayed numbers must never replace source precision. */
 export interface CapitalReductionAnnouncementDto {
@@ -242,7 +242,27 @@ export interface CapitalReductionDependentChangeDto {
   snapshotFromDate: string;
 }
 
+export interface AiTradeReviewRowDto extends PurchasePaymentDto, DraftPurchaseInput {
+  accountId: string;
+  accountName: string;
+  rowNumber: number;
+  ticker: string;
+  type: "BUY" | "SELL";
+  tradeDate: string;
+  priceCurrency: string;
+  grossValueAmount: number;
+  calculatedGrossAmount?: number;
+  grossMismatch: boolean;
+  commissionAmount: number;
+  taxAmount: number;
+  bookedCostAmount?: number;
+  netCashImpactAmount: number;
+  settlementAmount: number;
+}
+
 export interface CapitalReductionTradePreviewDto extends PurchasePaymentDto {
+  rows?: AiTradeReviewRowDto[];
+  groups?: McpTransactionDraftPostingPreviewGroupDto[];
   redemptionValueDerived?: boolean;
   settlementAmount?: number;
   settlementAvailable?: boolean;

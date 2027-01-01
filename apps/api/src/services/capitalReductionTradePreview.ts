@@ -1,3 +1,5 @@
+import { groupDraftPayments } from "./draftPurchase.js";
+import { transactionHistoryAmounts } from "./transactionHistoryItem.js";
 import { assertPointsSettlements } from "./pointsSettlement.js";
 import { calculateBuyFees, resolvePurchaseAmounts, resolvePurchaseGross } from "@vakwen/domain";
 import { randomUUID } from "node:crypto";
@@ -123,7 +125,18 @@ export async function previewCapitalReductionTrades(persistence: Persistence, co
         suggestedCommissionAmount: calculateBuyFees(trade.feeSnapshot, resolvePurchaseGross(trade).effectiveGrossAmount, trade.priceCurrency).commissionAmount,
       }),
     } : {};
-    const preview = { ...purchase, previewId, dependentCapitalReductions: result.changes, capitalReductionDependencyDigest: result.dependencyDigest, expiresAt,
+    const rows = kind === "AI_BATCH" ? reserved.trades.map((item, index) => {
+      const amounts = transactionHistoryAmounts(item);
+      return {
+        ...inputs[index], ...amounts, rowNumber: index + 1, type: item.type, priceCurrency: item.priceCurrency,
+        accountId: item.accountId, accountName: store.accounts.find(account => account.id === item.accountId)!.name,
+        grossValueAmount: amounts.grossTradeValueAmount, netCashImpactAmount: amounts.cashImpactAmount,
+        bookedCostAmount: amounts.bookedCostAmount ?? undefined,
+        commissionAmount: item.commissionAmount, taxAmount: item.taxAmount,
+        grossMismatch: item.brokerGrossAmount != null && item.brokerGrossAmount !== amounts.calculatedGrossAmount,
+      };
+    }) : undefined;
+    const preview = { ...purchase, ...(rows && { rows, groups: groupDraftPayments(rows) }), previewId, dependentCapitalReductions: result.changes, capitalReductionDependencyDigest: result.dependencyDigest, expiresAt,
       confirmationDigest: capitalReductionDigest({ previewId, kind, actorId: context.actorId, owner: context.ownerUserId, accessDigest, inputDigest, accounting, dependencyDigest: result.dependencyDigest, expiresAt }) };
     (state(store).tradePreviews ??= []).push({ kind, actorId: context.actorId, accessDigest, accountingDigest: accounting, inputDigest, affectedAccountIds, trades: reserved.trades, preview });
     await writer.saveCapitalReductionStore(context.ownerUserId, store);
@@ -135,6 +148,9 @@ export async function commitCapitalReductionTrades(writer: TransactionWriteConte
   const accessDigest = await context.authorize(writer);
   const store = structuredClone(await writer.loadStore(context.ownerUserId, { marketDataTickers: inputs.map(input => input.ticker) }));
   const supplied = Object.values(proof).some(value => value !== undefined);
+  if (!supplied && kind === "AI_BATCH" && inputs.some(input => input.pointsFunding || input.brokerGrossAmount != null)) {
+    throw routeError(409, "payment_review_required", "Review the purchase payment before confirming");
+  }
   const record = supplied ? state(store).tradePreviews?.find(r => r.preview.previewId === proof.capitalReductionPreviewId && r.actorId === context.actorId && r.kind === kind) : undefined;
   if (supplied && (!record || record.accessDigest !== accessDigest || record.inputDigest !== capitalReductionDigest(inputs)
     || record.preview.capitalReductionDependencyDigest !== proof.capitalReductionDependencyDigest || record.preview.confirmationDigest !== proof.capitalReductionConfirmationDigest)) throw routeError(409, "capital_reduction_confirmation_mismatch", "Confirm the exact authorized trade preview");

@@ -1,4 +1,4 @@
-import { fundingAmendmentSchema } from "../validation/purchase.js";
+import { draftPurchaseFields, fundingAmendmentSchema } from "../validation/purchase.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { capitalReductionInputSchema, capitalReductionConfirmSchema, capitalReductionAnnouncementInputSchema } from "../validation/capitalReduction.js";
 import { z } from "zod";
@@ -225,6 +225,7 @@ const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
 const draftRecordTypeSchema = z.enum(["trade", "unsupported"]);
 
 export const mcpDraftCandidateSchema = z.object({
+  ...draftPurchaseFields,
   rowNumber: z.number().int().positive(),
   recordType: draftRecordTypeSchema.default("trade"),
   accountId: userScopedIdSchema.optional(),
@@ -252,7 +253,10 @@ export const mcpDraftCandidateSchema = z.object({
 // Keep a missing record type out of an edit. Zod applies inner defaults to optional object fields.
 const mcpDraftRowPatchSchema = mcpDraftCandidateSchema
   .omit({ rowNumber: true })
-  .extend({ recordType: draftRecordTypeSchema })
+  .extend({ recordType: draftRecordTypeSchema,
+    commissionAmount: bookedChargeFieldSchema("Commission").nullable(),
+    taxAmount: bookedChargeFieldSchema("Tax").nullable(),
+  })
   .partial();
 
 const toolDefinitions = {
@@ -927,7 +931,7 @@ const toolDefinitions = {
     _meta: appOnlyVisibilityMeta,
   },
   get_transaction_draft_batch_by_name: {
-    description: `Return one draft batch using a human batchLabel selector. Output stays ID-free except internal _meta. ${adviceBoundary}`,
+    description: `Return one draft batch using a human batchLabel selector. Show calculated and broker gross, fees, signed cash, points, booked cost and per-account currency totals. Confirm the exact returned breakdown. Output stays ID-free except internal _meta. ${adviceBoundary}`,
     inputSchema: z.object({
       ...mcpSharedInputShape,
       batchLabel: batchLabelSchema,

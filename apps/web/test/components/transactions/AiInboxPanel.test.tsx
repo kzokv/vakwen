@@ -11,6 +11,7 @@ vi.mock("../../../features/ai-inbox/service", () => ({
   fetchDraftBatches: (...args: unknown[]) => mockFetchDraftBatches(...args),
   fetchDraftBatch: (...args: unknown[]) => mockFetchDraftBatch(...args),
   archiveDraftBatch: vi.fn(),
+  fetchDraftPostingPreview: vi.fn(),
   confirmDraftRows: vi.fn(),
   deleteDraftBatch: vi.fn(),
   transitionDraftRows: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock("../../../hooks/useEventStream", () => ({
   useEventStream: vi.fn(),
 }));
 
-import { updateDraftRow } from "../../../features/ai-inbox/service";
+import { confirmDraftRows, fetchDraftPostingPreview, updateDraftRow } from "../../../features/ai-inbox/service";
 import { AiInboxPanel } from "../../../components/transactions/AiInboxPanel";
 import { buildMockTransactionDraftWidgetData } from "../../../components/chatgpt/mockTransactionDraftWidgetData";
 
@@ -73,6 +74,53 @@ describe("AiInboxPanel", () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+  });
+
+  it("inbox: missing payment in the preview → block posting until a complete review", async () => {
+    const widget = buildMockTransactionDraftWidgetData();
+    const pointsFunding = { currency: "TWD", cashAmount: 0, evidence: "USER_INSTRUCTION" } as const;
+    const row = { ...widget.rows[0]!, pointsFunding };
+    mockFetchDraftBatch.mockResolvedValue({ ...widget, rows: [row] });
+    const preview = { ...widget.postingPreview!, selectedRowIds: [row.id], rows: [widget.postingPreview!.rows[0]!],
+      capitalReductionDependencyDigest: "d".repeat(64) };
+    vi.mocked(fetchDraftPostingPreview).mockResolvedValueOnce(preview).mockResolvedValueOnce({ ...preview,
+      rows: [{ ...preview.rows[0]!, pointsFunding, netCashImpactAmount: 0, bookedCostAmount: 812010, pointsRedemptionAmount: 812010 }] });
+    await act(async () => root.render(<AiInboxPanel locale="en" />));
+    await flushEffects();
+    await act(async () => { container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
+    const click = async (label: string) => {
+      const button = Array.from(container.querySelectorAll("button")).find(entry => entry.textContent?.includes(label));
+      await act(async () => { button!.click(); });
+    };
+    await click("Post selected");
+    expect(confirmDraftRows).not.toHaveBeenCalled();
+    await click("Post selected");
+    expect(container.querySelector('[aria-label="Review payments"]')?.textContent).toContain("812,010");
+    expect(confirmDraftRows).not.toHaveBeenCalled();
+    await click("Confirm posting");
+    expect(confirmDraftRows).toHaveBeenCalledWith(widget.batch.id, [{ id: row.id, version: row.version }],
+      widget.batch.version, undefined, preview.capitalReductionDependencyDigest);
+  });
+
+  it("inbox: review incomplete evidence → retain explicit zero cash while selecting its source", async () => {
+    const widget = buildMockTransactionDraftWidgetData();
+    const row = { ...widget.rows[0], pointsFunding: { currency: "TWD", cashAmount: 0 } };
+    mockFetchDraftBatch.mockResolvedValue({ ...widget, rows: [row] });
+    await act(async () => root.render(<AiInboxPanel locale="zh-TW" />));
+    await flushEffects();
+    const click = async (label: string) => {
+      const button = Array.from(container.querySelectorAll("button")).find(entry => entry.textContent?.includes(label));
+      await act(async () => { button!.click(); });
+    };
+    await click("編輯");
+    const source = container.querySelector('select[aria-label="憑據"]') as HTMLSelectElement;
+    expect(source?.value).toBe("");
+    source.value = "BROKER_STATEMENT";
+    act(() => { source.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect((container.querySelector('[data-testid="points-cash"]') as HTMLInputElement).value).toBe("0");
+    await click("儲存");
+    expect(updateDraftRow).toHaveBeenCalledWith(widget.batch.id, row.id, row.version,
+      expect.objectContaining({ pointsFunding: { ...row.pointsFunding, evidence: "BROKER_STATEMENT" } }));
   });
 
   it("inbox: edit a purchase method → retain the row note and settlement date", async () => {

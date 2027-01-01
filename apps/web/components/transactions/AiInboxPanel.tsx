@@ -1,5 +1,9 @@
 "use client";
 
+import type { DraftPurchaseInput } from "@vakwen/shared-types";
+import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
+import { draftPayment, requiresReview, hasPayment, matchesDraftPreview, paymentIssue, invalidDraftPayment } from "../../features/ai-inbox/draftPayment";
+import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, CheckCircle2, Pencil, RefreshCw, Trash2, XCircle } from "lucide-react";
 import type { LocaleCode, McpTransactionDraftPostingPreviewDto } from "@vakwen/shared-types";
@@ -39,15 +43,17 @@ import { CapitalReductionDependentChanges } from "../../features/capital-reducti
 import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
 
 interface AiInboxPanelProps {
+  pointsEnabled?: boolean;
   initialBatchId?: string | null;
   initialContextId?: string | null;
   locale: LocaleCode;
   permissions?: SharedContextPermissions | null;
 }
 
-type EditDraft = Record<keyof DraftRowPatch, string>;
+type EditDraft = Record<Exclude<keyof DraftRowPatch, keyof DraftPurchaseInput>, string> & { payment: DraftPurchaseInput };
 
 const EMPTY_EDIT_DRAFT: EditDraft = {
+  payment: {},
   accountId: "",
   accountName: "",
   type: "",
@@ -108,6 +114,7 @@ function issueText(value: unknown): string {
 }
 
 function rowGross(row: DraftRow): number {
+  if (hasPayment(row) && row.brokerGrossAmount != null) return row.brokerGrossAmount;
   return row.quantity && row.unitPrice ? row.quantity * row.unitPrice : 0;
 }
 
@@ -134,6 +141,7 @@ function toEditDraft(row: DraftRow): EditDraft {
     commissionAmount: row.commissionAmount === null ? "" : String(row.commissionAmount),
     taxAmount: row.taxAmount === null ? "" : String(row.taxAmount),
     note: row.note ?? "",
+    payment: draftPayment(row),
     sourceSnippet: row.sourceSnippet ?? "",
   };
 }
@@ -147,6 +155,7 @@ function parseEditDraft(value: EditDraft): DraftRowPatch {
   };
   const textOrNull = (raw: string): string | null => raw.trim() || null;
   return {
+    ...(value.type === "BUY" ? value.payment : { brokerGrossAmount: null, pointsFunding: null }),
     accountId: textOrNull(value.accountId),
     accountName: textOrNull(value.accountName),
     type: value.type === "BUY" || value.type === "SELL" ? value.type : null,
@@ -168,7 +177,7 @@ function parseEditDraft(value: EditDraft): DraftRowPatch {
   };
 }
 
-export function AiInboxPanel({ initialBatchId, initialContextId, locale, permissions = null }: AiInboxPanelProps) {
+export function AiInboxPanel({ initialBatchId, initialContextId, locale, permissions = null, pointsEnabled = false }: AiInboxPanelProps) {
   const copy = aiInboxCopy[locale];
   const capitalCopy = getCapitalReductionCopy(locale);
   const [draftReview, setDraftReview] = useState<{ selectionKey: string; preview: McpTransactionDraftPostingPreviewDto } | null>(null);
@@ -254,7 +263,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
   const currentDraftPreview = draftReview?.selectionKey === draftSelectionKey ? draftReview.preview : null;
   const activeEditRow = detail?.rows.find((row) => row.id === editRowId) ?? null;
   const activeEditIssues = activeEditRow
-    ? [...activeEditRow.preflightIssues, ...activeEditRow.warnings].map(issueText)
+    ? [...activeEditRow.preflightIssues, ...activeEditRow.warnings].map(issue => paymentIssue(issue, locale) ?? issueText(issue))
     : [];
 
   async function mutate(action: () => Promise<DraftBatchDetail | { ok: true } | (DraftBatchDetail & { created: unknown[] })>, success: string) {
@@ -290,11 +299,10 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
       try {
         reviewed = await fetchDraftPostingPreview(detail.batch.id, selectedReadyRows.map(row => row.id), detail.batch.version);
         if (draftSelectionKeyRef.current !== draftSelectionKey) return;
-        if (reviewed.batchId !== detail.batch.id || reviewed.batchVersion !== detail.batch.version || JSON.stringify([...reviewed.selectedRowIds].sort()) !== JSON.stringify(selectedReadyRows.map(row => row.id).sort())) throw new Error(capitalCopy.dependentPreviewUnavailable);
-        if (reviewed.dependentCapitalReductions?.length) {
-          if (!reviewed.capitalReductionDependencyDigest) throw new Error(capitalCopy.dependentPreviewUnavailable);
+        if (!matchesDraftPreview(reviewed, detail.batch, selectedReadyRows)) throw new Error(capitalCopy.dependentPreviewUnavailable);
+        if (requiresReview(reviewed)) {
           setDraftReview({ selectionKey: draftSelectionKey, preview: reviewed });
-          setMessage(capitalCopy.dependentPreviewReady);
+          setMessage(reviewed.dependentCapitalReductions?.length ? capitalCopy.dependentPreviewReady : tradeCopy(locale).reviewPayments);
           return;
         }
       } catch (cause) { setError(cause instanceof Error ? cause.message : copy.actionError); return; }
@@ -306,10 +314,10 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
         return await confirmDraftRows(detail.batch.id, selectedReadyRows.map(row => ({ id: row.id, version: row.version })), detail.batch.version, confirmText || undefined, acceptedPreview?.capitalReductionDependencyDigest);
       } catch (cause) {
         setDraftReview(null);
-        if (acceptedPreview?.dependentCapitalReductions?.length) {
+        if (acceptedPreview && requiresReview(acceptedPreview)) {
           try {
             const refreshed = await fetchDraftPostingPreview(detail.batch.id, selectedReadyRows.map(row => row.id), detail.batch.version);
-            if (draftSelectionKeyRef.current === draftSelectionKey && (!refreshed.dependentCapitalReductions?.length || refreshed.capitalReductionDependencyDigest)) { setDraftReview({ selectionKey: draftSelectionKey, preview: refreshed }); setMessage(capitalCopy.postingPreviewRefreshed); }
+            if (draftSelectionKeyRef.current === draftSelectionKey && matchesDraftPreview(refreshed, detail.batch, selectedReadyRows)) { setDraftReview({ selectionKey: draftSelectionKey, preview: refreshed }); setMessage(capitalCopy.postingPreviewRefreshed); }
           } catch { /* Preserve the original rejection; never resubmit a rejected write. */ }
         }
         throw cause;
@@ -363,7 +371,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
       </Card>
 
       {message ? <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div> : null}
-      {error ? <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div> : null}
+      {error ? <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div> : null}
 
       <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
         <Card className="rounded-lg px-0 py-0">
@@ -516,7 +524,8 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                   </div>
                 </div>
 
-                <CapitalReductionDependentChanges changes={currentDraftPreview?.dependentCapitalReductions} locale={locale} />
+                <DraftPaymentReview preview={currentDraftPreview} locale={locale} />
+                    <CapitalReductionDependentChanges changes={currentDraftPreview?.dependentCapitalReductions} locale={locale} />
                 <div className="mt-4 flex flex-col gap-3 rounded-md border border-border bg-slate-50 p-3 lg:flex-row lg:items-end lg:justify-between">
                   <div>
                     <p className="text-sm font-medium text-slate-900">
@@ -548,7 +557,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                     onClick={() => void postSelectedRows()}
                   >
                     <CheckCircle2 className="mr-2 h-4 w-4" aria-hidden="true" />
-                    {currentDraftPreview?.dependentCapitalReductions?.length ? capitalCopy.confirmDraftPosting : copy.postSelected}
+                    {currentDraftPreview && requiresReview(currentDraftPreview) ? capitalCopy.confirmDraftPosting : copy.postSelected}
                   </Button>
                 </div>
               </Card>
@@ -635,7 +644,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                                 : row.feesSource === "CALCULATED" ? copy.calculatedFees : "-"}
                             </TableCell>
                             <TableCell className="max-w-[240px] text-xs text-slate-500">
-                              {[...row.preflightIssues, ...row.warnings].slice(0, 2).map(issueText).join(" · ") || "-"}
+                              {[...row.preflightIssues, ...row.warnings].slice(0, 2).map(issue => paymentIssue(issue, locale) ?? issueText(issue)).join(" · ") || "-"}
                             </TableCell>
                             <TableCell className="text-right">
                               <Button variant="ghost" size="sm" onClick={() => startEdit(row)} disabled={!canEditDrafts || row.state === "confirmed"}>
@@ -684,6 +693,8 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                         />
                       </label>
                     ))}
+                    {editDraft.type === "BUY" && <DraftPurchaseFields pointsEnabled={pointsEnabled} locale={locale} currency={editDraft.priceCurrency}
+                      value={editDraft.payment} onChange={payment => setEditDraft(current => ({ ...current, payment }))} />}
                     <TradeDateAndMethod locale={locale} isBuy={editDraft.type === "BUY"}
                       settlementDate={editDraft.settlementDate} purchaseMethod={editDraft.purchaseMethod}
                       onDate={(settlementDate) => setEditDraft((current) => ({ ...current, settlementDate }))}
@@ -721,10 +732,10 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                   <div className="mt-4 flex justify-end">
                     <Button
                       disabled={isMutating || !canEditDrafts}
-                      onClick={() => void mutate(
-                        () => updateDraftRow(detail.batch.id, activeEditRow.id, activeEditRow.version, parseEditDraft(editDraft)),
-                        copy.rowSaved,
-                      )}
+                      onClick={() => {
+                        if (invalidDraftPayment(editDraft.payment)) { setError(tradeCopy(locale).invalidAmounts); return; }
+                        void mutate(() => updateDraftRow(detail.batch.id, activeEditRow.id, activeEditRow.version, parseEditDraft(editDraft)), copy.rowSaved);
+                      }}
                     >
                       {copy.saveRow}
                     </Button>

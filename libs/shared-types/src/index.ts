@@ -3843,7 +3843,12 @@ export interface TransactionDraftBatchDto {
   deletedAt: string | null;
 }
 
-export interface TransactionDraftRowDto {
+export interface DraftPurchaseInput {
+  brokerGrossAmount?: number | null;
+  pointsFunding?: Partial<Omit<import("@vakwen/domain").PointsFunding, "cashDerived">> | null;
+}
+
+export interface TransactionDraftRowDto extends DraftPurchaseInput {
   settlementDate?: string | null;
   purchaseMethod?: PurchaseMethod | null;
   id: string;
@@ -3959,7 +3964,11 @@ export interface ChatGptAccountManagerWidgetDto {
   tools: ChatGptAccountManagerWidgetToolsDto;
 }
 
-export interface McpTransactionDraftPostingPreviewRowDto {
+export interface McpTransactionDraftPostingPreviewRowDto extends DraftPurchaseInput, PurchasePaymentDto {
+  bookedCostAmount?: number;
+  calculatedGrossAmount?: number;
+  settlementAmount?: number;
+  grossMismatch?: boolean;
   settlementDate?: string | null;
   purchaseMethod?: PurchaseMethod | null;
   note?: string | null;
@@ -3989,6 +3998,8 @@ export interface McpTransactionDraftPostingPreviewRowDto {
 }
 
 export interface McpTransactionDraftPostingPreviewGroupDto {
+  totalBookedCostAmount?: number;
+  totalPointsRedemptionAmount?: number;
   accountId: string;
   accountName: string;
   currency: CurrencyCode;

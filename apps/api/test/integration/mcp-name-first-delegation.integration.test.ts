@@ -1,6 +1,7 @@
+import { rewardPurchaseFixture } from "../helpers/fixtures.js";
 import { Buffer } from "node:buffer";
 import type { AiConnectorScope } from "@vakwen/shared-types";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { listMcpToolDefinitions } from "../../src/mcp/tools.js";
 import { createAiConnectorConnection } from "../../src/services/mcpConnectorLifecycle.js";
@@ -129,6 +130,7 @@ describe("mcp name-first delegation", () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await app.close();
   });
 
@@ -947,7 +949,7 @@ describe("mcp name-first delegation", () => {
     expect(ambiguous.body).toContain("matched multiple draft batches");
   });
 
-  it("[draft wrappers]: posting preview by batch label and row number keeps ids out of model-visible content", async () => {
+  it.each([false, true])("[draft wrappers]: posting preview by batch label and row number keeps ids out of model-visible content (funded draft %s)", async (funded) => {
     await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
     const { userId: sharedUserId } = await app.persistence.resolveOrCreateUser("google", "name-first-draft-user", {
       email: "name-first-draft@example.com",
@@ -991,6 +993,8 @@ describe("mcp name-first delegation", () => {
     expect(delegated).toBeDefined();
     const portfolio = { label: delegated!.label, ...(delegated!.email ? { email: delegated!.email } : {}) };
 
+    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", account.id);
+    const payment = funded ? rewardPurchaseFixture() : {};
     const candidates = [
       {
         rowNumber: 1,
@@ -1001,6 +1005,8 @@ describe("mcp name-first delegation", () => {
         marketCode: "TW",
         quantity: 1,
         unitPrice: 100,
+        ...payment,
+        ...(funded && { tradeTimestamp: "2026-01-05T09:00:00.1234567Z" }),
         priceCurrency: "TWD",
         tradeDate: "2026-01-05",
         settlementDate: "2026-01-07",
@@ -1026,7 +1032,7 @@ describe("mcp name-first delegation", () => {
     }>(preflight.body);
     expect(preflightBody.result.structuredContent.rows[0]).toMatchObject({
       rowNumber: 1,
-      normalized: { accountName, settlementDate: "2026-01-07", purchaseMethod: "ONE_TIME", note: "January allocation" },
+      normalized: { ...payment, ...(funded && { bookedCostAmount: 1001, cashImpactAmount: -101, pointsRedemptionAmount: 900 }), accountName, settlementDate: "2026-01-07", purchaseMethod: "ONE_TIME", note: "January allocation" },
     });
     expect(JSON.stringify(preflightBody.result.structuredContent)).not.toContain("accountId");
 
@@ -1066,6 +1072,18 @@ describe("mcp name-first delegation", () => {
     }>(listed.body);
     const batchLabel = listedBody.result.structuredContent.batches[0]?.batchLabel;
     expect(batchLabel).toBe("name-first preview import");
+    if (funded) {
+      const edit = { portfolio, batchLabel, rows: [{ rowNumber: 1, patch: { brokerGrossAmount: 1001, tradeTimestamp: "2026-01-05T10:00:00.2345678Z" } }] };
+      const check = await callMcpTool(headers, sessionId, "update_transaction_draft_rows_by_name", edit);
+      const { result } = parseMcpJson<{ result: { structuredContent: { confirmationSummary: string; confirmationDigest: string } } }>(check.body);
+      expect(result.structuredContent).toMatchObject({ rows: [{ state: "ready", tradeTimestamp: "2026-01-05T10:00:00.2345678Z", cashImpactAmount: -102, bookedCostAmount: 1002 }] });
+      expect(JSON.stringify(result.structuredContent)).not.toContain("accountId");
+      const invalid = await callMcpTool(headers, sessionId, "update_transaction_draft_rows_by_name", {
+        ...edit, rows: [{ rowNumber: 1, patch: { brokerGrossAmount: 800 } }],
+      });
+      expect(parseMcpJson<{ result: { structuredContent: object } }>(invalid.body).result.structuredContent)
+        .toMatchObject({ rows: [{ state: "needs_clarification", issues: [{ code: "funding_requires_review" }] }] });
+    }
 
     const preview = await callMcpTool(headers, sessionId, "get_transaction_draft_posting_preview_by_name", {
       portfolio,
@@ -1089,6 +1107,10 @@ describe("mcp name-first delegation", () => {
       rowNumber: 1, accountName, settlementDate: "2026-01-07", purchaseMethod: "ONE_TIME", note: "January allocation",
     });
     expect(previewBody.result.structuredContent.confirmationDigest).toMatch(/^[a-f0-9]{64}$/);
+    if (funded) expect(previewBody.result.structuredContent.preview).toMatchObject({
+      rows: [{ ...payment, netCashImpactAmount: -101, pointsRedemptionAmount: 900, bookedCostAmount: 1001 }],
+      groups: [{ totalPointsRedemptionAmount: 900, totalBookedCostAmount: 1001 }],
+    });
     const visibleJson = JSON.stringify(previewBody.result.structuredContent);
     expect(visibleJson).not.toContain("batchId");
     expect(visibleJson).not.toContain("rowId");
@@ -1116,7 +1138,7 @@ describe("mcp name-first delegation", () => {
         _meta?: { postedRowIds?: string[]; createdTransactionIds?: string[] };
       };
     }>(posted.body);
-    expect(postedBody.result.structuredContent).toMatchObject({
+    expect(postedBody.result.structuredContent, posted.body).toMatchObject({
       outcome: "posted",
       batchLabel,
       postedRowNumbers: [1],
@@ -1128,6 +1150,14 @@ describe("mcp name-first delegation", () => {
     expect(postedVisibleJson).not.toContain("accountId");
     expect(postedBody.result._meta?.postedRowIds?.length).toBe(1);
     expect(postedBody.result._meta?.createdTransactionIds?.length).toBe(1);
+    if (funded) {
+      const retry = await callMcpTool(headers, sessionId, "post_transaction_draft_rows_by_name", {
+        portfolio, batchLabel, rowNumbers: [1], idempotencyKey: "name-first-post-1",
+        confirmationSummary: previewBody.result.structuredContent.confirmationSummary,
+        confirmationDigest: previewBody.result.structuredContent.confirmationDigest,
+      });
+      expect(parseMcpJson<typeof postedBody>(retry.body).result._meta?.createdTransactionIds).toEqual(postedBody.result._meta?.createdTransactionIds);
+    }
 
     const recentByName = await callMcpTool(headers, sessionId, "get_recent_transactions", {
       portfolio,
@@ -1142,6 +1172,9 @@ describe("mcp name-first delegation", () => {
       result: { structuredContent: { total: number; items: Array<{ accountName: string }> } };
     }>(recentByName.body);
     expect(recentByNameBody.result.structuredContent.total).toBe(1);
+    if (funded) {
+      expect(recentByNameBody.result.structuredContent.items).toMatchObject([{ cashImpactAmount: -101, bookedCostAmount: 1001, pointsRedemptionAmount: 900 }]);
+    }
     expect(recentByNameBody.result.structuredContent.items[0]?.accountName).toBe(accountName);
 
     const cashByName = await callMcpTool(headers, sessionId, "get_cash_balance_summary", {
