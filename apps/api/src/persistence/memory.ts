@@ -6944,6 +6944,9 @@ export class MemoryPersistence implements Persistence {
   }
 
   async bulkInsertCashLedgerEntries(userId: string, entries: CashLedgerEntry[]): Promise<void> {
+    if (!this.accountingReplaySimulation && entries.some(row => row.userId !== userId || row.amount === 0)) {
+      throw new Error("Invalid owner or standalone zero settlement");
+    }
     const captured=structuredClone({userId,entries});
     return this.withOwnerTransaction(userId,shadow=>shadow.bulkInsertCashLedgerEntriesInternal(captured.userId, captured.entries));
   }

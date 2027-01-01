@@ -10889,49 +10889,7 @@ export class PostgresPersistence implements Persistence {
       const feePolicySnapshotId = feePolicySnapshotIdForTrade(trade.id);
       await insertTradeFeePolicySnapshot(client, userId, feePolicySnapshotId, trade, trade.feeSnapshot, trade.bookedAt);
 
-      await client.query(
-        `INSERT INTO trade_events (
-           id, user_id, account_id, ticker, market_code, instrument_type, trade_type,
-           quantity, unit_price, price_currency, trade_date, trade_timestamp, booking_sequence, commission_amount,
-           tax_amount, is_day_trade, fee_policy_snapshot_id, source, source_reference, booked_at,
-           reversal_of_trade_event_id, fees_source, broker_gross_amount, transaction_note, settlement_date, purchase_method, points_funding
-         ) VALUES (
-           $1, $2, $3, $4, $5, $6, $7,
-           $8, $9, $10, $11, $12, $13, $14,
-           $15, $16, $17, $18, $19, $20,
-           $21, $22, $23, $24, $25, $26, $27
-         )`,
-        [
-          trade.id,
-          trade.userId,
-          trade.accountId,
-          trade.ticker,
-          // KZO-169: marketCode is required on BookedTradeEvent.
-          trade.marketCode,
-          trade.instrumentType,
-          trade.type,
-          trade.quantity,
-          trade.unitPrice,
-          trade.priceCurrency,
-          trade.tradeDate,
-          accountingTimestampParameter(trade.tradeTimestamp ?? trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
-          trade.bookingSequence ?? 1,
-          trade.commissionAmount,
-          trade.taxAmount,
-          trade.isDayTrade,
-          feePolicySnapshotId,
-          trade.source ?? "legacy_transaction",
-          trade.sourceReference ?? trade.id,
-          accountingTimestampParameter(trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
-          trade.reversalOfTradeEventId ?? null,
-          trade.feesSource ?? "CALCULATED",
-          trade.brokerGrossAmount ?? null,
-          trade.note ?? null,
-          trade.settlementDate ?? null,
-          trade.purchaseMethod ?? null,
-          trade.pointsFunding ?? null,
-        ],
-      );
+      await insertTradeEvent(client, trade, feePolicySnapshotId);
 
       await client.query(
         `INSERT INTO cash_ledger_entries (
@@ -11049,49 +11007,7 @@ export class PostgresPersistence implements Persistence {
     const feePolicySnapshotId = feePolicySnapshotIdForTrade(trade.id);
     await insertTradeFeePolicySnapshot(client, userId, feePolicySnapshotId, trade, trade.feeSnapshot, trade.bookedAt);
 
-    await client.query(
-      `INSERT INTO trade_events (
-         id, user_id, account_id, ticker, market_code, instrument_type, trade_type,
-         quantity, unit_price, price_currency, trade_date, trade_timestamp, booking_sequence, commission_amount,
-         tax_amount, is_day_trade, fee_policy_snapshot_id, source, source_reference, booked_at,
-         reversal_of_trade_event_id, fees_source, broker_gross_amount, transaction_note, settlement_date, purchase_method, points_funding
-       ) VALUES (
-         $1, $2, $3, $4, $5, $6, $7,
-         $8, $9, $10, $11, $12, $13, $14,
-         $15, $16, $17, $18, $19, $20,
-         $21, $22, $23, $24, $25, $26, $27
-       )`,
-      [
-        trade.id,
-        trade.userId,
-        trade.accountId,
-        trade.ticker,
-        // KZO-169: marketCode is required on BookedTradeEvent.
-        trade.marketCode,
-        trade.instrumentType,
-        trade.type,
-        trade.quantity,
-        trade.unitPrice,
-        trade.priceCurrency,
-        trade.tradeDate,
-        accountingTimestampParameter(trade.tradeTimestamp ?? trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
-        trade.bookingSequence ?? 1,
-        trade.commissionAmount,
-        trade.taxAmount,
-        trade.isDayTrade,
-        feePolicySnapshotId,
-        trade.source ?? "legacy_transaction",
-        trade.sourceReference ?? trade.id,
-        accountingTimestampParameter(trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
-        trade.reversalOfTradeEventId ?? null,
-        trade.feesSource ?? "CALCULATED",
-        trade.brokerGrossAmount ?? null,
-        trade.note ?? null,
-        trade.settlementDate ?? null,
-        trade.purchaseMethod ?? null,
-        trade.pointsFunding ?? null,
-      ],
-    );
+    await insertTradeEvent(client, trade, feePolicySnapshotId);
 
     await client.query(
       `INSERT INTO cash_ledger_entries (
@@ -16026,11 +15942,25 @@ export class PostgresPersistence implements Persistence {
   private async verifyPointsChecks(client: PoolClient) {
     const result = await client.query<{ name: string; definition: string }>(
       `SELECT conname AS name, pg_get_constraintdef(oid) AS definition FROM pg_constraint
-        WHERE conrelid='public.cash_ledger_entries'::regclass AND contype='c' AND convalidated
-          AND conname IN ('cash_ledger_entries_amount_check','ck_cash_ledger_entries_entry_type_amount_direction',
-                          'cash_ledger_entries_amount_ntd_check')`);
+        WHERE contype='c' AND convalidated AND (
+          (conrelid='public.cash_ledger_entries'::regclass AND conname IN
+            ('cash_ledger_entries_amount_check','ck_cash_ledger_entries_entry_type_amount_direction','cash_ledger_entries_amount_ntd_check'))
+          OR (conrelid='public.trade_events'::regclass AND conname='trade_events_points_funding_check'))`);
     const checks = new Map(result.rows.map(row => [row.name, row.definition]));
-    if (checks.size !== 2 || checks.get("cash_ledger_entries_amount_check") !== pointsAmountCheck ||
+    const trigger = await client.query<{ body: string }>(
+      `SELECT p.prosrc AS body FROM pg_trigger t
+         JOIN pg_proc p ON p.oid=t.tgfoid
+         JOIN pg_language l ON l.oid=p.prolang
+        WHERE t.tgrelid='public.cash_ledger_entries'::regclass AND t.tgname='check_points_settlement'
+          AND t.tgenabled='O' AND t.tgtype=23 AND t.tgqual IS NULL AND t.tgattr='' AND NOT t.tgisinternal
+          AND p.pronamespace='public'::regnamespace AND p.proname='guard_points_settlement'
+          AND l.lanname='plpgsql' AND NOT p.prosecdef AND p.proconfig IS NULL`);
+    const sql = await fs.readFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)),
+      "../../../../db/migrations/128_points_settlement.sql"), "utf8");
+    const expectedBody = sql.split("AS $$")[1]?.split("$$;")[0]?.trim();
+    if (!expectedBody || trigger.rows[0]?.body.trim() !== expectedBody ||
+        checks.get("trade_events_points_funding_check") !== pointsFundingCheck ||
+        checks.size !== 3 || checks.get("cash_ledger_entries_amount_check") !== pointsAmountCheck ||
         checks.get("ck_cash_ledger_entries_entry_type_amount_direction") !== pointsDirectionCheck) {
       throw new Error("Invalid points settlement constraints");
     }
@@ -17084,49 +17014,7 @@ export class PostgresPersistence implements Persistence {
       const feePolicySnapshotId = feePolicySnapshotIdForTrade(tx.id);
       await insertTradeFeePolicySnapshot(client, userId, feePolicySnapshotId, tx, tx.feeSnapshot, tx.bookedAt);
 
-      await client.query(
-        `INSERT INTO trade_events (
-           id, user_id, account_id, ticker, market_code, instrument_type, trade_type,
-           quantity, unit_price, price_currency, trade_date, trade_timestamp, booking_sequence, commission_amount,
-           tax_amount, is_day_trade, fee_policy_snapshot_id, source, source_reference, booked_at,
-           reversal_of_trade_event_id, fees_source, broker_gross_amount, transaction_note, settlement_date, purchase_method, points_funding
-         ) VALUES (
-           $1, $2, $3, $4, $5, $6, $7,
-           $8, $9, $10, $11, $12, $13, $14,
-           $15, $16, $17, $18, $19, $20,
-           $21, $22, $23, $24, $25, $26, $27
-         )`,
-        [
-          tx.id,
-          tx.userId,
-          tx.accountId,
-          tx.ticker,
-          // KZO-169: marketCode is required on BookedTradeEvent.
-          tx.marketCode,
-          tx.instrumentType,
-          tx.type,
-          tx.quantity,
-          tx.unitPrice,
-          tx.priceCurrency,
-          tx.tradeDate,
-          accountingTimestampParameter(tx.tradeTimestamp ?? tx.bookedAt ?? new Date(`${tx.tradeDate}T00:00:00.000Z`).toISOString()),
-          tx.bookingSequence ?? 1,
-          tx.commissionAmount,
-          tx.taxAmount,
-          tx.isDayTrade,
-          feePolicySnapshotId,
-          tx.source ?? "legacy_transaction",
-          tx.sourceReference ?? tx.id,
-          accountingTimestampParameter(tx.bookedAt ?? new Date(`${tx.tradeDate}T00:00:00.000Z`).toISOString()),
-          tx.reversalOfTradeEventId ?? null,
-          tx.feesSource ?? "CALCULATED",
-          tx.brokerGrossAmount ?? null,
-          tx.note ?? null,
-          tx.settlementDate ?? null,
-          tx.purchaseMethod ?? null,
-          tx.pointsFunding ?? null,
-        ],
-      );
+      await insertTradeEvent(client, tx, feePolicySnapshotId);
     }
 
     const retainedTradeEventIds = new Set(
@@ -17815,7 +17703,11 @@ export class PostgresPersistence implements Persistence {
     }
   }
 
-  async bulkInsertCashLedgerEntries(_userId: string, entries: CashLedgerEntry[]): Promise<void> {
+  async bulkInsertCashLedgerEntries(userId: string, entries: CashLedgerEntry[]): Promise<void> {
+    // Points settlements must be published with the full transaction under the owner lock.
+    if (entries.some(row => row.userId !== userId || row.amount === 0)) {
+      throw new Error("Invalid owner or standalone zero settlement");
+    }
     for (const row of entries) if (row.bookedAt) assertExecutableAccountingTimestamp(row.bookedAt, `${row.id}.bookedAt`);
     for (const entry of entries) {
       await this.pool.query(
@@ -25263,6 +25155,52 @@ function feePolicySnapshotIdForTrade(tradeEventId: string): string {
   return `trade-fee-snapshot:${tradeEventId}`;
 }
 
+async function insertTradeEvent(client: PoolClient, trade: BookedTradeEvent, feePolicySnapshotId: string) {
+  await client.query(
+    `INSERT INTO trade_events (
+       id, user_id, account_id, ticker, market_code, instrument_type, trade_type,
+       quantity, unit_price, price_currency, trade_date, trade_timestamp, booking_sequence, commission_amount,
+       tax_amount, is_day_trade, fee_policy_snapshot_id, source, source_reference, booked_at,
+       reversal_of_trade_event_id, fees_source, broker_gross_amount, transaction_note, settlement_date, purchase_method, points_funding
+     ) VALUES (
+       $1, $2, $3, $4, $5, $6, $7,
+       $8, $9, $10, $11, $12, $13, $14,
+       $15, $16, $17, $18, $19, $20,
+       $21, $22, $23, $24, $25, $26, $27
+     )`,
+    [
+      trade.id,
+      trade.userId,
+      trade.accountId,
+      trade.ticker,
+      // KZO-169: marketCode is required on BookedTradeEvent.
+      trade.marketCode,
+      trade.instrumentType,
+      trade.type,
+      trade.quantity,
+      trade.unitPrice,
+      trade.priceCurrency,
+      trade.tradeDate,
+      accountingTimestampParameter(trade.tradeTimestamp ?? trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
+      trade.bookingSequence ?? 1,
+      trade.commissionAmount,
+      trade.taxAmount,
+      trade.isDayTrade,
+      feePolicySnapshotId,
+      trade.source ?? "legacy_transaction",
+      trade.sourceReference ?? trade.id,
+      accountingTimestampParameter(trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
+      trade.reversalOfTradeEventId ?? null,
+      trade.feesSource ?? "CALCULATED",
+      trade.brokerGrossAmount ?? null,
+      trade.note ?? null,
+      trade.settlementDate ?? null,
+      trade.purchaseMethod ?? null,
+      trade.pointsFunding ?? null,
+    ],
+  );
+}
+
 async function insertTradeFeePolicySnapshot(
   client: PoolClient,
   userId: string,
@@ -25829,5 +25767,6 @@ function rateDateOrInverse(
   return Number(inverseRateText) === 0 ? null : inverseDate;
 }
 
+const pointsFundingCheck = "CHECK (((points_funding IS NULL) OR ((trade_type = 'BUY'::text) AND (jsonb_typeof(points_funding) = 'object'::text))))";
 const pointsAmountCheck = "CHECK (((amount <> (0)::numeric) OR ((entry_type = 'TRADE_SETTLEMENT_OUT'::text) AND (source = 'trade_settlement'::text) AND (related_trade_event_id IS NOT NULL) AND (amount = (0)::numeric))))";
 const pointsDirectionCheck = "CHECK ((((entry_type = ANY (ARRAY['TRADE_SETTLEMENT_IN'::text, 'DIVIDEND_RECEIPT'::text, 'FX_TRANSFER_IN'::text, 'CAPITAL_REPAYMENT_RECEIPT'::text, 'CAPITAL_FRACTION_RECEIPT'::text])) AND (amount > (0)::numeric)) OR ((entry_type = ANY (ARRAY['TRADE_SETTLEMENT_OUT'::text, 'DIVIDEND_DEDUCTION'::text, 'FX_TRANSFER_OUT'::text, 'CAPITAL_REDUCTION_FEE_PAYMENT'::text])) AND (amount < (0)::numeric)) OR (entry_type = ANY (ARRAY['MANUAL_ADJUSTMENT'::text, 'REVERSAL'::text])) OR ((entry_type = 'TRADE_SETTLEMENT_OUT'::text) AND (source = 'trade_settlement'::text) AND (related_trade_event_id IS NOT NULL) AND (amount = (0)::numeric))))";

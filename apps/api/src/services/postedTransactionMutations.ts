@@ -1,6 +1,6 @@
 import { capitalReductionDigest } from "./capitalReductionReplay.js";
 import { createHash, randomUUID } from "node:crypto";
-import { calculateBuyFees, calculateSellFees, resolvePurchaseGross, resolvePurchaseAmounts, roundToDecimal } from "@vakwen/domain";
+import { calculateBuyFees, calculateSellFees, resolvePurchaseGross, resolvePurchaseAmounts, signedPurchaseSettlement, roundToDecimal } from "@vakwen/domain";
 import type {
   MarketCode,
   PostedTransactionMutationConfirmRequestDto,
@@ -229,7 +229,7 @@ function accountRevisionsMatch(
 function settlementAmountForTrade(trade: BookedTradeEvent): number {
   const gross = roundToDecimal(trade.quantity * trade.unitPrice, 2);
   return trade.type === "BUY"
-    ? trade.pointsFunding ? 0 : resolvePurchaseAmounts(trade).bookedCostAmount
+    ? Math.abs(signedPurchaseSettlement(trade))
     : roundToDecimal(gross - trade.commissionAmount - trade.taxAmount, 2);
 }
 

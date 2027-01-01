@@ -1,3 +1,4 @@
+import { assertPointsSettlements } from "./pointsSettlement.js";
 import type { FastifyBaseLogger } from "fastify";
 import { heapTelemetry } from "./heapTelemetry.js";
 import { compareAccountingTimestamps } from "./accountingTimestamp.js";
@@ -64,6 +65,7 @@ export async function commitPositionReplay(
 ): Promise<ReplaySummary> {
   return persistence.withTransactionWriteLock(userId, async (writer) => {
     const authoritativeStore = structuredClone(await writer.loadStore(userId, { marketDataTickers: [ticker] }));
+    assertPointsSettlements(userId, authoritativeStore.accounting);
     const simulation = MemoryPersistence.forAccountingReplay();
     await simulation.saveStore(structuredClone(authoritativeStore));
     const summary = await replayPositionHistory(simulation, userId, accountId, ticker, options);

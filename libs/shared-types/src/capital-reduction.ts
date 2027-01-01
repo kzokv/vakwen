@@ -241,6 +241,11 @@ export interface CapitalReductionDependentChangeDto {
 }
 
 export interface CapitalReductionTradePreviewDto {
+  pointsRedemptionAmount?: number;
+  redemptionRate?: number | null;
+  redemptionValueDerived?: boolean;
+  settlementAmount?: number;
+  settlementAvailable?: boolean;
   calculatedGrossAmount?: number;
   effectiveGrossAmount?: number;
   brokerGrossAmount?: number;

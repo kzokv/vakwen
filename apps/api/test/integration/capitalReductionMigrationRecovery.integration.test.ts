@@ -64,7 +64,23 @@ postgres("capital reduction migration recovery guards", () => {
     await reopen();
     await reopen();
     expect(await financialState()).toEqual(before);
-    await expect(pool.query("UPDATE cash_ledger_entries SET amount=0, source='manual' WHERE related_trade_event_id='synthetic-recovery-precision-buy'")).rejects.toThrow(/check constraint/);
+    await expect(pool.query("UPDATE cash_ledger_entries SET amount=0 WHERE related_trade_event_id='synthetic-recovery-precision-buy'"))
+      .rejects.toThrow(/matching points purchase/);
+    await expect(pool.query("UPDATE cash_ledger_entries SET amount=0, source='manual' WHERE related_trade_event_id='synthetic-recovery-precision-buy'"))
+      .rejects.toMatchObject({ code: "23514" });
+    await expect(persistence.bulkInsertCashLedgerEntries("user-1", [{
+      id: "invalid-zero", userId: "user-1", accountId, currency: "TWD", amount: 0, entryDate: "2026-01-02",
+      source: "trade_settlement", entryType: "TRADE_SETTLEMENT_OUT", relatedTradeEventId: "synthetic-recovery-precision-buy",
+    }])).rejects.toThrow(/zero settlement/);
+  });
+
+  it.each([
+    "ALTER TABLE trade_events DROP CONSTRAINT trade_events_points_funding_check",
+    "ALTER TABLE cash_ledger_entries DISABLE TRIGGER check_points_settlement",
+  ])("points recovery: %s → reject incomplete ownership guards", async fault => {
+    await pool.query(fault);
+    await pool.query("DELETE FROM schema_migrations WHERE name='128_points_settlement.sql'");
+    await expect(reopen()).rejects.toThrow(/points settlement constraints/);
   });
 
   it.each(["cash_ledger_entries_amount_check", "ck_cash_ledger_entries_entry_type_amount_direction"])(

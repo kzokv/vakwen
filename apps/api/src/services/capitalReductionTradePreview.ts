@@ -1,3 +1,4 @@
+import { assertPointsSettlements } from "./pointsSettlement.js";
 import { calculateBuyFees, resolvePurchaseAmounts, resolvePurchaseGross } from "@vakwen/domain";
 import { randomUUID } from "node:crypto";
 import { currencyFor } from "@vakwen/shared-types";
@@ -75,6 +76,7 @@ async function reserveTrades(writer: TransactionWriteContext, store: Store, inpu
   return { trades, instruments: draft.instruments };
 }
 async function simulate(store: Store, trades: readonly BookedTradeEvent[], operationId: string, instruments: Store["instruments"]) {
+  assertPointsSettlements(store.userId, store.accounting);
   const draft = structuredClone(store);
   setStoreInstruments(draft, instruments);
   for (const trade of trades) appendTradeEvent(draft, structuredClone(trade));

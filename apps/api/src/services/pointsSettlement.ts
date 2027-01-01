@@ -17,7 +17,8 @@ export function assertPointsSettlements(userId: string, { facts }: AccountingSto
         entry.currency !== trade.priceCurrency || entry.currency !== currencyFor(trade.marketCode) ||
         entry.entryType !== "TRADE_SETTLEMENT_OUT" || entry.source !== "trade_settlement" ||
         entry.sourceReference !== trade.id || entry.amount !== 0 || entry.relatedDividendLedgerEntryId ||
-        entry.relatedCapitalReductionId || entry.fxTransferId || entry.entryDate !== trade.tradeDate) {
+        entry.relatedCapitalReductionId || entry.fxTransferId || entry.fxRateToUsd != null ||
+        entry.reversalOfCashLedgerEntryId || entry.entryDate !== trade.tradeDate) {
       throw new Error("Invalid or duplicate points settlement");
     }
     resolvePurchaseAmounts(trade);
