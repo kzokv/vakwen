@@ -1315,6 +1315,11 @@ export async function verifyFundingAmendment(app: TestApp) {
       expect((await post("previews/" + competing.previewId + "/confirm", { ...proof, fingerprint: competing.fingerprint,
         confirmationDigest: competing.confirmationDigest, confirmationSummary: competing.confirmationSummary })).statusCode).toBe(409);
       await assertTradeAndSettlement(after);
+      const report = await app.inject({ method: "GET", url: "/portfolio/points-contributions?limit=1" });
+      if (!pointsFunding) expect(report.json().totals).toEqual([]);
+      else expect(report.json().totals).toMatchObject([{ amount: 1001 + after,
+        unknownAmount: pointsFunding === funding ? 1001 : 0, unallocatedAmount: pointsFunding === aggregate ? 900 : 0,
+        programs: pointsFunding === detailed ? [{ program: "A", amount: 600 }, { program: "B", amount: 300 }] : [] }]);
       const wallets = await persistence.getCurrencyWalletSnapshotsForAccount(userId, accountId, "2026-01-06", "2026-01-06");
       expect(wallets.find(wallet => wallet.currency === "TWD")?.balanceNative).toBe(1200 + after);
     }
@@ -1330,6 +1335,7 @@ export async function verifyFundingAmendment(app: TestApp) {
       previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest,
     });
     expect(removed.statusCode, removed.body).toBe(200);
+    expect((await app.inject({ method: "GET", url: "/portfolio/points-contributions" })).json().total).toBe(0);
     expect((await persistence.loadStore(userId)).accounting.facts.tradeEvents).toHaveLength(0);
   } finally {
     vi.unstubAllEnvs();

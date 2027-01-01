@@ -80,6 +80,10 @@ for (const aggregate of [false, true]) {
     await postAndReload({ transactions, page });
     await transactions.assert.historyContainsPurchase("Monthly ETF order", "Synthetic A", "Synthetic B");
     await transactions.assert.historyContainsPurchase("Monthly ETF order", "NT$900", aggregate ? "-NT$101" : "NT$300");
+    await transactions.actions.openContributions();
+    await transactions.assert.contributionTotal("NT$900");
+    await transactions.actions.filterContributions("Synthetic A");
+    await transactions.assert.contributionTotal(aggregate ? null : "NT$600");
   });
 }
 

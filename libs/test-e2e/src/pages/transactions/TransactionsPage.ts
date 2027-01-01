@@ -9,6 +9,11 @@ export interface TTransactionsElements extends TElementLocatorHelpers {
   verificationPanel: Locator;
   recentTransactionsCard: Locator;
   recentTransactionsTable: Locator;
+  reportToggle: Locator;
+  reportProgram: Locator;
+  reportApply: Locator;
+  reportTotal: Locator;
+  reportEmpty: Locator;
   transactionHistoryTickerFilter: Locator;
   readOnlyMessage: Locator;
   tooltipAccountTrigger: Locator;
@@ -24,6 +29,11 @@ export class TransactionsPage extends BasePage<TTransactionsElements> {
       transactionStatus: this.locate("transaction-status", "Transaction Status"),
       verificationPanel: this.locate("transactions-verification-panel", "Transactions Verification Panel"),
       recentTransactionsCard: this.locate("transaction-history-browser", "Transaction History Browser"),
+      reportToggle: this.locate("points-report-toggle", "Points contributions"),
+      reportProgram: this.page.getByLabel("Reward program", { exact: true }),
+      reportApply: this.locate("points-report-apply", "Filter contributions"),
+      reportTotal: this.page.getByRole("heading", { name: /TWD.*Total/ }),
+      reportEmpty: this.page.getByText("No matching points contributions."),
       recentTransactionsTable: this.locate("transaction-history-table", "Transaction History Table"),
       transactionHistoryTickerFilter: this.locate("transaction-history-ticker-filter", "Transaction History Ticker Filter"),
       readOnlyMessage: this.locate("transactions-readonly", "Transactions Read Only Message"),

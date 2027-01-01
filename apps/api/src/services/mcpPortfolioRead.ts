@@ -1,4 +1,5 @@
 import { capitalReductionAsOfDate, loadCapitalReductionValuations } from "./capitalReductionValuation.js";
+import { pointsContributions, type ContributionFilters } from "./pointsContributions.js";
 import { matchesPurchaseFilters, transactionHistoryAmounts } from "./transactionHistoryItem.js";
 import type { CurrencyCode, MarketCode } from "@vakwen/domain";
 import {
@@ -241,6 +242,17 @@ function defaultRecentWindow(): { fromDate: string; toDate: string } {
     fromDate: from.toISOString().slice(0, 10),
     toDate: to.toISOString().slice(0, 10),
   };
+}
+
+export async function getPointsContributions(deps: McpReadServiceDeps,
+  input: ContributionFilters & { accountIds?: string[]; accountNames?: string[] }) {
+  const { auth, resolvedContext } = deps.requestContext;
+  const { portfolioContextUserId, shareId, shareCapabilities } = resolvedContext;
+  if (!auth.scopes.includes("portfolio:mcp_read") || (shareId && !shareCapabilities.includes("portfolio:mcp_read"))) {
+    throw routeError(403, "mcp_scope_required", "Portfolio read access required");
+  }
+  const store = await deps.app.persistence.loadStore(portfolioContextUserId, { marketDataTickers: [] });
+  return { portfolioContextUserId, ...pointsContributions(store, input, resolveAccountFilterIds(store, input)) };
 }
 
 export async function getRecentTransactions(

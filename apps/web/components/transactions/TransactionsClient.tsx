@@ -27,6 +27,7 @@ import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "../ui/Tabs";
 import { FundingAmendment } from "./FundingAmendment";
 import { HistoryTradeContext } from "./TradeContext";
 import { AiInboxPanel } from "./AiInboxPanel";
+import { PointsContributions } from "./PointsContributions";
 import { TransactionHistoryBrowser } from "./TransactionHistoryBrowser";
 import { resolveTransactionMarketCapabilityState } from "../../features/portfolio/transactionMarketCapabilities";
 
@@ -66,6 +67,7 @@ export function TransactionsClient({
   const router = useRouter();
   const searchParams = useSearchParams();
   const searchParamsKey = searchParams?.toString() ?? "";
+  const [reportRevision, setReportRevision] = useState(0);
   const [activeTab, setActiveTab] = useState<"posted" | "ai-inbox">(initialTab);
   const {
     uiDict: dict,
@@ -271,6 +273,7 @@ export function TransactionsClient({
   }
 
   function handleRefreshClick() {
+    setReportRevision(value => value + 1);
     void primary.refresh();
     if (activeTab === "posted") {
       void history.refresh();
@@ -378,6 +381,8 @@ export function TransactionsClient({
               {amendmentId && (
                 <AmendmentTarget key={`${contextRefreshSignal}-${amendmentId}`} tradeEventId={amendmentId} canAmend={canAmend} onPosted={handleRefreshClick} />
               )}
+              <PointsContributions key={cacheKey + "-" + contextRefreshSignal} accounts={effectiveTransactionAccountOptions}
+                locale={locale} revision={reportRevision} />
               <TransactionHistoryBrowser
                 canAmend={canAmend}
                 accountOptions={effectiveTransactionAccountOptions}

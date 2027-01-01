@@ -280,6 +280,12 @@ test.describe("MCP name-first delegation", () => {
     await sharesApi.assert.mxAssertEqual(posted.createdTransactionCount, 1, "created transaction count");
     assertNoVisibleIds(posted, "posting result");
 
+    const contributions = await callMcpTool(request, headers, sessionId, "get_points_contributions", {
+      portfolio: portfolioSelector, accountNames: [accountName], ticker: "2330",
+    });
+    const report = mcpStructuredContent<{ total: number }>(contributions, "get_points_contributions");
+    await sharesApi.assert.mxAssertEqual(report.total, 0, "cash purchases do not contribute points");
+
     const recentText = await callMcpTool(request, headers, sessionId, "get_recent_transactions", {
       portfolio: portfolioSelector,
       accountNames: [accountName],

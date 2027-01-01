@@ -11,3 +11,4 @@ export * from "./portfolioCapabilities.js";
 
 export * from "./cash-capital-reduction.js";
 export * from "./purchase.js";
+export * from "./pointsContributions.js";
