@@ -11,18 +11,20 @@ vi.mock("@vakwen/config", async (importOriginal) => {
   };
 });
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { redisQuotaStore } from "../../src/lib/requestQuota.js";
 import { buildApp } from "../../src/app.js";
 import type { CapitalReductionPreviewDto, CapitalReductionTradePreviewDto } from "@vakwen/shared-types";
 import { createTransaction } from "../../src/services/portfolio.js";
 import { capitalReductionInput, confirmation, postCapitalReduction, seedCapitalReductionHolding } from "../helpers/capitalReductionFixtures.js";
 import { loadMigrationManifest } from "../../src/persistence/migrationManifest.js";
 import {
-  verifyBrokerGrossReplay, verifyPointsPurchase, verifySplitPurchase,
+  verifyBrokerGrossReplay, verifyPointsPurchase, verifySplitPurchase, verifyRedemptions,
   verifyBackdatedSellReplayCommit,
   verifyDecreasingActionSellRace,
   verifyIncreasingActionSellRace,
@@ -84,7 +86,14 @@ describePostgres("transaction atomicity acceptance (Postgres)", () => {
   beforeEach(async () => {
     await resetDatabase();
     await applyBaselineMigration();
+    // Match the fresh database per case without sharing the same user's Redis quota across tests.
+    const namespace = randomUUID();
+    const quota = redisQuotaStore(redisUrl!);
     app = await buildApp({
+      quotaStore: {
+        take: (key, limit, windowMs) => quota.take(namespace + ":" + key, limit, windowMs),
+        close: () => quota.close!(),
+      },
       persistenceBackend: "postgres",
       postgresPoolMax: 1,
       registerWorkers: false,
@@ -93,6 +102,10 @@ describePostgres("transaction atomicity acceptance (Postgres)", () => {
 
   afterEach(async () => {
     if (app) await app.close();
+  });
+
+  it("multiple redemptions: preview → post → replay retains line attribution and aggregate evidence", async () => {
+    await verifyRedemptions(app);
   });
 
   it("split purchase: post → reload → replay → sell retains exact debit and contribution", async () => {

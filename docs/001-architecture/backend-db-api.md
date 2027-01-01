@@ -1095,17 +1095,39 @@ KZO-169 makes BUY/SELL transaction entry market-aware while leaving DIV/STOCK_DI
 
 Cash purchases accept a positive optional `brokerGrossAmount` in the trade currency. The preview reports `calculatedGrossAmount`, `effectiveGrossAmount`, `grossMismatch`, `commissionMismatch` and `bookedCostAmount`. For example, 37 shares at 27.05 calculate to 1,000.85. A broker gross of 1,000 plus commission of 1 and zero tax books 1,001 and debits 1,001. Omitting the gross books 1,001.85. Apply migrations 126 and 127 before deploying readers and writers. Migration 127 retains sub-cent lot precision across reloads. For rollback, keep both additive migrations in place and pause writes before reverting to an older application version that cannot preserve these fields.
 
-#### Points-only and split purchases (KZO-292, KZO-293)
+#### Points-only and split purchases (KZO-292–294)
 
-The transaction preview and posting endpoints accept one optional `pointsFunding` object for a BUY. Confirm externally earned reward points with `USER_INSTRUCTION` or `BROKER_STATEMENT`. Supply the settlement currency and at least one of `cashAmount` (nonnegative) and `amount` (positive redemption). Optional `program` and positive `count` are independent. The server derives one omitted amount from booked cost and rejects any difference at four-decimal precision. Explicit zero cash requires full redemption.
+The transaction preview and posting endpoints accept one optional `pointsFunding` object for a BUY. Confirm externally earned reward points with `USER_INSTRUCTION` or `BROKER_STATEMENT`. For the original single-redemption format, supply the settlement currency and at least one of `cashAmount` (nonnegative) and `amount` (positive redemption). Optional `program` and positive `count` are independent. The server derives one omitted amount from booked cost and rejects any difference at four-decimal precision. Explicit zero cash requires full redemption.
 
 ```json
 {"pointsFunding":{"evidence":"USER_INSTRUCTION","currency":"TWD","cashAmount":0,"count":3000}}
 ```
 
-The example above applied to a 1,000 purchase with 1 commission gives `pointsRedemptionAmount` and `bookedCostAmount` of 1,001, `settlementAmount` of 0 and `settlementAvailable` of true. The display rate never determines the redeemed amount. The trade owns its single redemption in `trade_events.points_funding` (nullable JSONB). An omitted amount remains distinguishable from a supplied value. Ordinary cash purchases omit the object entirely. Fee recalculation preserves confirmed amounts. Posted updates require a future funding amendment.
+The example above applied to a 1,000 purchase with 1 commission gives `pointsRedemptionAmount` and `bookedCostAmount` of 1,001, `settlementAmount` of 0 and `settlementAvailable` of true. The display rate never determines the redeemed amount. The trade owns its redemption details in `trade_events.points_funding` (nullable JSONB). An omitted amount remains distinguishable from a supplied value. Ordinary cash purchases omit the object entirely. Fee recalculation preserves confirmed amounts. Posted updates require a future funding amendment.
 
 For the same purchase, supplying `amount: 1000` and omitting cash yields `funding: SPLIT`, `settlementAmount: 1`, `cashImpactAmount: -1` and `pointsRedemptionAmount: 1000`. The server stores the resolved cash with an internal `cashDerived` flag. Preview and history identify `cashSource` and `redemptionSource` as `BROKER`, `MANUAL` or `DERIVED` where applicable. A supplied amount can specify `BROKER` or `MANUAL` independently inside `pointsFunding`. Without an override its source follows the evidence. Only the server can mark a value as derived. A fee change at preview requires review before posting.
+
+New clients can send an ordered `redemptions` array inside `pointsFunding`. Each line has its own stable ID. Omit the legacy top-level program, count, redemption value and redemption source when using lines. In this example with a booked cost of 1,000, B has a derived value of 300.
+
+```json
+{
+  "pointsFunding": {
+    "currency": "TWD", "cashAmount": 100, "evidence": "USER_INSTRUCTION",
+    "redemptions": [
+      {"id": "a", "kind": "INDIVIDUAL", "program": "A", "count": 3000, "amount": 600, "source": "BROKER"},
+      {"id": "b", "kind": "INDIVIDUAL", "program": "B"}
+    ]
+  }
+}
+```
+
+At most one of cash and the individual values may be missing. An unnamed individual appears as Unknown program. For a confirmed combined amount across several programs, replace the entire array with a single aggregate line.
+
+```json
+[{"id":"combined","kind":"AGGREGATE","amount":900,"programs":[{"program":"A","count":3000},{"program":"B"}]}]
+```
+
+Preview and history return the total once in `pointsRedemptionAmount` and details in `redemptions`. Each individual can have a separate rate. An aggregate shows Unallocated when programs are known and Unknown program when none is identified. The supporting `programs` array can be empty. Each entry may retain a name, a positive count or both. An aggregate has no rate. Legacy single redemptions read as one line with the purchase-scoped ID `legacy`. Before enabling detailed writes, upgrade all readers and replay workers. Older versions can silently discard attribution.
 
 Use the `funding` filter on `GET /portfolio/transactions`, `GET /transactions/history` and MCP `get_recent_transactions`. Exact filters are `CASH_ONLY`, `POINTS_ONLY` and `SPLIT`. Split buys appear in both `WITH_CASH` and `WITH_POINTS` even after a sale. All five filters exclude sales.
 

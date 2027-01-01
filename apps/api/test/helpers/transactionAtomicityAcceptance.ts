@@ -1126,3 +1126,55 @@ export async function verifySplitPurchase(app: TestApp) {
     vi.unstubAllEnvs();
   }
 }
+
+export async function verifyRedemptions(app: TestApp) {
+  const persistence = app.persistence;
+  const userId = "user-1";
+  await persistence.upsertInstruments(userId, [{ ticker, type: "STOCK", marketCode: "TW", name: "Synthetic rewards" }]);
+  const accountId = (await persistence.loadStore(userId)).accounts[0]!.id;
+  const post = (redemptions: object[], cashAmount: number | undefined, suffix = "") => app.inject({
+    method: "POST", url: "/portfolio/transactions" + suffix, headers: { "idempotency-key": randomUUID() },
+    payload: { ...transactionPayload({ accountId, ticker, quantity: 1, unitPrice: 1000, ...zeroCharges }),
+      tradeDate: "2026-01-02", pointsFunding: { evidence: "USER_INSTRUCTION", currency: "TWD", cashAmount, redemptions } },
+  });
+  const first = { id: "first", kind: "INDIVIDUAL", program: "A", count: 3000, amount: 600, source: "BROKER" };
+  const next = { id: "next", kind: "INDIVIDUAL", program: "B" };
+  const aggregate = { id: "combined", kind: "AGGREGATE", amount: 900, programs: [{ program: "A" }, { program: "B", count: 150 }] };
+  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+  try {
+    const cases = [
+      { lines: [first, next], cash: 100, expected: { pointsRedemptionAmount: 900, cashImpactAmount: -100,
+        redemptions: [{ ...first, rate: 0.2 }, { ...next, amount: 300, source: "DERIVED", rate: null }] } },
+      { lines: [aggregate], cash: undefined, expected: { pointsRedemptionAmount: 900, cashImpactAmount: -100,
+        redemptions: [{ ...aggregate, source: "MANUAL", rate: null }] } },
+      { lines: [first, { id: "unnamed", kind: "INDIVIDUAL", amount: 400 }], cash: 0, expected: {
+        funding: "POINTS_ONLY", cashImpactAmount: 0, pointsRedemptionAmount: 1000,
+        redemptions: [first, { id: "unnamed", amount: 400, source: "MANUAL" }] } },
+    ];
+    expect((await post([{ ...aggregate, programs: [{ count: 0.0001 }] }], 100, "/preview")).json())
+      .toMatchObject({ redemptions: [{ programs: [{ count: 0.0001 }], amount: 900, rate: null }] });
+    for (const { lines, cash, expected } of cases) {
+      expect((await post(lines, cash, "/preview")).json()).toMatchObject(expected);
+      expect((await post(lines, cash)).json()).toMatchObject(expected);
+    }
+    for (const invalid of [[], [first, { ...next, id: first.id }], [aggregate, next],
+      [{ ...aggregate, rate: 1 }], [first, { ...next, amount: 299 }], [next, { ...next, id: "third" }]]) {
+      expect((await post(invalid, 100)).statusCode).toBe(400);
+    }
+    await persistence.saveStore(await persistence.loadStore(userId));
+    await replayPositionHistory(persistence, userId, accountId, ticker, { marketCode: "TW" });
+    const invalid = (await persistence.loadStore(userId)).accounting;
+    const combined = invalid.facts.tradeEvents.find(trade => trade.pointsFunding?.redemptions?.[0].kind === "AGGREGATE")!;
+    combined.pointsFunding!.redemptions![0].amount = 899;
+    await expect(persistence.saveAccountingStore(userId, invalid)).rejects.toThrow();
+    const history = await app.inject({ method: "GET", url: "/transactions/history?funding=WITH_POINTS" });
+    const items = history.json().items;
+    expect(items).toHaveLength(3);
+    for (const { expected } of cases) {
+      expect(items).toContainEqual(expect.objectContaining({ ...expected, redemptionRate: null,
+        redemptions: expected.redemptions.map(line => expect.objectContaining(line)) }));
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}

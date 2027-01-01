@@ -435,6 +435,22 @@ const tickerChartQuerySchema = z.object({
 });
 
 const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
+const redemptionFields = {
+  id: z.string().trim().min(1).max(100),
+  source: z.enum(["BROKER", "MANUAL"]).optional(),
+};
+const programName = z.string().trim().min(1).max(200);
+const pointsCount = z.number().positive().optional();
+const redemptionSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    ...redemptionFields, kind: z.literal("INDIVIDUAL"), program: programName.optional(),
+    count: pointsCount, amount: z.number().positive().optional(),
+  }),
+  z.strictObject({
+    ...redemptionFields, kind: z.literal("AGGREGATE"), amount: z.number().positive(),
+    programs: z.array(z.strictObject({ program: programName.optional(), count: pointsCount })),
+  }),
+]);
 const purchaseAmountsSchema = {
   pointsFunding: z.strictObject({
     evidence: z.enum(["USER_INSTRUCTION", "BROKER_STATEMENT"]),
@@ -443,8 +459,9 @@ const purchaseAmountsSchema = {
     redemptionSource: z.enum(["BROKER", "MANUAL"]).optional(),
     currency: currencyCodeSchema,
     amount: z.number().positive().optional(),
-    count: z.number().positive().optional(),
-    program: z.string().trim().min(1).max(200).optional(),
+    count: pointsCount,
+    program: programName.optional(),
+    redemptions: z.array(redemptionSchema).min(1).optional(),
   }).optional(),
   brokerGrossAmount: bookedChargeFieldSchema("Broker gross").optional(),
   commissionAmount: bookedChargeFieldSchema("Commission").optional(),
