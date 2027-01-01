@@ -1,3 +1,5 @@
+import type { PurchasePaymentDto } from "./index.js";
+
 /** Decimal source inputs remain strings; displayed numbers must never replace source precision. */
 export interface CapitalReductionAnnouncementDto {
   eventId: string;
@@ -240,13 +242,7 @@ export interface CapitalReductionDependentChangeDto {
   snapshotFromDate: string;
 }
 
-export interface CapitalReductionTradePreviewDto {
-  funding?: import("@vakwen/domain").PurchaseFunding;
-  cashImpactAmount?: number;
-  cashSource?: import("@vakwen/domain").FundingSource;
-  redemptionSource?: import("@vakwen/domain").FundingSource;
-  pointsRedemptionAmount?: number;
-  redemptionRate?: number | null;
+export interface CapitalReductionTradePreviewDto extends PurchasePaymentDto {
   redemptionValueDerived?: boolean;
   settlementAmount?: number;
   settlementAvailable?: boolean;

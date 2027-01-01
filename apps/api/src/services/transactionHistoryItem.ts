@@ -1,19 +1,20 @@
 import { resolvePurchaseAmounts, roundToDecimal } from "@vakwen/domain";
-import type { TransactionHistoryItemDto } from "@vakwen/shared-types";
+import type { PurchaseFundingFilter, PurchaseMethod, TransactionHistoryItemDto } from "@vakwen/shared-types";
 import type { Transaction } from "../types/store.js";
 import { resolveAccountDisplayName } from "./mcpAccountHelpers.js";
 
-export function matchesFunding(trade: Transaction, filter?: import("@vakwen/shared-types").PurchaseFundingFilter) {
-  if (!filter) return true;
+export function matchesPurchaseFilters(
+  trade: Transaction,
+  { purchaseMethod, funding }: { purchaseMethod?: PurchaseMethod; funding?: PurchaseFundingFilter },
+) {
+  if (!purchaseMethod && !funding) return true;
   if (trade.type !== "BUY") return false;
-  const { funding, settlementAmount, pointsRedemptionAmount } = resolvePurchaseAmounts(trade);
-  if (filter === "WITH_CASH") return settlementAmount > 0;
-  if (filter === "WITH_POINTS") return pointsRedemptionAmount > 0;
-  return funding === filter;
-}
-
-export function matchesPurchaseMethod(trade: Transaction, method: TransactionHistoryItemDto["purchaseMethod"]) {
-  return !method || (trade.type === "BUY" && (trade.purchaseMethod ?? "UNKNOWN") === method);
+  if (purchaseMethod && (trade.purchaseMethod ?? "UNKNOWN") !== purchaseMethod) return false;
+  if (!funding) return true;
+  const purchase = resolvePurchaseAmounts(trade);
+  if (funding === "WITH_CASH") return purchase.settlementAmount > 0;
+  if (funding === "WITH_POINTS") return purchase.pointsRedemptionAmount > 0;
+  return purchase.funding === funding;
 }
 
 export function transactionHistoryAmounts(trade: Transaction) {

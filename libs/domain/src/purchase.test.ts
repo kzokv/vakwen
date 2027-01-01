@@ -83,3 +83,13 @@ it("split purchase: four-place commission → keep the exact lot cost and reject
     expect(() => resolvePurchaseAmounts({ ...buy, pointsFunding: { ...pointsFunding, cashAmount, amount: 10 } })).toThrow(RangeError);
   }
 });
+
+it("split purchase: record mixed sources → keep each supplied amount's origin", () => {
+  const buy = { ...cash, priceCurrency: "TWD", brokerGrossAmount: 1000 };
+  const pointsFunding = { currency: "TWD", evidence: "USER_INSTRUCTION" as const,
+    cashAmount: 1, amount: 1000, redemptionSource: "BROKER" as const };
+  expect(resolvePurchaseAmounts({ ...buy, pointsFunding })).toMatchObject({
+    cashSource: "MANUAL", redemptionSource: "BROKER", cashImpactAmount: -1,
+  });
+  expect(() => resolvePurchaseAmounts({ ...buy, pointsFunding: { ...pointsFunding, amount: undefined } })).toThrow(RangeError);
+});

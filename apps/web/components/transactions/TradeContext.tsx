@@ -39,6 +39,8 @@ export function HistoryTradeContext({ item, locale }: { item: TransactionHistory
   return (
     <div className="min-w-36 text-xs leading-5">
       <TradeContext item={item} locale={locale} />
+      {item.funding === "CASH_ONLY" && item.cashImpactAmount != null &&
+        <div>{copy.fundingOptions.CASH_ONLY} · {copy.impact} · {formatCurrencyAmount(item.cashImpactAmount, item.priceCurrency, locale, 4)}</div>}
       {item.pointsRedemptionAmount != null && item.pointsRedemptionAmount > 0 && <>
         <PurchasePayment item={item} locale={locale} />
         {item.pointsProgram && <div className="max-w-xs break-words whitespace-normal">{item.pointsProgram}</div>}

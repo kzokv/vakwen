@@ -8,10 +8,13 @@ vi.mock("../../../../features/portfolio/services/portfolioService", () => ({
   estimateTransaction: vi.fn(),
   fetchMarketDataPrice: vi.fn(),
   fetchSellAvailability: vi.fn(),
+  previewTransaction: vi.fn(),
   submitTransaction: vi.fn(),
 }));
 
 import {
+  previewTransaction,
+  submitTransaction,
   estimateTransaction,
   fetchMarketDataPrice,
   fetchSellAvailability,
@@ -88,6 +91,25 @@ describe("useTransactionSubmission sell availability", () => {
     act(() => root.unmount());
     container.remove();
     vi.useRealTimers();
+  });
+
+  it("split purchase: commission changes at preview → refresh debit before posting", async () => {
+    vi.mocked(estimateTransaction).mockResolvedValue({ commissionAmount: 1, taxAmount: 0 });
+    vi.mocked(previewTransaction).mockResolvedValue({
+      previewId: "proof", expiresAt: new Date(Date.now() + 60000).toISOString(),
+      capitalReductionDependencyDigest: "deps", confirmationDigest: "digest", dependentCapitalReductions: [],
+      commissionAmount: 3, taxAmount: 0, cashImpactAmount: -3, pointsRedemptionAmount: 500,
+    });
+    await act(async () => { root.render(<Harness />); });
+    await act(async () => { hookValue.setDraftTransaction({ ...initialValue, type: "BUY",
+      pointsFunding: { evidence: "USER_INSTRUCTION", currency: "TWD", amount: 500 } }); });
+    await act(async () => { vi.advanceTimersByTime(400); });
+    expect(hookValue.feeEstimate?.commissionAmount).toBe(1);
+    await act(async () => { await hookValue.submit(); });
+    expect(submitTransaction).not.toHaveBeenCalled();
+    expect(hookValue.feeEstimate?.commissionAmount).toBe(3);
+    await act(async () => { await hookValue.submit(); });
+    expect(submitTransaction).toHaveBeenCalledTimes(1);
   });
 
   it("broker gross: edit price inputs → clear stale fees before re-estimating", async () => {

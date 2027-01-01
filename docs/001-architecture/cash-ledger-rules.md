@@ -21,6 +21,8 @@ Reference document for `cash_ledger_entries` — authoritative source for how en
 
 ## Sign Conventions
 
+Split purchases debit only the reconciled cash portion. Wallet replay carries fractional cents from split debits across entries before rounding the published balance to cents. The underlying settlement stays at four-decimal precision.
+
 [Migration 128](../../db/migrations/128_points_settlement.sql) permits one zero entry for a confirmed points-only purchase. Both the amount and direction checks require `TRADE_SETTLEMENT_OUT`, source `trade_settlement` and a trade link for this exception. The existing linkage checks still apply. All other entries must be nonzero.
 
 The memory and PostgreSQL writers validate the purchase and settlement together. They must agree on owner, account, currency, trade ID and trade date. A missing or duplicate settlement fails the write. Replay replaces the settlement. Wallet accounting ignores zero before any balance rounding. Only the active purchase contributes its redemption value on the trade date. There is no second event on the settlement date.

@@ -33,6 +33,8 @@ export interface PointsFunding {
   evidence: "USER_INSTRUCTION" | "BROKER_STATEMENT";
   currency: string;
   cashAmount?: number;
+  cashSource?: "MANUAL" | "BROKER";
+  redemptionSource?: "MANUAL" | "BROKER";
   /** Retain provenance when materializing a derived settlement for storage. */
   cashDerived?: boolean;
   amount?: number;
@@ -76,6 +78,8 @@ function resolveFunding(input: PurchaseCost, total: number) {
     !["USER_INSTRUCTION", "BROKER_STATEMENT"].includes(points.evidence) ||
     !points.currency || points.currency !== input.priceCurrency ||
     (points.amount === undefined && (points.cashAmount === undefined || points.cashDerived)) ||
+    (points.cashSource !== undefined && (points.cashAmount === undefined || points.cashDerived)) ||
+    (points.redemptionSource !== undefined && points.amount === undefined) ||
     (points.program !== undefined && !points.program.trim())) {
     throw new RangeError("Confirm points use and enter cash or a redemption in settlement currency");
   }
@@ -95,8 +99,8 @@ function resolveFunding(input: PurchaseCost, total: number) {
   }
   const source: FundingSource = points.evidence === "BROKER_STATEMENT" ? "BROKER" : "MANUAL";
   const funding: PurchaseFunding = cash === 0 ? "POINTS_ONLY" : "SPLIT";
-  const cashSource: FundingSource = points.cashAmount === undefined || points.cashDerived ? "DERIVED" : source;
-  const redemptionSource: FundingSource = points.amount === undefined ? "DERIVED" : source;
+  const cashSource: FundingSource = points.cashAmount === undefined || points.cashDerived ? "DERIVED" : points.cashSource ?? source;
+  const redemptionSource: FundingSource = points.amount === undefined ? "DERIVED" : points.redemptionSource ?? source;
   return {
     funding, settlementAmount, settlementAvailable: true, cashImpactAmount: cash ? -settlementAmount : 0,
     pointsRedemptionAmount, redemptionRate, cashSource, redemptionSource,

@@ -340,6 +340,8 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
       expect(container.textContent).toContain("Cash impact · -NT$1");
       expect(container.textContent).toContain("Points contribution · NT$999");
       expect(container.textContent).toContain("Cash settlement · NT$1 · Derived");
+      act(() => { container?.querySelector<HTMLInputElement>('[data-testid="redemption-broker"]')?.click(); });
+      expect(container.textContent).toContain("Points contribution · NT$999 · Broker");
       act(() => { setInputValue('[data-testid="points-value"]', ""); });
       expect(container.textContent).toContain("Enter cash or redemption");
       act(() => { setInputValue('[data-testid="points-cash"]', "2"); });
@@ -362,6 +364,8 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
     );
     expect(html).toContain("NT$1,000.85");
     expect(html).toContain("NT$1,001");
+    expect(html).toContain("Cash only");
+    expect(html).toContain("-NT$1,001");
     expect(html).toContain("Broker gross differs");
     expect(html).toContain("Commission differs");
   });

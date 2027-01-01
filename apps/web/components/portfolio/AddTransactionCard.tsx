@@ -764,14 +764,26 @@ export function AddTransactionCard({
               <input className={fieldClassName} data-testid="points-count" type="number" step="any" min="0"
                 value={points.count ?? ""} onChange={event => setField("pointsFunding", { ...points, count: parseOptionalNumber(event.target.value) })} />
             </label>
-            <label className="block">{copy.cashInput} ({points.currency})
-              <input className={fieldClassName} data-testid="points-cash" type="number" step="0.0001" min="0"
-                value={points.cashAmount ?? ""} onChange={event => setField("pointsFunding", { ...points, cashAmount: parseOptionalNumber(event.target.value) })} />
-            </label>
-            <label className="block">{copy.amount} ({points.currency})
-              <input className={fieldClassName} data-testid="points-value" type="number" step="0.0001" min="0.0001"
-                value={points.amount ?? ""} onChange={event => setField("pointsFunding", { ...points, amount: parseOptionalNumber(event.target.value) })} />
-            </label>
+            {([
+              ["cashAmount", "cashSource", "points-cash", "cash-broker", copy.cashInput, copy.brokerCash],
+              ["amount", "redemptionSource", "points-value", "redemption-broker", copy.amount, copy.brokerRedemption],
+            ] as const).map(([field, source, inputId, brokerId, label, brokerLabel]) => (
+              <div key={field}>
+                <label className="block">{label} ({points.currency})
+                  <input className={fieldClassName} data-testid={inputId} type="number" step="0.0001" min={field === "cashAmount" ? 0 : 0.0001}
+                    value={points[field] ?? ""} onChange={event => {
+                      const amount = parseOptionalNumber(event.target.value);
+                      setField("pointsFunding", { ...points, [field]: amount, [source]: amount === undefined ? undefined : points[source] });
+                    }} />
+                </label>
+                {points[field] !== undefined && <label className="flex items-center gap-2">
+                  <input type="checkbox" data-testid={brokerId}
+                    checked={(points[source] ?? (points.evidence === "BROKER_STATEMENT" ? "BROKER" : "MANUAL")) === "BROKER"}
+                    onChange={event => setField("pointsFunding", { ...points, [source]: event.target.checked ? "BROKER" : "MANUAL" })} />
+                  {brokerLabel}
+                </label>}
+              </div>
+            ))}
             {purchase && effectiveCommissionAmount !== null && <div aria-live="polite">
               <p>{copy.cost} · {formatCurrencyAmount(purchase.bookedCostAmount, value.priceCurrency, locale, 4)}</p>
               <PurchasePayment item={{ ...purchase, priceCurrency: value.priceCurrency }} locale={locale} />
@@ -874,6 +886,11 @@ export function AddTransactionCard({
               ? dict.transactions.estimatedUnavailable
               : formatCurrencyAmount(settlementAmount, value.priceCurrency, locale, 4)}
           </p>
+          {purchase?.funding === "CASH_ONLY" && settlementAmount !== null && (
+            <p className="text-xs text-muted-foreground">
+              {copy.fundingOptions.CASH_ONLY} · {copy.impact} · {formatCurrencyAmount(purchase.cashImpactAmount, value.priceCurrency, locale, 4)}
+            </p>
+          )}
           {settlementAmount === null ? (
             <p className="text-xs text-amber-700" data-testid="settlement-value-unavailable">
               {dict.transactions.settlementUnavailableMessage}

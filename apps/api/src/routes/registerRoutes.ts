@@ -1,6 +1,6 @@
 import { PURCHASE_FUNDING_FILTERS, type PurchaseFundingFilter } from "@vakwen/shared-types";
 import { resolvePurchaseForRequest } from "../services/portfolio.js";
-import { mapTransactionHistoryItem, matchesPurchaseMethod, matchesFunding } from "../services/transactionHistoryItem.js";
+import { mapTransactionHistoryItem, matchesPurchaseFilters } from "../services/transactionHistoryItem.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { compareAccountingTimestamps } from "../services/accountingTimestamp.js";
 import { capitalReductionAsOfDate, loadCapitalReductionValuations } from "../services/capitalReductionValuation.js";
@@ -439,6 +439,8 @@ const purchaseAmountsSchema = {
   pointsFunding: z.strictObject({
     evidence: z.enum(["USER_INSTRUCTION", "BROKER_STATEMENT"]),
     cashAmount: z.number().nonnegative().optional(),
+    cashSource: z.enum(["BROKER", "MANUAL"]).optional(),
+    redemptionSource: z.enum(["BROKER", "MANUAL"]).optional(),
     currency: currencyCodeSchema,
     amount: z.number().positive().optional(),
     count: z.number().positive().optional(),
@@ -2608,7 +2610,8 @@ function buildTransactionHistoryItems(
   store: Store,
   query: {
     includePrivateNote?: boolean;
-    purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"]; funding?: PurchaseFundingFilter;
+    purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
+    funding?: PurchaseFundingFilter;
     ticker?: string;
     accountId?: string;
     accountIds?: string[];
@@ -2620,7 +2623,7 @@ function buildTransactionHistoryItems(
   const buildRealizedPnlBreakdown = createRealizedPnlBreakdownResolver(store.accounting);
   const accountIds = query.accountId ? new Set([query.accountId]) : new Set(query.accountIds ?? []);
   const sortedTrades = listTradeEvents(store)
-    .filter(trade => matchesPurchaseMethod(trade, query.purchaseMethod) && matchesFunding(trade, query.funding))
+    .filter(trade => matchesPurchaseFilters(trade, query))
     .filter((trade) => (query.ticker ? trade.ticker === query.ticker : true))
     .filter((trade) => (accountIds.size > 0 ? accountIds.has(trade.accountId) : true))
     .filter((trade) => (query.marketCode ? trade.marketCode === query.marketCode : true))
@@ -2634,7 +2637,8 @@ type TransactionHistorySortOrder = "asc" | "desc";
 
 interface TransactionHistoryPageQuery {
   includePrivateNote: boolean;
-  purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"]; funding?: PurchaseFundingFilter;
+  purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
+  funding?: PurchaseFundingFilter;
   type: "BUY" | "SELL" | "ALL";
   pnl: "realized" | "any";
   ticker?: string;
@@ -2656,7 +2660,7 @@ function buildTransactionHistoryPage(
   const buildRealizedPnlBreakdown = createRealizedPnlBreakdownResolver(store.accounting);
   const effectiveType = query.pnl === "realized" ? "SELL" : query.type;
   const filteredTrades = listTradeEvents(store)
-    .filter(trade => matchesPurchaseMethod(trade, query.purchaseMethod) && matchesFunding(trade, query.funding))
+    .filter(trade => matchesPurchaseFilters(trade, query))
     .filter((trade) => (effectiveType === "ALL" ? true : trade.type === effectiveType))
     .filter((trade) => (query.pnl === "realized" ? trade.realizedPnlAmount !== undefined && trade.realizedPnlAmount !== null : true))
     .filter((trade) => (query.ticker ? trade.ticker === query.ticker : true))

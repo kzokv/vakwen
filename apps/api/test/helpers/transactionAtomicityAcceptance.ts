@@ -1,3 +1,5 @@
+import { walkPositionHistory } from "../../src/services/snapshotGeneration.js";
+import { buildCurrencyWalletSnapshots } from "../../src/services/currencyWalletSnapshotBuilder.js";
 import { randomUUID } from "node:crypto";
 import { expect, vi } from "vitest";
 import type { buildApp } from "../../src/app.js";
@@ -1080,9 +1082,13 @@ export async function verifySplitPurchase(app: TestApp) {
     const preview = await post(payload, "/preview");
     expect(preview.json()).toMatchObject(expected);
     for (const change of [{ amount: undefined }, { cashAmount: 0 }, { amount: 11 }, { cashAmount: 0.0124 },
-      { cashAmount: -1 }, { cashAmount: 0.01251 }, { cashDerived: true }, { amount: 0 }]) {
+      { cashAmount: -1 }, { cashAmount: 0.01251 }, { cashDerived: true }, { cashSource: "MANUAL" }, { redemptionSource: "DERIVED" }, { amount: 0 }]) {
       expect((await post({ ...payload, pointsFunding: { ...pointsFunding, ...change } })).statusCode).toBe(400);
     }
+    const mixed = { ...pointsFunding, cashAmount: 0.0125, cashSource: "MANUAL" };
+    expect((await post({ ...payload, pointsFunding: mixed }, "/preview")).json()).toMatchObject({
+      cashSource: "MANUAL", redemptionSource: "BROKER",
+    });
     const edited = { ...payload, pointsFunding: { ...pointsFunding, cashAmount: 1, amount: undefined } };
     expect((await post(edited, "/preview")).json()).toMatchObject({
       settlementAmount: 1, cashImpactAmount: -1, pointsRedemptionAmount: 9.0125, redemptionSource: "DERIVED",
@@ -1098,6 +1104,14 @@ export async function verifySplitPurchase(app: TestApp) {
     const replayed = await load();
     const entry = replayed.accounting.facts.cashLedgerEntries.filter(row => row.relatedTradeEventId === response.json().id);
     expect(entry).toMatchObject([{ amount: -0.0125, entryType: "TRADE_SETTLEMENT_OUT" }]);
+    const context = { userId: booked.userId, generatedAt: new Date().toISOString(), generationRunId: randomUUID() };
+    const { trades } = await persistence.getSnapshotGenerationInputs(booked.userId, { accountId, ticker });
+    expect(walkPositionHistory({ ...context, trades, accountId, ticker, marketCode: "TW", bars: [], dividends: [], fromDate: null }))
+      .toMatchObject([{ costBasisNative: 10.0125 }]);
+    const debits = (await persistence.getCashLedgerEntriesForWalletReplay(booked.userId)).filter(row => row.id === entry[0]!.id);
+    expect(debits).toHaveLength(1);
+    const repeated = Array.from({ length: 4 }, (_, i) => ({ ...debits[0]!, id: String(i) }));
+    expect(buildCurrencyWalletSnapshots(repeated, context)).toMatchObject([{ balanceNative: -0.05 }]);
     entry[0]!.amount = -0.0124;
     await expect(persistence.saveAccountingStore(booked.userId, replayed.accounting)).rejects.toThrow(/settlement/i);
     const sale = await post({ ...payload, pointsFunding: undefined, type: "SELL", tradeDate: "2026-01-03", unitPrice: 12, commissionAmount: 0 });

@@ -2623,6 +2623,7 @@ export interface CashLedgerEntryForBalance {
  * Reversal pairs are filtered out upstream by getCashLedgerEntriesForWalletReplay.
  */
 export interface CashLedgerEntryForWalletReplay {
+  pointsSettlement?: boolean;
   id: string;
   accountId: string;
   currency: string;
@@ -2708,6 +2709,7 @@ export interface SnapshotDividendInput {
  * walker does not need.
  */
 export interface SnapshotTradeInput {
+  pointsFunding?: import("@vakwen/domain").PointsFunding;
   brokerGrossAmount?: number;
   id: string;
   accountId: string;
