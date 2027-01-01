@@ -112,7 +112,7 @@ import {
   recomputeFeeConfigFingerprint,
   recomputeReferencedProfileIds,
 } from "../services/recomputeFeeConfigFingerprint.js";
-import { recomputeRunningLeaseCutoff } from "../services/recomputeLifecycle.js";
+import { recomputeRunningLeaseCutoff, saveRecomputeReview } from "../services/recomputeLifecycle.js";
 import { MemoryPersistence } from "./memory.js";
 import type {
   AdminAuditLogListOptions,
@@ -7731,6 +7731,11 @@ export class PostgresPersistence implements Persistence {
     store.accounting.facts.capitalReductions!.announcements = publicAnnouncements.rows.map((row) => row.terms);
     for(const job of store.recomputeJobs){
       const record=store.accounting.facts.capitalReductions!.recomputePreviews?.find(row=>row.jobId===job.id);
+      if (record?.fundingExclusions?.length) {
+        job.fundingExclusions = structuredClone(record.fundingExclusions);
+        job.counts.excluded = record.fundingExclusions.length;
+        job.counts.preserved += record.fundingExclusions.length;
+      }
       if(record){job.dependentCapitalReductions=structuredClone(record.dependentCapitalReductions);job.capitalReductionDependencyDigest=record.capitalReductionDependencyDigest;}
     }
     syncTradeEventRealizedPnl(store.accounting);
@@ -7993,9 +7998,7 @@ export class PostgresPersistence implements Persistence {
       if (!owner.rows[0]) throw routeError(404, "user_not_found", "User not found");
       await saveRecomputeJobTx(client, job);
       const store=await this.loadStoreWithClient(job.userId,client);
-      const facts=store.accounting.facts.capitalReductions!;
-      facts.recomputePreviews=(facts.recomputePreviews ?? []).filter(record=>record.jobId!==job.id);
-      facts.recomputePreviews.push({jobId:job.id,affectedAccountIds:[...new Set([...Object.keys(job.accountRevisions),...(job.accountId?[job.accountId]:[]),...store.accounting.facts.tradeEvents.filter(trade=>job.items.some(item=>item.tradeEventId===trade.id)).map(trade=>trade.accountId)])].sort(),dependentCapitalReductions:structuredClone(job.dependentCapitalReductions ?? []),capitalReductionDependencyDigest:job.capitalReductionDependencyDigest ?? capitalReductionDigest([])});
+      const facts = saveRecomputeReview(store, job);
       await this.saveCapitalReductionStateTx(client,job.userId,facts);
       await client.query("COMMIT");
     } catch (error) {

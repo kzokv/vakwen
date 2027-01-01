@@ -243,6 +243,7 @@ export interface RecomputePreviewItem {
 }
 
 export interface RecomputeJob {
+  fundingExclusions?: import("@vakwen/shared-types").RecomputeFundingExclusionDto[];
   dependentCapitalReductions?: import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];
   capitalReductionDependencyDigest?: string;
   id: string;

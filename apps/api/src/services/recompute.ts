@@ -1,6 +1,6 @@
 import { capitalReductionDigest } from "./capitalReductionReplay.js";
 import { createHash, randomUUID } from "node:crypto";
-import { calculateBuyFees, calculateSellFees, resolvePurchaseGross, roundToDecimal, type FeeProfile } from "@vakwen/domain";
+import { compareConfirmedFunding, calculateBuyFees, calculateSellFees, resolvePurchaseGross, roundToDecimal, type FeeProfile } from "@vakwen/domain";
 import type { RecomputeFeeMode } from "@vakwen/shared-types";
 import { routeError } from "../lib/routeError.js";
 import { MemoryPersistence } from "../persistence/memory.js";
@@ -25,6 +25,7 @@ interface PreviewInput {
 }
 
 interface BuiltPreview {
+  fundingExclusions: NonNullable<RecomputeJob["fundingExclusions"]>;
   items: RecomputePreviewItem[];
   counts: RecomputeJob["counts"];
   impactsByCurrency: RecomputeJob["impactsByCurrency"];
@@ -57,6 +58,7 @@ export function previewRecompute(store: Store, input: PreviewInput): RecomputeJo
     mode,
     fingerprint: built.fingerprint,
     expiresAt: new Date(now.getTime() + RECOMPUTE_PREVIEW_TTL_MS).toISOString(),
+    fundingExclusions: built.fundingExclusions,
     counts: built.counts,
     impactsByCurrency: built.impactsByCurrency,
     accountRevisions: input.accountRevisions ?? {},
@@ -103,6 +105,11 @@ export async function confirmRecompute(
     mode: job.mode,
     accountRevisions: job.accountRevisions,
   });
+  const ordered = (items: RecomputePreviewItem[]) => [...items].sort((a, b) => a.tradeEventId.localeCompare(b.tradeEventId));
+  if (canonicalJsonStringify(ordered(job.items)) !== canonicalJsonStringify(rebuilt.items) ||
+      canonicalJsonStringify(job.fundingExclusions ?? []) !== canonicalJsonStringify(rebuilt.fundingExclusions)) {
+    throw routeError(409, "recompute_preview_drift", "Reviewed fee changes or funding exclusions changed");
+  }
   const rebuiltDependencies=capitalRecomputePreview(store,rebuilt.items,job.id);
   const rebuiltDependencyDigest=capitalReductionDigest(rebuiltDependencies);
   if(rebuiltDependencies.length && (!job.dependentCapitalReductions || job.capitalReductionDependencyDigest!==rebuiltDependencyDigest || capitalReductionDigest(job.dependentCapitalReductions)!==rebuiltDependencyDigest)) throw routeError(409,"recompute_preview_drift","Dependent capital reduction review is missing or changed; request a fresh preview");
@@ -126,20 +133,22 @@ export async function confirmRecompute(
     const tradeById = new Map(listTradeEvents(simulatedStore).map((trade) => [trade.id, trade]));
     const scopes = new Map<string, { accountId: string; ticker: string; marketCode: BookedTradeEvent["marketCode"] }>();
 
-    for (const item of simulatedJob.items) {
+    const excluded = new Set(rebuilt.fundingExclusions.map(row => row.tradeEventId));
+    for (const item of rebuilt.items) {
       const trade = tradeById.get(item.tradeEventId);
       if (!trade) throw routeError(409, "recompute_preview_drift", `Trade ${item.tradeEventId} no longer exists`);
-      const feesChanged = roundToDecimal(item.previousCommissionAmount, 4) !== roundToDecimal(item.nextCommissionAmount, 4)
-        || roundToDecimal(item.previousTaxAmount, 4) !== roundToDecimal(item.nextTaxAmount, 4);
-      trade.commissionAmount = item.nextCommissionAmount;
-      trade.taxAmount = item.nextTaxAmount;
-      if (item.appliedFeeProfile) trade.feeSnapshot = structuredClone(item.appliedFeeProfile);
       scopes.set(`${trade.accountId}\u0000${trade.ticker}\u0000${trade.marketCode}`, {
         accountId: trade.accountId,
         ticker: trade.ticker,
         marketCode: trade.marketCode,
       });
-      if (!feesChanged) continue;
+      if (excluded.has(item.tradeEventId)) continue;
+      const feesChanged = roundToDecimal(item.previousCommissionAmount, 4) !== roundToDecimal(item.nextCommissionAmount, 4)
+        || roundToDecimal(item.previousTaxAmount, 4) !== roundToDecimal(item.nextTaxAmount, 4);
+      trade.commissionAmount = item.nextCommissionAmount;
+      trade.taxAmount = item.nextTaxAmount;
+      if (item.appliedFeeProfile) trade.feeSnapshot = structuredClone(item.appliedFeeProfile);
+      if (!feesChanged || trade.pointsFunding) continue;
       bookTradeSettlementRecompute(simulatedStore, trade);
     }
 
@@ -194,6 +203,7 @@ function buildPreview(
     .sort((left, right) => left.id.localeCompare(right.id));
 
   const reviewed: unknown[] = [];
+  const fundingExclusions: BuiltPreview["fundingExclusions"] = [];
   const referencedProfileIds = new Set<string>();
   if (input.profileId) referencedProfileIds.add(input.profileId);
   const items = candidates.map((trade): RecomputePreviewItem => {
@@ -208,11 +218,21 @@ function buildPreview(
       : mustGetProfile(store, fallbackProfileId);
     referencedProfileIds.add(resolvedProfile.id);
     const feesSource = trade.feesSource ?? "CALCULATED";
-    const shouldRecalculate = !trade.pointsFunding && input.mode === "RECALCULATE_CALCULATED" && feesSource === "CALCULATED";
+    const eligible = input.mode === "RECALCULATE_CALCULATED" && feesSource === "CALCULATED";
     const currency = trade.priceCurrency ?? resolvedProfile.commissionCurrency ?? "TWD";
-    const next = shouldRecalculate
-      ? calculateTradeFees(trade, resolvedProfile, currency)
-      : { commissionAmount: trade.commissionAmount, taxAmount: trade.taxAmount };
+    const recorded = { commissionAmount: trade.commissionAmount, taxAmount: trade.taxAmount };
+    const proposal = eligible ? calculateTradeFees(trade, resolvedProfile, currency) : recorded;
+    const comparison = eligible ? compareConfirmedFunding(trade, proposal) : null;
+    if (comparison?.differenceAmount) {
+      fundingExclusions.push({
+        tradeEventId: trade.id, accountId: trade.accountId, ticker: trade.ticker, tradeDate: trade.tradeDate,
+        currency, ...comparison, proposedCommissionAmount: proposal.commissionAmount,
+        proposedTaxAmount: proposal.taxAmount,
+        reason: comparison.differenceAmount > 0 ? "FUNDING_SHORTFALL" : "FUNDING_EXCESS",
+      });
+    }
+    const shouldRecalculate = eligible && !comparison?.differenceAmount;
+    const next = shouldRecalculate ? proposal : recorded;
 
     reviewed.push({
       id: trade.id,
@@ -252,8 +272,9 @@ function buildPreview(
 
   const counts = {
     total: items.length,
+    ...(fundingExclusions.length && { excluded: fundingExclusions.length }),
     calculated: items.filter((item) => item.feesSource === "CALCULATED").length,
-    preserved: items.filter((item) => input.mode === "KEEP_RECORDED" || item.feesSource !== "CALCULATED").length,
+    preserved: fundingExclusions.length + items.filter((item) => input.mode === "KEEP_RECORDED" || item.feesSource !== "CALCULATED").length,
     changed: items.filter(hasFeeChange).length,
   };
   const currencies = [...new Set(items.map((item) => item.currency))].sort();
@@ -278,10 +299,11 @@ function buildPreview(
     profileId: input.profileId ?? null,
     useFallbackBindings: input.useFallbackBindings,
     reviewed,
+    fundingExclusions,
     accountRevisions: input.accountRevisions ?? {},
     feeConfigFingerprint,
   })).digest("hex");
-  return { items, counts, impactsByCurrency, fingerprint, feeConfigFingerprint };
+  return { items, fundingExclusions, counts, impactsByCurrency, fingerprint, feeConfigFingerprint };
 }
 
 function calculateTradeFees(trade: BookedTradeEvent, profile: FeeProfile, tradeCurrency: string) {

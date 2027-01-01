@@ -2418,7 +2418,23 @@ export interface TransactionHistoryItemDto extends PurchasePaymentDto {
 export type RecomputeFeeMode = "KEEP_RECORDED" | "RECALCULATE_CALCULATED";
 export type RecomputeJobStatus = "PREVIEWED" | "RUNNING" | "CONFIRMED" | "FAILED";
 
+export interface RecomputeFundingExclusionDto {
+  tradeEventId: string;
+  accountId: string;
+  ticker: string;
+  tradeDate: string;
+  currency: CurrencyCode;
+  reason: "FUNDING_SHORTFALL" | "FUNDING_EXCESS";
+  confirmedAmount: number;
+  proposedCostAmount: number;
+  proposedCommissionAmount: number;
+  proposedTaxAmount: number;
+  /** Positive for a shortfall and negative for an excess. */
+  differenceAmount: number;
+}
+
 export interface RecomputeAggregateCountsDto {
+  excluded?: number;
   total: number;
   calculated: number;
   preserved: number;
@@ -2432,6 +2448,7 @@ export interface RecomputeCurrencyImpactDto {
 }
 
 export interface RecomputePreviewDto {
+  fundingExclusions?: RecomputeFundingExclusionDto[];
   dependentCapitalReductions?: import("./capital-reduction.js").CapitalReductionDependentChangeDto[];
   capitalReductionDependencyDigest?: string;
   id: string;

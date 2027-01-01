@@ -116,6 +116,28 @@ export function RecomputeConfirmDialog({
                 </div>
               ))}
             </dl>
+            {preview.fundingExclusions?.length ? (
+              <section className="space-y-2 rounded-lg border border-amber-500/50 p-3 text-sm" data-testid="funding-exclusions">
+                <h4 className="font-semibold">{copy.excludedCount} · {preview.fundingExclusions.length}</h4>
+                <p>{copy.fundingReason}</p>
+                <ul className="max-h-56 divide-y overflow-y-auto">
+                  {preview.fundingExclusions.map(row => {
+                    const money = (value: number) => formatCurrencyAmount(value, row.currency, locale, 4);
+                    const query = new URLSearchParams({
+                      amend: row.tradeEventId, ticker: row.ticker, accountId: row.accountId,
+                      from: row.tradeDate, to: row.tradeDate, funding: "WITH_POINTS",
+                    });
+                    return <li key={row.tradeEventId} className="space-y-1 py-2 [overflow-wrap:anywhere]">
+                      <div>{row.ticker} · {row.tradeDate} · {row.tradeEventId}</div>
+                      <div>{copy.confirmed} · {money(row.confirmedAmount)}</div>
+                      <div>{copy.proposed} · {money(row.proposedCostAmount)}</div>
+                      <strong className="block">{row.reason === "FUNDING_SHORTFALL" ? copy.shortfall : copy.excess} · {money(Math.abs(row.differenceAmount))}</strong>
+                      <a className="inline-block underline" href={`/transactions?${query}`}>{copy.reviewPurchase}</a>
+                    </li>;
+                  })}
+                </ul>
+              </section>
+            ) : null}
             {noFeeChanges ? (
               <p className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800" data-testid="recompute-zero-change">
                 {copy.noFeeChanges}
@@ -126,10 +148,10 @@ export function RecomputeConfirmDialog({
                 <div key={impact.currency} className="grid gap-2 rounded-md border border-border/70 bg-background p-3 text-sm sm:grid-cols-[auto_1fr_1fr] sm:items-center">
                   <span className="font-semibold text-foreground">{impact.currency}</span>
                   <span className="text-muted-foreground">
-                    {copy.commissionDelta}: <span className="font-medium tabular-nums text-foreground">{formatCurrencyAmount(impact.commissionDelta, impact.currency, locale)}</span>
+                    {copy.commissionDelta}: <span className="font-medium tabular-nums text-foreground">{formatCurrencyAmount(impact.commissionDelta, impact.currency, locale, 4)}</span>
                   </span>
                   <span className="text-muted-foreground">
-                    {copy.taxDelta}: <span className="font-medium tabular-nums text-foreground">{formatCurrencyAmount(impact.taxDelta, impact.currency, locale)}</span>
+                    {copy.taxDelta}: <span className="font-medium tabular-nums text-foreground">{formatCurrencyAmount(impact.taxDelta, impact.currency, locale, 4)}</span>
                   </span>
                 </div>
               ))}

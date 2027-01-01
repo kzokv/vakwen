@@ -1917,12 +1917,14 @@ GET /dashboard/overview
 
 | Method | Path | Request shape | Response shape | Dependencies | Web usage |
 | --- | --- | --- | --- | --- | --- |
-| `POST` | `/portfolio/recompute/preview` | `{ profileId?, accountId?, useFallbackBindings=true, forceProfileOnly=false, mode="KEEP_RECORDED" }` | `{ jobId, status, mode, fingerprint, expiresAt, counts, impactsByCurrency }` | `previewRecompute`, `saveRecomputeJob` | yes |
+| `POST` | `/portfolio/recompute/preview` | `{ profileId?, accountId?, useFallbackBindings=true, forceProfileOnly=false, mode="KEEP_RECORDED" }` | `{ jobId, status, mode, fingerprint, expiresAt, counts, impactsByCurrency, fundingExclusions }` | `previewRecompute`, `saveRecomputeJob` | yes |
 | `POST` | `/portfolio/recompute/confirm` | `{ jobId, fingerprint }` | `{ jobId, status, mode, counts, holdingSnapshotGenerationRunId, walletSnapshotRefreshQueued }` | `confirmRecompute`, `commitRecomputeStore` | yes |
 | `GET` | `/quotes/latest` | query `symbols=a,b,c` | `Quote[]` | Redis cache, market-data provider fallback | not used by shipped UI |
 
 Recompute behavior:
 - omitted HTTP and MCP modes default to `KEEP_RECORDED`; this preserves booked commission and tax while still rebuilding deterministic history
+- A proposed cost that differs from confirmed cash plus redemption values adds a `fundingExclusions` entry. Positive `differenceAmount` means shortfall, negative means excess. The preview and confirmation include the excluded count in `counts.excluded` when nonzero. These rows count as preserved and contribute no fee delta.
+- Confirmation rebuilds the proposal and verifies the original funding, fee items and exclusions. The server accepts only the reviewed job ID and fingerprint over REST. Use a separate audited purchase amendment to change confirmed funding.
 - `RECALCULATE_CALCULATED` updates commission and tax together only for trades whose `fees_source` is `CALCULATED`; `MANUAL` and `SOURCE_PROVIDED` remain unchanged
 - preview returns aggregate deltas by native booked currency and a 15-minute fingerprinted review token; confirmation requires that exact fingerprint
 - confirmation compare-and-sets the durable job to `RUNNING`, simulates every selected scope, then replaces only the selected accounts' core accounting and marks the job `CONFIRMED` in one transaction

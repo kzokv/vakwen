@@ -81,7 +81,7 @@ export function useRecomputeAction({
         fingerprint: preview.fingerprint,
       });
       setPreview(null);
-      setMessage(formatRecomputeMessage(locale, confirmed.status, confirmed.counts.total));
+      setMessage(formatRecomputeMessage(locale, confirmed.status, confirmed.counts.total, confirmed.counts.excluded));
       try {
         await refresh();
       } catch (refreshError) {

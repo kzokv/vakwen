@@ -138,6 +138,17 @@ describe("useRecomputeAction", () => {
     expect(confirmRecompute).toHaveBeenCalledTimes(1);
   });
 
+  it("funding conflict: apply safe rows → report the excluded count", async () => {
+    vi.mocked(confirmRecompute).mockResolvedValueOnce({
+      jobId: keepPreview.jobId, status: "CONFIRMED", mode: "RECALCULATE_CALCULATED",
+      counts: { ...keepPreview.counts, excluded: 1 },
+    });
+    mount();
+    await act(async () => { await result.requestPreview(); });
+    await act(async () => { await result.confirmPreview(); });
+    expect(result.message).toContain("1 excluded");
+  });
+
   it("reports confirmation success and consumes the preview when the follow-up refresh fails", async () => {
     vi.mocked(confirmRecompute).mockResolvedValueOnce({
       jobId: keepPreview.jobId,

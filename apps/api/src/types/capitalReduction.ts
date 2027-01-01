@@ -41,6 +41,7 @@ export interface CapitalReductionDraftPostingPreviewRecord {
   result?:import("@vakwen/shared-types").McpPostTransactionDraftRowsResultDto;
 }
 export interface CapitalReductionRecomputePreviewRecord {
+  fundingExclusions?: import("@vakwen/shared-types").RecomputeFundingExclusionDto[];
   jobId:string;
   affectedAccountIds:string[];
   dependentCapitalReductions:import("@vakwen/shared-types").CapitalReductionDependentChangeDto[];

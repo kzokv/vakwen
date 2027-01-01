@@ -8359,13 +8359,14 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       expiresAt: job.expiresAt,
       counts: job.counts,
       impactsByCurrency: job.impactsByCurrency,
+      fundingExclusions: job.fundingExclusions ?? [],
       dependentCapitalReductions:job.dependentCapitalReductions ?? [],
       capitalReductionDependencyDigest:job.capitalReductionDependencyDigest,
     };
   });
 
   app.post("/portfolio/recompute/confirm", async (req) => {
-    const body = z.object({
+    const body = z.strictObject({
       jobId: userScopedIdSchema,
       fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
     }).parse(req.body);

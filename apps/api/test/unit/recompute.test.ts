@@ -40,6 +40,28 @@ function addTrade(
 }
 
 describe("recompute preview", () => {
+  it("mixed batch: commission 1 → 3 excludes an underfunded purchase and keeps the ordinary fee delta", async () => {
+    const store = createStore();
+    store.feeProfiles[0]!.minimumCommissionAmount = 3;
+    const trade = addTrade(store, "points", "CALCULATED", 1);
+    trade.pointsFunding = { currency: "TWD", cashAmount: 0, evidence: "USER_INSTRUCTION" };
+    addTrade(store, "ordinary", "CALCULATED", 1);
+    const job = previewRecompute(store, { userId: store.userId, useFallbackBindings: true, mode: "RECALCULATE_CALCULATED" });
+    expect(job).toMatchObject({
+      counts: { total: 2, preserved: 1, excluded: 1, changed: 1 },
+      impactsByCurrency: [{ commissionDelta: 2, taxDelta: 0 }],
+      fundingExclusions: [{ tradeEventId: "points", ticker: "2330", accountId: "acc-1", tradeDate: "2026-01-01",
+        currency: "TWD", confirmedAmount: 1001, proposedCostAmount: 1003, differenceAmount: 2,
+        reason: "FUNDING_SHORTFALL", proposedCommissionAmount: 3, proposedTaxAmount: 0 }],
+    });
+    const confirm = () => confirmRecompute(store, store.userId, job.id, job.fingerprint);
+    job.items.find(item => item.tradeEventId === "points")!.nextCommissionAmount = 3;
+    await expect(confirm()).rejects.toMatchObject({ code: "recompute_preview_drift" });
+    job.items.find(item => item.tradeEventId === "points")!.nextCommissionAmount = 1;
+    trade.pointsFunding.program = "Changed";
+    await expect(confirm()).rejects.toMatchObject({ code: "recompute_preview_drift" });
+  });
+
   it("points purchase: recalculate fees → preserve the confirmed contribution", () => {
     const store = createStore();
     const trade = addTrade(store, "points", "CALCULATED", 7);
