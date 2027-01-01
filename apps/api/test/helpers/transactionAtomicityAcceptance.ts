@@ -16,6 +16,7 @@ import { createTransaction } from "../../src/services/portfolio.js";
 import { replayPositionHistory, scheduleReplayWithRetry } from "../../src/services/replayPositionHistory.js";
 import type { TransactionType } from "./fixtures.js";
 import {
+  rewardPurchaseFixture,
   dividendPostingPayload,
   dividendPostingUpdatePayload,
   transactionPayload,
@@ -1344,6 +1345,9 @@ export async function verifyFundedDraft(app: TestApp) {
   const deps = { app, requestContext: draftContext(app) };
   vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
   try {
+    const direct = await app.inject({ method: "POST", url: "/portfolio/transactions/preview",
+      payload: { ...transactionPayload({ accountId, ticker }), ...rewardPurchaseFixture() } });
+    expect(direct.json()).toMatchObject({ bookedCostAmount: 1001, cashImpactAmount: -101, pointsRedemptionAmount: 900 });
     const { batch } = await createTransactionDraftBatch(deps, { candidates: [{
       rowNumber: 1, recordType: "trade", accountId, ticker, type: "BUY", tradeDate: "2026-01-06",
       quantity: 37, unitPrice: 27.05, commissionAmount: 1, taxAmount: 0, brokerGrossAmount: 1000,

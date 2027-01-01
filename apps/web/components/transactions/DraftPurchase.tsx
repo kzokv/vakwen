@@ -5,45 +5,10 @@ import { RedemptionFields } from "../portfolio/RedemptionFields";
 import { fieldClassName } from "../ui/fieldStyles";
 import { PurchasePayment, TradeContext } from "./TradeContext";
 
-export function hasPayment(row: DraftPurchaseInput) {
-  return row.pointsFunding != null || row.brokerGrossAmount != null;
-}
+import { hasPayment, reviewWarnings } from "../../features/ai-inbox/draftPayment";
 
-export function requiresReview(preview: Preview) {
-  return !!preview.dependentCapitalReductions?.length || preview.rows.some(hasPayment);
-}
-
-export function matchesDraftPreview(preview: Preview, batch: { id: string; version: number },
-  selected: (DraftPurchaseInput & { id: string })[]) {
-  if (preview.batchId !== batch.id || preview.batchVersion !== batch.version ||
-    (requiresReview(preview) && !preview.capitalReductionDependencyDigest)) return false;
-  const ids = new Set(preview.selectedRowIds);
-  const rows = new Map(preview.rows.map(row => [row.rowId, row]));
-  if (ids.size !== selected.length || rows.size !== selected.length) return false;
-  return selected.every(item => {
-    const row = rows.get(item.id);
-    return ids.has(item.id) && !!row &&
-      (item.brokerGrossAmount == null || row.brokerGrossAmount === item.brokerGrossAmount) &&
-      (!item.pointsFunding || !!row.pointsFunding) &&
-      (!hasPayment(row) || (row.bookedCostAmount != null && row.netCashImpactAmount != null &&
-        (!row.pointsFunding || row.pointsRedemptionAmount != null)));
-  });
-}
-
-export function paymentIssue(value: unknown, locale: LocaleCode) {
-  const copy = tradeCopy(locale);
-  if (value && typeof value === "object" && "code" in value && value.code === "funding_requires_review") {
-    return copy.evidence + " · " + copy.pointsError;
-  }
-  if (typeof value === "string" && value.startsWith("Broker gross differs")) return copy.grossWarning;
-  return undefined;
-}
-
-export function draftPayment({ brokerGrossAmount, pointsFunding }: DraftPurchaseInput) {
-  return { brokerGrossAmount, pointsFunding };
-}
-
-export function DraftPurchaseFields({ value, currency, locale, onChange }: {
+export function DraftPurchaseFields({ value, currency, locale, onChange, pointsEnabled }: {
+  pointsEnabled: boolean;
   value: DraftPurchaseInput; currency: string; locale: LocaleCode; onChange: (next: DraftPurchaseInput) => void;
 }) {
   const copy = tradeCopy(locale);
@@ -56,7 +21,7 @@ export function DraftPurchaseFields({ value, currency, locale, onChange }: {
       <input type="number" min="0.0001" step="0.0001" className={fieldClassName} value={value.brokerGrossAmount ?? ""}
         onChange={event => onChange({ ...value, brokerGrossAmount: event.target.value === "" ? null : Number(event.target.value) })} />
     </label>
-    {(points || process.env.NEXT_PUBLIC_POINTS_PURCHASES === "true") && <label className="flex items-center gap-2">
+    {(points || pointsEnabled) && <label className="flex items-center gap-2">
       <input type="checkbox" checked={!!points} onChange={event => change(event.target.checked ? { currency } : null)} />
       {copy.usePoints}
     </label>}
@@ -99,7 +64,7 @@ export function DraftPaymentReview({ preview, locale }: { preview: Preview | nul
         {row.grossMismatch && <p role="status">{copy.grossWarning}</p>}
         {row.commissionAmount !== row.calculatedCommissionAmount && <p role="status">{copy.commissionWarning}</p>}
         {row.taxAmount !== row.calculatedTaxAmount && <p role="status">{copy.charges} · {copy.feeOrigin.CALCULATED} · {amount(row.calculatedCommissionAmount)} / {amount(row.calculatedTaxAmount)}</p>}
-        {row.warnings.filter(warning => !/^(Broker gross differs|Manual (commission|tax)|Commission was explicitly|Tax was explicitly)/.test(warning)).map(warning => <p key={warning}>{warning}</p>)}
+        {reviewWarnings(row.warnings, locale).map(warning => <p key={warning}>{warning}</p>)}
       </article>;
     })}
     {preview.groups.map(group => <div key={group.accountId + group.currency} className="font-medium">

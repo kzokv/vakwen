@@ -1,7 +1,8 @@
 "use client";
 
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
-import { DraftPaymentReview, DraftPurchaseFields, draftPayment, requiresReview, hasPayment, matchesDraftPreview, paymentIssue } from "../transactions/DraftPurchase";
+import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
+import { draftPayment, requiresReview, hasPayment, matchesDraftPreview, paymentIssue, invalidDraftPayment } from "../../features/ai-inbox/draftPayment";
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { TradeContext } from "../transactions/TradeContext";
 import { TradeDateAndMethod } from "../transactions/TradeDateAndMethod";
@@ -53,6 +54,7 @@ import { CapitalReductionDependentChanges } from "../../features/capital-reducti
 import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
 
 interface ChatGptTransactionDraftWidgetProps {
+  pointsEnabled?: boolean;
   fallbackData?: ChatGptTransactionDraftWidgetDto | null;
   locale?: LocaleCode | string;
 }
@@ -287,6 +289,7 @@ function previewAccountLabel(
 }
 
 export function ChatGptTransactionDraftWidget({
+  pointsEnabled = false,
   fallbackData = null,
   locale = "en",
 }: ChatGptTransactionDraftWidgetProps) {
@@ -453,6 +456,7 @@ export function ChatGptTransactionDraftWidget({
 
   async function saveEdit() {
     if (!data || !activeEditRow) return;
+    if (invalidDraftPayment(editDraft.payment)) { setError(tradeCopy(resolvedLocale).invalidAmounts); return; }
     await callTool(
       data.tools.updateRow,
       {
@@ -1093,7 +1097,7 @@ export function ChatGptTransactionDraftWidget({
                               )}
                             </label>
                           ))}
-                          {activeEditRow.type === "BUY" && <DraftPurchaseFields locale={resolvedLocale} currency={activeEditRow.priceCurrency ?? ""}
+                          {activeEditRow.type === "BUY" && <DraftPurchaseFields pointsEnabled={pointsEnabled} locale={resolvedLocale} currency={activeEditRow.priceCurrency ?? ""}
                       value={editDraft.payment} onChange={payment => setEditDraft(current => ({ ...current, payment }))} />}
                     <TradeDateAndMethod locale={resolvedLocale} isBuy={activeEditRow.type === "BUY"}
                             settlementDate={editDraft.settlementDate} purchaseMethod={editDraft.purchaseMethod}

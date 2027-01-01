@@ -147,6 +147,8 @@ test.describe("ai inbox", () => {
         && response.ok(),
     );
     await postButton.click();
+    await page.getByRole("region", { name: "Review payments" }).waitFor();
+    await page.getByRole("button", { name: "Confirm posting with reviewed changes" }).click();
     await confirmResponse;
 
     await page.getByText("Rows posted.").waitFor({ state: "visible" });

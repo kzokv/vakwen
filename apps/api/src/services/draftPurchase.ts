@@ -43,7 +43,7 @@ export function reviewDraftPurchase(input: DraftPurchaseInput & {
   const fees = calculateBuyFees(profile, gross.effectiveGrossAmount, priceCurrency);
   const amounts = resolvePurchaseAmounts({ ...price, priceCurrency, commissionAmount: input.commissionAmount ?? fees.commissionAmount,
     taxAmount: input.taxAmount ?? fees.taxAmount, suggestedCommissionAmount: fees.commissionAmount });
-  return { ...purchase, ...amounts };
+  return { ...purchase, ...amounts, calculatedCommissionAmount: fees.commissionAmount, calculatedTaxAmount: fees.taxAmount };
 }
 
 type GroupRow = Pick<McpTransactionDraftPostingPreviewRowDto, "accountId" | "accountName" | "priceCurrency" | "type" |

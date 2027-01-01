@@ -495,6 +495,7 @@ export function TransactionsClient({
         {canReadAiDrafts ? (
           <TabsContent value="ai-inbox">
             <AiInboxPanel
+              pointsEnabled={fundingAmendmentsEnabled}
               initialBatchId={initialBatchId}
               initialContextId={initialContextId}
               locale={locale}

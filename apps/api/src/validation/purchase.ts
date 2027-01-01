@@ -41,8 +41,11 @@ export const purchaseAmountsSchema = {
 };
 
 export const draftPurchaseFields = {
-  brokerGrossAmount: purchaseAmountsSchema.brokerGrossAmount.nullable(),
-  pointsFunding: purchaseAmountsSchema.pointsFunding.unwrap().partial().nullish(),
+  brokerGrossAmount: purchaseAmountsSchema.brokerGrossAmount.nullable().describe("Confirmed purchase gross before fees. Null restores quantity times unit price."),
+  pointsFunding: purchaseAmountsSchema.pointsFunding.unwrap().partial().refine(
+    input => !input.redemptions || [input.amount, input.count, input.program, input.redemptionSource].every(value => value === undefined),
+    "Provide individual or aggregate redemptions separately from legacy single redemption fields",
+  ).nullish().describe("BUY only. Supply settlement currency and explicit BROKER_STATEMENT or USER_INSTRUCTION evidence. Omit one amount to derive it. Zero cash means points only. Null clears the payment."),
 };
 
 export const fundingAmendmentSchema = purchaseAmountsSchema.pointsFunding.nullable();

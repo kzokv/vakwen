@@ -26,6 +26,7 @@ import {
   listTransactionDraftBatches,
   postTransactionDraftRows,
   preflightTransactionDraftCandidates,
+  mapDraftRowsToCandidates,
   updateTransactionDraftRows,
   excludeTransactionDraftRows,
   rejectTransactionDraftRows,
@@ -869,6 +870,7 @@ async function previewDraftRowMutation(
   requireMutableRows(resolvedRows.rows, input.action);
 
   let previewRows = resolvedRows.rows;
+  const payments = new Map<number, object>();
   if (input.rows) {
     const patchByRowNumber = new Map(input.rows.map((row) => [row.rowNumber, row.patch]));
     previewRows = resolvedRows.rows.map((row) => {
@@ -897,6 +899,13 @@ async function previewDraftRowMutation(
             sourceSnippet: patch.sourceSnippet ?? row.sourceSnippet,
           }
         : row;
+    });
+    const checked = await preflightTransactionDraftCandidates(deps, { candidates: mapDraftRowsToCandidates(previewRows) });
+    const byNumber = new Map(checked.rows.map(row => [row.rowNumber, row]));
+    previewRows = previewRows.map(row => {
+      const check = byNumber.get(row.rowNumber)!;
+      if (check.payment) payments.set(row.rowNumber, check.payment);
+      return { ...row, state: check.state, preflightIssues: check.issues, warnings: check.warnings };
     });
   }
 
@@ -935,6 +944,7 @@ async function previewDraftRowMutation(
         unitPrice: row.unitPrice,
         priceCurrency: row.priceCurrency,
         tradeDate: row.tradeDate,
+        ...payments.get(row.rowNumber),
         ...draftPurchaseInput(row),
         sourceSnippet: row.sourceSnippet,
         purchaseMethod: row.purchaseMethod ?? null,
@@ -948,6 +958,7 @@ async function previewDraftRowMutation(
       })),
     },
     rows: previewRows,
+    payments,
   };
 }
 
@@ -969,7 +980,7 @@ export async function updateTransactionDraftRowsByName(
     return previewResponse(
       withPortfolio(deps, {
         batchLabel: preview.resolvedLabel,
-        rows: preview.rows.map((row) => formatDraftRow(row, row.accountNameInput)),
+        rows: preview.rows.map(row => ({ ...formatDraftRow(row, row.accountNameInput), ...preview.payments.get(row.rowNumber) })),
         confirmationSummary: preview.confirmationSummary,
       }),
       preview.digestPayload,
@@ -1167,7 +1178,7 @@ export async function deleteUnconfirmedTransactionDraftBatchByName(
 export async function getTransactionDraftPostingPreviewByName(
   deps: McpDraftServiceDeps,
   input: { batchLabel: string; rowNumbers?: number[] },
-  issue = true,
+  options: { issuePreviewProof?: boolean } = {},
 ) {
   const { aggregate, resolvedLabel } = await loadBatchAggregateByLabel(deps, input.batchLabel);
   const resolvedRows = input.rowNumbers && input.rowNumbers.length > 0
@@ -1181,7 +1192,7 @@ export async function getTransactionDraftPostingPreviewByName(
     batchId: aggregate.batch.id,
     expectedBatchVersion: aggregate.batch.version,
     rowIds: resolvedRows.rowIds,
-  }, issue);
+  }, options);
   const modelPreview = {
     rows: preview.rows.map(({ accountId: _account, rowId: _row, ...review }) => review),
     groups: preview.groups.map(({ accountId: _account, ...group }) => group),
@@ -1253,7 +1264,7 @@ export async function postTransactionDraftRowsByName(
   });
   const prior = await confirmedNamedDraft(deps, aggregate, nameApproval);
   if (prior) return namedPostingResult(deps, prior, aggregate.rows, resolvedLabel, input.confirmationSummary, input.confirmationDigest);
-  const preview = await getTransactionDraftPostingPreviewByName(deps, input, false);
+  const preview = await getTransactionDraftPostingPreviewByName(deps, input, { issuePreviewProof: false });
   const digest = assertConfirmationMatches(input, preview.confirmationSummary, {
     action: "post_transaction_draft_rows_by_name",
     ownerUserId: deps.requestContext.resolvedContext.portfolioContextUserId,

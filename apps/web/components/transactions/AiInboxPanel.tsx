@@ -1,7 +1,8 @@
 "use client";
 
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
-import { DraftPaymentReview, DraftPurchaseFields, draftPayment, requiresReview, hasPayment, matchesDraftPreview, paymentIssue } from "../transactions/DraftPurchase";
+import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
+import { draftPayment, requiresReview, hasPayment, matchesDraftPreview, paymentIssue, invalidDraftPayment } from "../../features/ai-inbox/draftPayment";
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, CheckCircle2, Pencil, RefreshCw, Trash2, XCircle } from "lucide-react";
@@ -42,6 +43,7 @@ import { CapitalReductionDependentChanges } from "../../features/capital-reducti
 import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
 
 interface AiInboxPanelProps {
+  pointsEnabled?: boolean;
   initialBatchId?: string | null;
   initialContextId?: string | null;
   locale: LocaleCode;
@@ -175,7 +177,7 @@ function parseEditDraft(value: EditDraft): DraftRowPatch {
   };
 }
 
-export function AiInboxPanel({ initialBatchId, initialContextId, locale, permissions = null }: AiInboxPanelProps) {
+export function AiInboxPanel({ initialBatchId, initialContextId, locale, permissions = null, pointsEnabled = false }: AiInboxPanelProps) {
   const copy = aiInboxCopy[locale];
   const capitalCopy = getCapitalReductionCopy(locale);
   const [draftReview, setDraftReview] = useState<{ selectionKey: string; preview: McpTransactionDraftPostingPreviewDto } | null>(null);
@@ -369,7 +371,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
       </Card>
 
       {message ? <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div> : null}
-      {error ? <div className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div> : null}
+      {error ? <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div> : null}
 
       <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
         <Card className="rounded-lg px-0 py-0">
@@ -691,7 +693,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                         />
                       </label>
                     ))}
-                    {editDraft.type === "BUY" && <DraftPurchaseFields locale={locale} currency={editDraft.priceCurrency}
+                    {editDraft.type === "BUY" && <DraftPurchaseFields pointsEnabled={pointsEnabled} locale={locale} currency={editDraft.priceCurrency}
                       value={editDraft.payment} onChange={payment => setEditDraft(current => ({ ...current, payment }))} />}
                     <TradeDateAndMethod locale={locale} isBuy={editDraft.type === "BUY"}
                       settlementDate={editDraft.settlementDate} purchaseMethod={editDraft.purchaseMethod}
@@ -730,10 +732,10 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                   <div className="mt-4 flex justify-end">
                     <Button
                       disabled={isMutating || !canEditDrafts}
-                      onClick={() => void mutate(
-                        () => updateDraftRow(detail.batch.id, activeEditRow.id, activeEditRow.version, parseEditDraft(editDraft)),
-                        copy.rowSaved,
-                      )}
+                      onClick={() => {
+                        if (invalidDraftPayment(editDraft.payment)) { setError(tradeCopy(locale).invalidAmounts); return; }
+                        void mutate(() => updateDraftRow(detail.batch.id, activeEditRow.id, activeEditRow.version, parseEditDraft(editDraft)), copy.rowSaved);
+                      }}
                     >
                       {copy.saveRow}
                     </Button>

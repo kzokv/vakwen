@@ -174,3 +174,14 @@ export function dividendReconciliationPayload(overrides: Record<string, unknown>
     ...overrides,
   };
 }
+
+/** Identical synthetic settlement terms for direct, ID and delegated draft posting. */
+export function rewardPurchaseFixture() {
+  return {
+    quantity: 37, unitPrice: 27.05, brokerGrossAmount: 1000, commissionAmount: 1, taxAmount: 0,
+    pointsFunding: {
+      evidence: "BROKER_STATEMENT" as const, currency: "TWD",
+      redemptions: [{ id: "both", kind: "AGGREGATE" as const, amount: 900, programs: [{ program: "A" }, { program: "B" }] }],
+    },
+  };
+}

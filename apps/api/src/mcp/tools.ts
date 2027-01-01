@@ -931,7 +931,7 @@ const toolDefinitions = {
     _meta: appOnlyVisibilityMeta,
   },
   get_transaction_draft_batch_by_name: {
-    description: `Return one draft batch using a human batchLabel selector. Output stays ID-free except internal _meta. ${adviceBoundary}`,
+    description: `Return one draft batch using a human batchLabel selector. Show calculated and broker gross, fees, signed cash, points, booked cost and per-account currency totals. Confirm the exact returned breakdown. Output stays ID-free except internal _meta. ${adviceBoundary}`,
     inputSchema: z.object({
       ...mcpSharedInputShape,
       batchLabel: batchLabelSchema,

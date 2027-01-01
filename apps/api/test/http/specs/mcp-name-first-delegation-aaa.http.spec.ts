@@ -215,6 +215,7 @@ test.describe("MCP name-first delegation", () => {
         unitPrice: 100,
         priceCurrency: "TWD",
         tradeDate: "2026-04-01",
+        brokerGrossAmount: 101, commissionAmount: 1, taxAmount: 0,
       }],
     });
     const preflight = mcpConfirmation(
@@ -235,6 +236,7 @@ test.describe("MCP name-first delegation", () => {
         unitPrice: 100,
         priceCurrency: "TWD",
         tradeDate: "2026-04-01",
+        brokerGrossAmount: 101, commissionAmount: 1, taxAmount: 0,
       }],
       confirmationSummary: preflight.confirmationSummary,
       confirmationDigest: preflight.confirmationDigest,
@@ -253,11 +255,13 @@ test.describe("MCP name-first delegation", () => {
       rowNumbers: [1],
     });
     const postingPreview = mcpStructuredContent<{
-      preview: { rows: Array<{ rowNumber: number; accountName: string }> };
+      preview: { rows: Array<{ rowNumber: number; accountName: string; netCashImpactAmount: number; bookedCostAmount: number }> };
       confirmationSummary: string;
       confirmationDigest: string;
     }>(postingPreviewText, "get_transaction_draft_posting_preview_by_name");
     await sharesApi.assert.mxAssertEqual(postingPreview.preview.rows[0]?.accountName, accountName, "posting account name");
+    await sharesApi.assert.mxAssertEqual(postingPreview.preview.rows[0]?.netCashImpactAmount, -102, "broker cash impact");
+    await sharesApi.assert.mxAssertEqual(postingPreview.preview.rows[0]?.bookedCostAmount, 102, "broker booked cost");
     assertNoVisibleIds(postingPreview, "posting preview");
 
     const postedText = await callMcpTool(request, headers, sessionId, "post_transaction_draft_rows_by_name", {

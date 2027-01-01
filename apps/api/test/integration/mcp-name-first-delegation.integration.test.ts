@@ -1,3 +1,4 @@
+import { rewardPurchaseFixture } from "../helpers/fixtures.js";
 import { Buffer } from "node:buffer";
 import type { AiConnectorScope } from "@vakwen/shared-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -993,14 +994,9 @@ describe("mcp name-first delegation", () => {
     const portfolio = { label: delegated!.label, ...(delegated!.email ? { email: delegated!.email } : {}) };
 
     vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", account.id);
-    const payment = funded ? { brokerGrossAmount: 1000, commissionAmount: 1, taxAmount: 0, pointsFunding: {
-      evidence: "BROKER_STATEMENT", currency: "TWD", redemptions: [
-        { id: "both", kind: "AGGREGATE", amount: 900, programs: [{ program: "A" }, { program: "B" }] },
-      ],
-    } } : {};
+    const payment = funded ? rewardPurchaseFixture() : {};
     const candidates = [
       {
-        ...payment,
         rowNumber: 1,
         recordType: "trade",
         accountName,
@@ -1009,6 +1005,7 @@ describe("mcp name-first delegation", () => {
         marketCode: "TW",
         quantity: 1,
         unitPrice: 100,
+        ...payment,
         priceCurrency: "TWD",
         tradeDate: "2026-01-05",
         settlementDate: "2026-01-07",
@@ -1074,6 +1071,18 @@ describe("mcp name-first delegation", () => {
     }>(listed.body);
     const batchLabel = listedBody.result.structuredContent.batches[0]?.batchLabel;
     expect(batchLabel).toBe("name-first preview import");
+    if (funded) {
+      const edit = { portfolio, batchLabel, rows: [{ rowNumber: 1, patch: { brokerGrossAmount: 1001 } }] };
+      const check = await callMcpTool(headers, sessionId, "update_transaction_draft_rows_by_name", edit);
+      const { result } = parseMcpJson<{ result: { structuredContent: { confirmationSummary: string; confirmationDigest: string } } }>(check.body);
+      expect(result.structuredContent).toMatchObject({ rows: [{ state: "ready", cashImpactAmount: -102, bookedCostAmount: 1002 }] });
+      expect(JSON.stringify(result.structuredContent)).not.toContain("accountId");
+      const invalid = await callMcpTool(headers, sessionId, "update_transaction_draft_rows_by_name", {
+        ...edit, rows: [{ rowNumber: 1, patch: { brokerGrossAmount: 800 } }],
+      });
+      expect(parseMcpJson<{ result: { structuredContent: object } }>(invalid.body).result.structuredContent)
+        .toMatchObject({ rows: [{ state: "needs_clarification", issues: [{ code: "funding_requires_review" }] }] });
+    }
 
     const preview = await callMcpTool(headers, sessionId, "get_transaction_draft_posting_preview_by_name", {
       portfolio,
@@ -1162,6 +1171,9 @@ describe("mcp name-first delegation", () => {
       result: { structuredContent: { total: number; items: Array<{ accountName: string }> } };
     }>(recentByName.body);
     expect(recentByNameBody.result.structuredContent.total).toBe(1);
+    if (funded) {
+      expect(recentByNameBody.result.structuredContent.items).toMatchObject([{ cashImpactAmount: -101, bookedCostAmount: 1001, pointsRedemptionAmount: 900 }]);
+    }
     expect(recentByNameBody.result.structuredContent.items[0]?.accountName).toBe(accountName);
 
     const cashByName = await callMcpTool(headers, sessionId, "get_cash_balance_summary", {

@@ -1,3 +1,4 @@
+import { rewardPurchaseFixture } from "../helpers/fixtures.js";
 import { DEFAULT_DASHBOARD_PERFORMANCE_RANGES } from "@vakwen/shared-types";
 import type { MemoryPersistence } from "../../src/persistence/memory.js";
 import { Buffer } from "node:buffer";
@@ -2892,9 +2893,13 @@ describe("mcp routes", () => {
     try {
       const pointsFunding = { evidence: "BROKER_STATEMENT", currency: "TWD", cashAmount: 101,
         redemptions: [{ kind: "INDIVIDUAL", id: "A", amount: 600 }, { kind: "INDIVIDUAL", id: "B", count: 3000 }] };
-      const candidate = { rowNumber: 1, accountId: "acc-1", type: "BUY", ticker: "2330", quantity: 37,
-        unitPrice: 27.05, tradeDate: "2026-01-06", settlementDate: "2026-01-08", purchaseMethod: "RECURRING",
-        note: "Evidence", brokerGrossAmount: 999, commissionAmount: 1, taxAmount: 0, pointsFunding, sourceMetadata: { snippet: "Statement" } };
+      const candidate = { ...rewardPurchaseFixture(), rowNumber: 1, accountId: "acc-1", type: "BUY", ticker: "2330", tradeDate: "2026-01-06", settlementDate: "2026-01-08", purchaseMethod: "RECURRING",
+        note: "Evidence", brokerGrossAmount: 999, pointsFunding, sourceMetadata: { snippet: "Statement" } };
+      const malformed = await callMcpTool(headers, session, "preflight_transaction_draft_candidates",
+        { candidates: [{ ...candidate, pointsFunding: { ...pointsFunding, amount: 900 } }] });
+      expect(parseMcpJson<{ result: { isError: boolean } }>(malformed.body).result.isError).toBe(true);
+      const aggregate = await call("preflight_transaction_draft_candidates", { candidates: [{ ...candidate, ...rewardPurchaseFixture() }] });
+      expect(aggregate).toMatchObject({ rows: [{ normalized: { cashImpactAmount: -101, bookedCostAmount: 1001, pointsRedemptionAmount: 900 } }] });
       const ambiguous = await call("preflight_transaction_draft_candidates", { candidates: [
         { ...candidate, pointsFunding: { currency: "TWD", cashAmount: 0 } },
       ] });

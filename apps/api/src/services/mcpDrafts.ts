@@ -23,7 +23,7 @@ import {
 } from "@vakwen/shared-types";
 import { confirmedDraftPurchase, draftPurchaseInput, groupDraftPayments, reviewDraftPurchase, writeDraftPurchase } from "./draftPurchase.js";
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
-import { calculateBuyFees, calculateSellFees, roundToDecimal } from "@vakwen/domain";
+import { FundingMismatchError, calculateSellFees, roundToDecimal } from "@vakwen/domain";
 import type {
   TradeAccountContext,
   AiTransactionDraftBatchAggregate,
@@ -110,7 +110,7 @@ interface PreflightRowResult {
     sourceSnippet: string | null;
     normalizedPayload: Record<string, unknown>;
   };
-  issues: Array<{ code: string; message: string }>;
+  issues: Array<{ code: string; message: string; difference?: number }>;
   warnings: string[];
   unsupported?: {
     category: string;
@@ -294,6 +294,7 @@ async function runPreflight(
 
   const baseRows: PreflightRowResult[] = [];
   for (const candidate of candidates.slice().sort((left, right) => left.rowNumber - right.rowNumber)) {
+    const sourceSnippet = candidate.sourceSnippet === undefined ? candidate.sourceMetadata?.snippet ?? null : candidate.sourceSnippet;
     if (candidate.recordType === "unsupported") {
       baseRows.push({
         rowNumber: candidate.rowNumber,
@@ -318,7 +319,7 @@ async function runPreflight(
           taxAmount: candidate.taxAmount ?? null,
           note: candidate.note ?? null,
           sourceRowRef: candidate.sourceRowRef ?? null,
-          sourceSnippet: candidate.sourceSnippet === undefined ? candidate.sourceMetadata?.snippet ?? null : candidate.sourceSnippet,
+          sourceSnippet,
           normalizedPayload: { ...(candidate.sourceMetadata ?? {}) },
         },
         issues: [],
@@ -326,14 +327,14 @@ async function runPreflight(
         unsupported: {
           category: "non_trade",
           reason: "Only BUY and SELL trade rows are draftable in V1",
-          sourceSnippet: candidate.sourceSnippet === undefined ? candidate.sourceMetadata?.snippet ?? null : candidate.sourceSnippet,
+          sourceSnippet,
           rawPayload: { ...(candidate.sourceMetadata ?? {}) },
         },
       });
       continue;
     }
 
-    const issues: Array<{ code: string; message: string }> = [];
+    const issues: Array<{ code: string; message: string; difference?: number }> = [];
     const warnings: string[] = [];
     let accountId = candidate.accountId?.trim() || null;
     const accountNameInput = candidate.accountName?.trim() || null;
@@ -421,7 +422,7 @@ async function runPreflight(
     }
 
     let payment: ReturnType<typeof reviewDraftPurchase> | undefined;
-    if (candidate.pointsFunding || candidate.brokerGrossAmount != null) {
+    if (candidate.type === "BUY" || candidate.pointsFunding || candidate.brokerGrossAmount != null) {
       if (candidate.type !== "BUY") {
         issues.push({ code: "purchase_requires_buy", message: "Funding and broker gross require a purchase" });
       } else if (account && ticker && priceCurrency && candidate.quantity && candidate.unitPrice) {
@@ -433,7 +434,8 @@ async function runPreflight(
           if (payment.grossMismatch) warnings.push("Broker gross differs from the calculated gross.");
         } catch (error) {
           if (!(error instanceof RangeError)) throw error;
-          issues.push({ code: "funding_requires_review", message: error.message });
+          issues.push({ code: "funding_requires_review", message: error.message,
+            ...(error instanceof FundingMismatchError && { difference: error.difference }) });
         }
       }
     }
@@ -464,7 +466,7 @@ async function runPreflight(
         taxAmount: candidate.taxAmount ?? null,
         note: candidate.note ?? null,
         sourceRowRef: candidate.sourceRowRef ?? null,
-        sourceSnippet: candidate.sourceSnippet === undefined ? candidate.sourceMetadata?.snippet ?? null : candidate.sourceSnippet,
+        sourceSnippet,
         normalizedPayload,
       },
       issues,
@@ -1077,8 +1079,8 @@ function buildPostingPreview(
       commissionAmount: row.commissionAmount, taxAmount: row.taxAmount,
     }, account.id, row.priceCurrency, profile) : undefined;
     const tradeValueAmount = payment?.effectiveGrossAmount ?? roundToDecimal(row.quantity * row.unitPrice, 2);
-    const fees = row.tradeType === "BUY"
-      ? calculateBuyFees(profile, tradeValueAmount, row.priceCurrency)
+    const fees = payment
+      ? { commissionAmount: payment.calculatedCommissionAmount, taxAmount: payment.calculatedTaxAmount }
       : calculateSellFees(profile, {
           tradeValueAmount,
           tradeCurrency: row.priceCurrency,
@@ -1090,7 +1092,6 @@ function buildPostingPreview(
     const commissionAmount = row.commissionAmount ?? fees.commissionAmount;
     const taxAmount = row.taxAmount ?? fees.taxAmount;
     const { warnings, suggestions } = collectPreviewWarnings(row, fees.commissionAmount, fees.taxAmount);
-    if (payment?.grossMismatch) warnings.push("Broker gross differs from the calculated gross.");
     return {
       rowId: row.id,
       rowNumber: row.rowNumber,
@@ -1180,16 +1181,16 @@ function draftTimestampForBooking(row: AiTransactionDraftRowRecord): string | un
   return source.rawTimestamp;
 }
 
-async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTransactionDraftBatchAggregate, selectedRows: AiTransactionDraftRowRecord[], issue=true) {
+async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTransactionDraftBatchAggregate, selectedRows: AiTransactionDraftRowRecord[], { issuePreviewProof = true } = {}) {
   const owner=aggregate.batch.ownerUserId;
   return deps.app.persistence.withTransactionWriteLock(owner,async writer => {
-    const accessDigest=await draftPostingAccessDigest(deps,!issue,writer);
+    const accessDigest=await draftPostingAccessDigest(deps,!issuePreviewProof,writer);
     const before = structuredClone(await writer.loadStore(owner, {
       marketDataTickers: selectedRows.map(row => row.ticker!),
     }));
     // Creating the first proof must not change an empty scope from absent to populated.
     before.accounting.facts.capitalReductions ??= { announcements: [], actions: [], previews: [] };
-    const draft = structuredClone(issue ? tradePreviewReplayInput(before) : before);
+    const draft = structuredClone(issuePreviewProof ? tradePreviewReplayInput(before) : before);
     const scopes = new Map<string, { accountId: string; ticker: string; marketCode: MarketCode; snapshotFromDate: string }>();
     const ids=selectedRows.map(reservedDraftTradeId);
     for (const row of [...selectedRows].sort((a,b)=>a.rowNumber-b.rowNumber || a.id.localeCompare(b.id))) {
@@ -1237,7 +1238,7 @@ async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTr
     const reviewed = buildPostingPreview(before, aggregate, selectedRows);
     const capitalReductionDependencyDigest=capitalReductionDigest({reviewed, batchId:aggregate.batch.id,batchVersion:aggregate.batch.version,rows:selectedRows.map(row=>({id:row.id,version:row.version})),ids,before:[...scopes.values()].map(scope=>capitalReductionScopeDigest(before.accounting,scope.accountId,scope.ticker)),expectedAccountRevisions,changes});
     const preview={...reviewed,dependentCapitalReductions:changes,capitalReductionDependencyDigest};
-    if(issue){
+    if (issuePreviewProof) {
       const facts=before.accounting.facts.capitalReductions ??= {announcements:[],actions:[],previews:[]};
       const records=facts.draftPostingPreviews ??= [];
       const existing=records.find(record=>record.digest===capitalReductionDependencyDigest && record.actorId===deps.requestContext.auth.sessionUserId && record.accessDigest===accessDigest);
@@ -1395,7 +1396,7 @@ export async function getTransactionDraftBatchComponent(
 export async function getTransactionDraftPostingPreview(
   deps: McpDraftServiceDeps,
   input: { batchId: string; rowIds?: string[]; expectedBatchVersion?: number },
-  issue = true,
+  options: { issuePreviewProof?: boolean } = {},
 ): Promise<McpTransactionDraftPostingPreviewDto> {
   const aggregate = requireOwnedBatch(deps, await deps.app.persistence.getAiTransactionDraftBatch(input.batchId), input.batchId);
   if (input.expectedBatchVersion !== undefined && aggregate.batch.version !== input.expectedBatchVersion) {
@@ -1416,7 +1417,7 @@ export async function getTransactionDraftPostingPreview(
   if (selectedRows.length === 0) {
     throw routeError(409, "mcp_draft_preview_empty_selection", "No ready draft rows were selected for preview");
   }
-  return (await buildBoundDraftPosting(deps, aggregate, selectedRows, issue)).preview;
+  return (await buildBoundDraftPosting(deps, aggregate, selectedRows, options)).preview;
 }
 
 function confirmationSummary(rows: AiTransactionDraftRowRecord[]) {
@@ -1556,7 +1557,7 @@ export async function postTransactionDraftRows(
     };
   }
 
-  const planned=await buildBoundDraftPosting(deps,aggregate,selectedRows,false);
+  const planned=await buildBoundDraftPosting(deps, aggregate, selectedRows, { issuePreviewProof: false });
   if ((planned.requiresBinding || input.capitalReductionDependencyDigest !== undefined) && (!issued || input.capitalReductionDependencyDigest !== planned.preview.capitalReductionDependencyDigest)) throw routeError(409,"capital_reduction_confirmation_mismatch","Review the exact payments and dependent actions before posting draft rows");
   const claimed = await deps.app.persistence.claimIdempotencyKey(
     deps.requestContext.resolvedContext.portfolioContextUserId,
@@ -1688,7 +1689,7 @@ export async function postTransactionDraftRows(
   };
 }
 
-function mapDraftRowsToCandidates(rows: AiTransactionDraftRowRecord[]): DraftCandidateInput[] {
+export function mapDraftRowsToCandidates(rows: AiTransactionDraftRowRecord[]): DraftCandidateInput[] {
   return rows.map((row) => ({
     rowNumber: row.rowNumber,
     recordType: row.state === "unsupported" ? "unsupported" : "trade",

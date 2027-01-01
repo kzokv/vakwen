@@ -80,6 +80,14 @@ Depends on step 3 for integration. Build alongside step 4 using the step 1 contr
 - Wire estimate, preview, create and AI parse/preview/confirm in [HTTP routes](../../apps/api/src/routes/registerRoutes.ts). Cover [MCP schemas](../../apps/api/src/mcp/tools.ts), [dispatch](../../apps/api/src/mcp/registerMcpRoutes.ts), [by-name adapters](../../apps/api/src/services/mcpNameTools.ts), and draft preflight, creation, review, editing and post. Hold ambiguous rows for clarification. Preserve unsupported-item handling and existing approval boundaries.
 - Include the full funding payload in candidate normalization, edit comparisons, review state, preview confirmation, and idempotency checks. Make any funding edit invalidate stale derived values and previews. Preserve the user-facing note for buys and sells. Restrict source excerpts to authorized review.
 - In the web purchase form, show one redemption when points are selected, with controls to add or remove lines and enter an aggregate. Keep method independent. Show settlement date, broker gross, cash, contribution, and any difference before submission. Share preview semantics across the AI inbox, ChatGPT draft widget, amendment and deletion screens. Localize labels and accessible errors.
+#### Draft review contract
+
+`POST /ai/transactions/parse` accepts one structured JSON trade per line. Extra fields on a free-text trade require clarification. Send corrected proposals to `/ai/transactions/preview`. Return its preview ID, dependency digest and confirmation digest to `/ai/transactions/confirm` with the unchanged proposals for a broker or points purchase.
+
+MCP draft candidates and inbox edits use `brokerGrossAmount` and `pointsFunding`. Omit a patch field to retain it. Use null to clear it. Replace the entire funding object when editing a line. Record `currency` and `evidence` (BROKER_STATEMENT or USER_INSTRUCTION). A zero `cashAmount` is explicit. Omit one monetary component for calculation. Use either single redemption fields or a `redemptions` array of individual lines or one aggregate. Preserve excerpts in authorized draft review only.
+
+Review the posting preview after each edit. Each row shows effective gross, fees, signed cash, points and cost. Groups separate accounts and currencies. Submit current row and batch versions and the returned dependency digest. By-name calls use the exact summary and digest from the corresponding preview. On rejection, refresh and obtain a new approval.
+
 - **Exit check** — identical inputs through direct entry, MCP by ID, and MCP by name give identical totals after editing, preview, posting and reload. Unauthorized scopes, stale requests, and retries cause no extra writes.
 
 ### 6. History and Points Contributions
