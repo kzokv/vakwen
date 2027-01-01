@@ -267,6 +267,7 @@ export const webEnvSchema = envSchema
   .extend({
     NEXT_PUBLIC_AUTH_MODE: z.enum(["oauth", "dev_bypass"]).default("dev_bypass"),
     NEXT_PUBLIC_API_BASE_URL: z.string().default("http://localhost:4000"),
+    NEXT_PUBLIC_POINTS_PURCHASES: z.enum(["true", "false"]).default("false"),
     /** Server-side API base URL. In Docker, route handlers fetch via container network
      *  (e.g. http://vakwen-local-api:4000) instead of the host-published port. */
     SERVER_API_BASE_URL: z.string().url().optional(),

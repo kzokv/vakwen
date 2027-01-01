@@ -1,5 +1,6 @@
 "use client";
 
+import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import Link from "next/link";
 import { HistoryTradeContext } from "../transactions/TradeContext";
 import type { LocaleCode, TransactionHistoryItemDto } from "@vakwen/shared-types";
@@ -14,7 +15,14 @@ import type {
   TransactionHistorySortOrder,
 } from "../../features/portfolio/transactionHistoryRouteState";
 
+function AmendLink({ item, locale }: { item: TransactionHistoryItemDto; locale: LocaleCode }) {
+  if (item.type !== "BUY") return null;
+  return <Link className="text-sm underline" data-testid="amend-funding"
+    href={`/transactions?amend=${encodeURIComponent(item.id)}`}>{tradeCopy(locale).amend}</Link>;
+}
+
 export interface TransactionHistoryTableProps {
+  canAmend?: boolean;
   dict: AppDictionary;
   items: TransactionHistoryItemDto[];
   locale: LocaleCode;
@@ -26,6 +34,7 @@ export interface TransactionHistoryTableProps {
 }
 
 export function TransactionHistoryTable({
+  canAmend,
   dict,
   items,
   locale,
@@ -37,7 +46,7 @@ export function TransactionHistoryTable({
 }: TransactionHistoryTableProps) {
   const isFull = mode === "full";
   const columns = isFull
-    ? buildFullColumns(dict, locale, onSort, sortBy, sortOrder)
+    ? buildFullColumns(dict, locale, onSort, sortBy, sortOrder, canAmend)
     : buildCompactColumns(dict, locale);
 
   return (
@@ -59,6 +68,7 @@ export function TransactionHistoryTable({
                 {isFull ? ` · ${item.marketCode}` : ""}
               </p>
               <HistoryTradeContext item={item} locale={locale} />
+              {canAmend && <AmendLink item={item} locale={locale} />}
             </div>
             <TypePill type={item.type} />
           </div>
@@ -157,12 +167,13 @@ function buildFullColumns(
   onSort?: (field: TransactionHistorySortBy) => void,
   sortBy?: TransactionHistorySortBy,
   sortOrder?: TransactionHistorySortOrder,
+  canAmend?: boolean,
 ): DataTableColumn<TransactionHistoryItemDto>[] {
   return [
     {
       key: "tradeDate",
       header: <SortButton active={sortBy === "tradeDate"} field="tradeDate" label={dict.tickerHistory.tradeDateLabel} onSort={onSort} sortOrder={sortOrder} />,
-      render: (item) => <div>{formatDateLabel(item.tradeDate, locale)}<HistoryTradeContext item={item} locale={locale} /></div>,
+      render: (item) => <div>{formatDateLabel(item.tradeDate, locale)}<HistoryTradeContext item={item} locale={locale} />{canAmend && <AmendLink item={item} locale={locale} />}</div>,
     },
     {
       key: "ticker",

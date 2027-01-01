@@ -18,6 +18,7 @@ import {
 } from "../../features/portfolio/transactionHistoryRouteState";
 
 interface TransactionHistoryBrowserProps {
+  canAmend?: boolean;
   accountOptions: TransactionAccountOptionDto[];
   availableMarkets?: readonly MarketCode[];
   data: TransactionHistoryPageDto;
@@ -31,6 +32,7 @@ interface TransactionHistoryBrowserProps {
 }
 
 export function TransactionHistoryBrowser({
+  canAmend,
   accountOptions,
   availableMarkets,
   data,
@@ -258,6 +260,7 @@ export function TransactionHistoryBrowser({
           </div>
         ) : (
           <TransactionHistoryTable
+            canAmend={canAmend}
             dict={dict}
             items={data.items}
             locale={locale}

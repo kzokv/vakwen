@@ -2377,6 +2377,7 @@ export interface PurchasePaymentDto {
 }
 
 export interface TransactionHistoryItemDto extends PurchasePaymentDto {
+  pointsFunding?: import("@vakwen/domain").PointsFunding;
   pointsCount?: number;
   pointsProgram?: string;
   purchaseMethod?: PurchaseMethod;
@@ -3617,7 +3618,13 @@ export type PostedTransactionMutationErrorCode =
   | "posted_transaction_mutation_enqueue_failed";
 export type PostedTransactionMutationScopeStatus = "queued" | "running" | "completed" | "partially_failed" | "failed";
 
+export type SubmittedPointsFunding = Omit<import("@vakwen/domain").PointsFunding, "cashDerived" | "redemptions"> & {
+  redemptions?: Array<import("@vakwen/domain").IndividualRedemption | (import("@vakwen/domain").AggregateRedemption & { amount: number })>;
+};
+
 export interface PostedTransactionMutationUpdatePatchDto {
+  /** A complete funding replacement. Explicit null restores cash-only settlement. */
+  pointsFunding?: SubmittedPointsFunding | null;
   tradeDate?: string;
   quantity?: number;
   unitPrice?: number;
@@ -3653,7 +3660,12 @@ export interface PostedTransactionMutationErrorDto {
   transactionId?: string | null;
 }
 
-export interface PostedTransactionMutationTransactionFactsDto {
+export interface PostedTransactionMutationTransactionFactsDto extends PurchasePaymentDto {
+  pointsFunding?: import("@vakwen/domain").PointsFunding;
+  brokerGrossAmount?: number;
+  calculatedGrossAmount?: number;
+  settlementDate?: string;
+  purchaseMethod?: PurchaseMethod;
   transactionId: string;
   accountId: string;
   accountName: string;

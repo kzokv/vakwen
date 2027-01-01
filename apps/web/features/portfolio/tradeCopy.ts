@@ -2,6 +2,10 @@ import type { LocaleCode } from "@vakwen/shared-types";
 
 export function tradeCopy(locale: LocaleCode) {
   return locale === "zh-TW" ? {
+    calculated: "計算成交金額", positionChange: "持股數量變動", costChange: "成本變動", incomplete: "歷史重建未完成。",
+    amend: "更正付款方式", reason: "更正原因", preview: "預覽更正", approve: "確認更正付款方式", edit: "返回編輯",
+    before: "更正前", after: "更正後", gross: "成交金額", evidence: "憑據", statement: "券商對帳單", instruction: "使用者指示",
+    change: "現金變動", gain: "已實現損益變動", dividends: "重新開啟／刪除的股利", replay: "重建起日", done: "更正已入帳", progress: "查看重建進度",
     redemption: "點數折抵", addRedemption: "新增折抵", remove: "移除", addProgram: "新增計畫",
     aggregate: "僅知道多個計畫的合計折抵金額", combined: "已確認的合計折抵金額",
     modeNotice: "切換模式會保留計畫與點數，並清除折抵金額。可補充已知的計畫與點數。",
@@ -25,6 +29,10 @@ export function tradeCopy(locale: LocaleCode) {
     grossWarning: "券商成交金額與數量乘以單價不同，將採用券商金額。",
     commissionWarning: "手續費與預估值不同，將採用輸入的金額。",
   } : {
+    calculated: "Calculated gross", positionChange: "Quantity change", costChange: "Cost basis change", incomplete: "History rebuild incomplete.",
+    amend: "Amend payment", reason: "Reason for correction", preview: "Preview correction", approve: "Confirm payment correction", edit: "Return to editing",
+    before: "Before", after: "After", gross: "Gross", evidence: "Evidence", statement: "Broker statement", instruction: "User instruction",
+    change: "Cash change", gain: "Realized P&L change", dividends: "Dividends reopened / deleted", replay: "Rebuild from", done: "Correction posted", progress: "View rebuild status",
     redemption: "Redemption", addRedemption: "Add redemption", remove: "Remove", addProgram: "Add program",
     aggregate: "I only know the combined value across programs", combined: "Confirmed combined value",
     modeNotice: "Switching clears redemption values and keeps program details. Include any known program details.",

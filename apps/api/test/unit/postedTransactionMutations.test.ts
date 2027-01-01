@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as wallets from "../../src/services/currencyWalletSnapshotGeneration.js";
 import { MemoryPersistence } from "../../src/persistence/memory.js";
 import type { TransactionWriteContext } from "../../src/persistence/types.js";
 import {
@@ -354,6 +355,62 @@ describe("posted transaction mutation service", () => {
     expect(preview.page.items[0]?.before?.feesSource).toBe("MANUAL");
     expect(preview.page.items[0]?.after?.feesSource).toBe("CALCULATED");
     expect(preview.page.items[0]?.after?.commissionAmount).toBeGreaterThan(0);
+  });
+
+  it("funding amendment: require enabled account and exact proof → retain actor, lineage and confirmed facts", async () => {
+    const persistence = new MemoryPersistence();
+    const transactionId = await seedTrade(persistence);
+    await seedConfirmedDraftRow(persistence, transactionId);
+    const identity = { ownerUserId: "user-1", actorUserId: "delegate-user", appBaseUrl: "http://localhost" };
+    const pointsFunding = { currency: "TWD", evidence: "USER_INSTRUCTION" as const, amount: 1000, program: "A" };
+    const request = { ...identity, reason: "Correct redemption", items: [{ transactionId, patch: { pointsFunding } }] };
+    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "");
+    try {
+      await expect(previewPostedTransactionUpdateBatch(persistence, request)).rejects.toMatchObject({ code: "points_disabled" });
+      vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+      const { previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest } =
+        await previewPostedTransactionUpdateBatch(persistence, request);
+      const confirmation = { previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest };
+      await expect(confirmPostedTransactionMutation(persistence, { ...identity, ownerUserId: "other", confirmation }))
+        .rejects.toMatchObject({ code: "posted_transaction_mutation_unauthorized_or_missing" });
+      vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "");
+      await expect(confirmPostedTransactionMutation(persistence, { ...identity, confirmation })).rejects.toMatchObject({ code: "points_disabled" });
+      vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+      const altered = await persistence.getPostedTransactionMutationPreview(previewId);
+      altered!.items[0]!.after!.pointsFunding = { ...pointsFunding, program: "B" };
+      vi.spyOn(persistence, "getPostedTransactionMutationPreview").mockResolvedValueOnce(altered);
+      await expect(confirmPostedTransactionMutation(persistence, { ...identity, confirmation }))
+        .rejects.toMatchObject({ code: "posted_transaction_mutation_confirmation_conflict" });
+      const run = await confirmPostedTransactionMutation(persistence, { ...identity, confirmation });
+      expect(await persistence.getPostedTransactionMutationRun(run.runId)).toMatchObject({
+        actorUserId: identity.actorUserId, reason: request.reason, confirmationDigest,
+      });
+      expect(await persistence.listAiTransactionDraftRows("batch-1")).toMatchObject([{ confirmedTradeEventId: transactionId }]);
+      expect(await persistence.getTradeEvent("user-1", transactionId)).toMatchObject({ pointsFunding });
+      await expect(previewPostedTransactionUpdateBatch(persistence, request))
+        .rejects.toMatchObject({ code: "posted_transaction_mutation_no_changes" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("posted update: wallet publication fails → flag the incomplete rebuild", async () => {
+    const persistence = new MemoryPersistence();
+    const transactionId = await seedTrade(persistence);
+    const identity = { ownerUserId: "user-1", appBaseUrl: "http://localhost" };
+    const preview = await previewPostedTransactionUpdateBatch(persistence, {
+      ...identity, reason: "Fix charges", items: [{ transactionId, patch: { commissionAmount: 1 } }],
+    });
+    const run = await confirmPostedTransactionMutation(persistence, { ...identity, confirmation: preview });
+    const fault = vi.spyOn(wallets, "generateCurrencyWalletSnapshots").mockRejectedValue(new Error("offline"));
+    try {
+      await dispatchPostedTransactionMutationRebuild(persistence, { ownerUserId: "user-1", runId: run.runId });
+      expect(await getPostedTransactionMutationRun(persistence, { ...identity, runId: run.runId })).toMatchObject({
+        rebuildStatus: "partially_failed", errors: [{ message: expect.stringMatching(/wallet/i) }],
+      });
+    } finally {
+      fault.mockRestore();
+    }
   });
 
   it("keeps delegated actor ownership on confirmed runs", async () => {

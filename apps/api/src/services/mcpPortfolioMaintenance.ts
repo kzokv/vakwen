@@ -11,6 +11,7 @@ import { previewRecompute, confirmRecompute } from "./recompute.js";
 import { commitPositionReplay } from "./replayPositionHistory.js";
 import { recomputeSnapshotsForTicker, generateHoldingSnapshots } from "./snapshotGeneration.js";
 import { generateCurrencyWalletSnapshots } from "./currencyWalletSnapshotGeneration.js";
+import { refreshReplayWallets } from "./replayWallets.js";
 import { getEffectiveTickerPriceFreshnessConfig } from "./appConfig/tickerPriceFreshness.js";
 import { canonicalJsonStringify } from "./canonicalJson.js";
 import { enqueueDemandIntradayRefreshes } from "./market-data/intradayDemandRefresh.js";
@@ -701,21 +702,10 @@ export async function executeReplayRun(app: FastifyInstance, userId: string, run
       failed++;
     }
   }
-  try {
-    if (succeeded > 0) await generateCurrencyWalletSnapshots(userId, app.persistence);
-  } catch {
-    // Replay status is position-scoped; wallet refresh failures are surfaced by logs.
-  }
-  const replayTerminalStatus = failed === 0
-    ? "completed"
-    : succeeded === 0
-      ? "failed"
-      : "completed_with_failures";
-  const mutationTerminalStatus = failed === 0
-    ? "completed"
-    : succeeded === 0
-      ? "failed"
-      : "partially_failed";
+  const walletErrors = succeeded > 0 ? await refreshReplayWallets(userId, app.persistence) : [];
+  const complete = failed === 0 && walletErrors.length === 0;
+  const replayTerminalStatus = complete ? "completed" : succeeded === 0 ? "failed" : "completed_with_failures";
+  const mutationTerminalStatus = complete ? "completed" : succeeded === 0 ? "failed" : "partially_failed";
   const completedAt = new Date().toISOString();
   await app.persistence.updateMcpReplayRunStatus({
     runId,
@@ -734,6 +724,7 @@ export async function executeReplayRun(app: FastifyInstance, userId: string, run
       completedAt,
       errors: [
         ...mutationRun.errors,
+        ...walletErrors,
         ...(completedReplayRun?.scopes ?? [])
           .filter((scope) => scope.status === "failed")
           .map((scope) => ({

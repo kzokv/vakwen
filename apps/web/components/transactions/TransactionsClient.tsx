@@ -24,28 +24,32 @@ import { ZeroAccountSetupGate } from "../../features/portfolio-capabilities/comp
 import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "../ui/Tabs";
+import { FundingAmendment } from "./FundingAmendment";
 import { HistoryTradeContext } from "./TradeContext";
 import { AiInboxPanel } from "./AiInboxPanel";
 import { TransactionHistoryBrowser } from "./TransactionHistoryBrowser";
 import { resolveTransactionMarketCapabilityState } from "../../features/portfolio/transactionMarketCapabilities";
 
-function AmendmentTarget({ tradeEventId }: { tradeEventId: string }) {
+function AmendmentTarget({ tradeEventId, canAmend, onPosted }: { tradeEventId: string; canAmend: boolean; onPosted: () => void }) {
   const { uiDict: dict, locale } = useAppShellData();
   const query = useMemo(() => ({ tradeEventId, type: "BUY" as const, limit: 1 }), [tradeEventId]);
-  const { data, errorMessage, isLoading } = useTransactionHistory(query);
+  const { data, errorMessage, isLoading, refresh } = useTransactionHistory(query);
   const item = data.items.find(row => row.id === tradeEventId);
-  if (isLoading) return null;
+  if (isLoading && !item) return null;
   if (!item) return <p role="status">{errorMessage || dict.transactions.historyEmpty}</p>;
   return (
     <section className="rounded-xl border border-primary p-4" data-testid="amendment-target">
       <h2 className="font-semibold">{dict.recompute.reviewPurchase} · {item.ticker}</h2>
       <p className="text-sm">{item.tradeDate} · {item.id}</p>
       <HistoryTradeContext item={item} locale={locale} />
+      {canAmend && <FundingAmendment item={item} locale={locale} feeLabel={dict.tickerHistory.commissionLabel}
+        onPosted={() => { void refresh(); onPosted(); }} />}
     </section>
   );
 }
 
 interface TransactionsClientProps {
+  fundingAmendmentsEnabled?: boolean;
   initialTab?: "posted" | "ai-inbox";
   initialBatchId?: string | null;
   initialContextId?: string | null;
@@ -53,6 +57,7 @@ interface TransactionsClientProps {
 }
 
 export function TransactionsClient({
+  fundingAmendmentsEnabled = false,
   initialTab = "posted",
   initialBatchId = null,
   initialContextId = null,
@@ -110,6 +115,7 @@ export function TransactionsClient({
     ? transactionAccountOptions
     : primary.data.accountOptions;
   const canWriteTransactions = !isSharedContext || sharedContextPermissions.canWriteTransactions;
+  const canAmend = canWriteTransactions && fundingAmendmentsEnabled;
   const canReadAiDrafts = !isSharedContext || sharedContextPermissions.canReadAiDrafts;
   const canManageAccounts = !isSharedContext || sharedContextPermissions.canManageAccounts;
   const transactionCapabilities = primary.isBootstrapping ? null : primary.data.capabilities ?? null;
@@ -370,9 +376,10 @@ export function TransactionsClient({
                 />
               ) : null}
               {amendmentId && (
-                <AmendmentTarget key={`${contextRefreshSignal}-${amendmentId}`} tradeEventId={amendmentId} />
+                <AmendmentTarget key={`${contextRefreshSignal}-${amendmentId}`} tradeEventId={amendmentId} canAmend={canAmend} onPosted={handleRefreshClick} />
               )}
               <TransactionHistoryBrowser
+                canAmend={canAmend}
                 accountOptions={effectiveTransactionAccountOptions}
                 availableMarkets={marketCapabilities.configuredMarkets}
                 data={history.data}

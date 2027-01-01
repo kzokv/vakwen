@@ -9,6 +9,7 @@ import type {
   PostedTransactionMutationPreviewItemDto,
   PostedTransactionMutationPreviewQueryDto,
 } from "@vakwen/shared-types";
+import { ReviewedPayment } from "./TradeContext";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Input } from "../ui/shadcn/input";
@@ -184,31 +185,34 @@ function PreviewFactBlock({
         </div>
         <div>
           <dt className="text-xs text-slate-500">{COPY[locale].unitPrice}</dt>
-          <dd className="font-medium text-slate-900">{formatCurrencyAmount(facts.unitPrice, facts.priceCurrency, locale)}</dd>
+          <dd className="font-medium text-slate-900">{formatCurrencyAmount(facts.unitPrice, facts.priceCurrency, locale, 4)}</dd>
         </div>
         <div>
           <dt className="text-xs text-slate-500">{COPY[locale].fees}</dt>
           <dd className="font-medium text-slate-900">
-            {formatCurrencyAmount(facts.commissionAmount + facts.taxAmount, facts.priceCurrency, locale)}
+            {formatCurrencyAmount(facts.commissionAmount + facts.taxAmount, facts.priceCurrency, locale, 4)}
           </dd>
         </div>
-        <div>
-          <dt className="text-xs text-slate-500">{COPY[locale].settlement}</dt>
-          <dd className="font-medium text-slate-900">
-            {facts.settlementAvailable && facts.settlementAmount !== null
-              ? formatCurrencyAmount(facts.settlementAmount, facts.priceCurrency, locale)
-              : COPY[locale].unavailable}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-xs text-slate-500">{COPY[locale].bookedCost}</dt>
-          <dd className="font-medium text-slate-900">
-            {facts.bookedCostAmount !== null
-              ? formatCurrencyAmount(facts.bookedCostAmount, facts.priceCurrency, locale)
-              : COPY[locale].unavailable}
-          </dd>
-        </div>
+        {(facts.side !== "BUY" || !facts.funding) && <>
+          <div>
+            <dt className="text-xs text-slate-500">{COPY[locale].settlement}</dt>
+            <dd className="font-medium text-slate-900">
+              {facts.settlementAvailable && facts.settlementAmount !== null
+                ? formatCurrencyAmount(facts.settlementAmount, facts.priceCurrency, locale, 4)
+                : COPY[locale].unavailable}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-xs text-slate-500">{COPY[locale].bookedCost}</dt>
+            <dd className="font-medium text-slate-900">
+              {facts.bookedCostAmount !== null
+                ? formatCurrencyAmount(facts.bookedCostAmount, facts.priceCurrency, locale, 4)
+                : COPY[locale].unavailable}
+            </dd>
+          </div>
+        </>}
       </dl>
+      {facts.funding && <ReviewedPayment facts={facts} locale={locale} />}
     </div>
   );
 }
@@ -233,23 +237,26 @@ function PreviewFactSummary({
       <div className="flex justify-between gap-3">
         <dt className="text-slate-500">{COPY[locale].quantityLabel}</dt>
         <dd className="font-medium text-slate-900">
-          {formatNumber(facts.quantity, locale)} @ {formatCurrencyAmount(facts.unitPrice, facts.priceCurrency, locale)}
+          {formatNumber(facts.quantity, locale)} @ {formatCurrencyAmount(facts.unitPrice, facts.priceCurrency, locale, 4)}
         </dd>
       </div>
       <div className="flex justify-between gap-3">
         <dt className="text-slate-500">{COPY[locale].fees}</dt>
         <dd className="font-medium text-slate-900">
-          {formatCurrencyAmount(facts.commissionAmount + facts.taxAmount, facts.priceCurrency, locale)}
+          {formatCurrencyAmount(facts.commissionAmount + facts.taxAmount, facts.priceCurrency, locale, 4)}
         </dd>
       </div>
-      <div className="flex justify-between gap-3">
-        <dt className="text-slate-500">{COPY[locale].settlement}</dt>
-        <dd className="font-medium text-slate-900">
-          {facts.settlementAvailable && facts.settlementAmount !== null
-            ? formatCurrencyAmount(facts.settlementAmount, facts.priceCurrency, locale)
-            : COPY[locale].unavailable}
-        </dd>
-      </div>
+      {(!facts.funding || facts.side !== "BUY") && (
+        <div className="flex justify-between gap-3">
+          <dt className="text-slate-500">{COPY[locale].settlement}</dt>
+          <dd className="font-medium text-slate-900">
+            {facts.settlementAvailable && facts.settlementAmount !== null
+              ? formatCurrencyAmount(facts.settlementAmount, facts.priceCurrency, locale, 4)
+              : COPY[locale].unavailable}
+          </dd>
+        </div>
+      )}
+      {facts.side === "BUY" && <div><dt className="sr-only">{COPY[locale].impact}</dt><dd><ReviewedPayment facts={facts} locale={locale} /></dd></div>}
     </dl>
   );
 }
