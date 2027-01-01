@@ -2892,6 +2892,53 @@ describe("mcp routes", () => {
     return { call, headers, session };
   }
 
+  it("contribution report: read-only MCP and REST → identical native totals before paging, private evidence excluded", async () => {
+    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    try {
+      const entries = [
+        [{ id: "a", kind: "INDIVIDUAL", program: "A", amount: 6000 },
+          { id: "b", kind: "INDIVIDUAL", program: "B", amount: 2000 },
+          { id: "u", kind: "INDIVIDUAL", amount: 1000 }],
+        rewardPurchaseFixture().pointsFunding.redemptions,
+      ];
+      for (const [index, redemptions] of entries.entries()) {
+        const response = await app.inject({ method: "POST", url: "/portfolio/transactions",
+          headers: { "idempotency-key": "report-purchase-" + index },
+          payload: { accountId: "acc-1", ticker: "2330", marketCode: "TW", type: "BUY", tradeDate: "2026-01-0" + (5 + index),
+            settlementDate: "2026-01-08", quantity: 1, unitPrice: index ? 1000 : 9000, commissionAmount: 0, taxAmount: 0,
+            note: "private note", pointsFunding: { currency: "TWD", evidence: "BROKER_STATEMENT", redemptions } } });
+        expect(response.statusCode, response.body).toBe(200);
+      }
+    } finally { vi.unstubAllEnvs(); }
+    const base = "/portfolio/points-contributions";
+    const get = async (query: string) => (await app.inject({ method: "GET", url: base + "?" + query })).json();
+    const page = await get("limit=1&offset=1&ticker=2330");
+    expect(page).toMatchObject({ total: 4, limit: 1, offset: 1, totals: [{ currency: "TWD", amount: 9900,
+      unknownAmount: 1000, unallocatedAmount: 900, programs: [{ program: "A", amount: 6000 }, { program: "B", amount: 2000 }] }] });
+    expect(page.items).toHaveLength(1);
+    expect(JSON.stringify(page)).not.toMatch(/private note|BROKER_STATEMENT|evidence|sourceSnippet|pointsFunding/);
+    expect(await get("program=A")).toMatchObject({ total: 1, totals: [{ amount: 6000, unknownAmount: 0, unallocatedAmount: 0 }] });
+    for (const query of ["fromDate=2026-01-08", "toDate=2026-01-04", "accountId=other", "ticker=OTHER", "program=Unknown"]) {
+      expect(await get(query)).toMatchObject({ total: 0, totals: [] });
+    }
+    expect((await app.inject({ method: "GET", url: base + "?fromDate=2026-01-06&toDate=2026-01-05" })).statusCode).toBe(400);
+    const { userId } = await app.persistence.resolveOrCreateUser("google", "points-reader", { email: "reader@example.com", name: "Reader" });
+    const headers = { authorization: `Bearer ${devToken({ userId, scopes: ["portfolio:mcp_read"] })}`, accept: "application/json, text/event-stream" };
+    const session = await initializeMcpSession(headers);
+    const read = async (args: object) => {
+      const response = await callMcpTool(headers, session, "get_points_contributions", { limit: 1, offset: 1, ticker: "2330", ...args });
+      return parseMcpJson<{ result: { structuredContent: object; isError?: boolean } }>(response.body).result;
+    };
+    expect((await read({})).structuredContent).toMatchObject({ total: 0 });
+    const select = { portfolioContextUserId: "user-1", accountNames: [page.items[0].accountName] };
+    expect((await read(select)).isError).toBe(true);
+    const grant = await app.persistence.createShareGrant({ ownerUserId: "user-1", granteeUserId: userId,
+      auditInput: { actorUserId: "user-1", ipAddress: "127.0.0.1" } });
+    await app.persistence.setShareCapabilities({ shareId: grant.id, capabilities: ["portfolio:mcp_read"], grantedByUserId: "user-1" });
+    expect((await read(select)).structuredContent).toMatchObject(page);
+    expect((await read({ ...select, program: "A" })).structuredContent).toMatchObject({ total: 1, items: [], totals: [{ amount: 6000 }] });
+  });
+
   it("sale precision: preview and post four-decimal charges → totals match settlement and history", async () => {
     await createTrade(app, { tradeDate: "2026-01-05" });
     const { call } = await draftTools();

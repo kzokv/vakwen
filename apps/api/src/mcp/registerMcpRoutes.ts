@@ -109,6 +109,7 @@ import {
   getPerformance,
   getPortfolioOverview,
   getQuoteFreshness,
+  getPointsContributions,
   getRecentTransactions,
   searchInstruments,
 } from "../services/mcpPortfolioRead.js";
@@ -547,6 +548,12 @@ export async function registerMcpRoutes(
           result = await getPerformance(
             { app, requestContext, tradingCalendar: app.tradingCalendarCache },
             args as { range?: string; reportingCurrency?: never; locale?: string },
+          );
+          break;
+        case "get_points_contributions":
+          result = await getPointsContributions(
+            { app, requestContext, tradingCalendar: app.tradingCalendarCache },
+            args as Parameters<typeof getPointsContributions>[1],
           );
           break;
         case "get_recent_transactions":

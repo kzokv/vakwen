@@ -185,6 +185,7 @@ import {
 import { generateHoldingSnapshots, recomputeSnapshotsForTicker } from "../services/snapshotGeneration.js";
 import { generateCurrencyWalletSnapshots } from "../services/currencyWalletSnapshotGeneration.js";
 import { ReadPathTiming } from "../services/readPathTiming.js";
+import { pointsContributions } from "../services/pointsContributions.js";
 import { draftPurchaseInput } from "../services/draftPurchase.js";
 import { checkPointsAccess, currencyCodeSchema, draftPurchaseFields, fundingAmendmentSchema, purchaseAmountsSchema } from "../validation/purchase.js";
 import { bookedChargeFieldSchema, isValidBookedCharge } from "../validation/bookedCharge.js";
@@ -6362,6 +6363,19 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       const { store } = await timing.measure("load_store", "db", () => loadUserStore(app, req));
       return timing.measure("map_transactions", "app", () => Promise.resolve(buildTransactionHistoryItems(store, { ...query, includePrivateNote: !req.authContext?.isSharedContext })));
     });
+  });
+
+  app.get("/portfolio/points-contributions", async req => {
+    const query = z.strictObject({
+      accountId: userScopedIdSchema.optional(), ticker: tickerSchema.optional(),
+      program: z.string().trim().min(1).max(200).optional(),
+      fromDate: isoDateSchema.optional(), toDate: isoDateSchema.optional(),
+      limit: z.coerce.number().int().positive().max(100).default(50),
+      offset: z.coerce.number().int().nonnegative().default(0),
+    }).parse(req.query);
+    const { contextUserId } = resolveUserId(req, app.oauthConfig?.sessionSecret);
+    const store = await app.persistence.loadStore(contextUserId, { marketDataTickers: [] });
+    return pointsContributions(store, query, query.accountId ? new Set([query.accountId]) : undefined);
   });
 
   app.get("/transactions/history", async (req, reply): Promise<TransactionHistoryPageDto> => {

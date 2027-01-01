@@ -5708,3 +5708,26 @@ export interface DividendLedgerAggregates {
 }
 
 export type * from "./capital-reduction.js";
+
+export type PointsContributionDto = import("@vakwen/domain").ContributionAllocation & {
+  tradeDate: string;
+  ticker: string;
+  marketCode: MarketCode;
+  accountId: string;
+  accountName: string;
+  currency: CurrencyCode;
+};
+
+export interface PointsContributionsDto {
+  total: number;
+  limit: number;
+  offset: number;
+  items: PointsContributionDto[];
+  totals: Array<{
+    currency: CurrencyCode;
+    amount: number;
+    unknownAmount: number;
+    unallocatedAmount: number;
+    programs: Array<{ program: string; amount: number }>;
+  }>;
+}
