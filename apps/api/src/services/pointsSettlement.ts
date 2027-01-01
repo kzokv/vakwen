@@ -2,7 +2,7 @@ import { resolvePurchaseAmounts } from "@vakwen/domain";
 import { currencyFor } from "@vakwen/shared-types";
 import type { AccountingStore } from "../types/store.js";
 
-/** Validate the zero exception before replacing facts or publishing a replay. */
+/** Validate each reconciled points settlement before replacing facts or publishing a replay. */
 export function assertPointsSettlements(userId: string, { facts }: AccountingStore) {
   const purchases = new Map(facts.tradeEvents.filter(t => t.pointsFunding).map(t => [t.id, t]));
   const seen = new Set<string>();
@@ -16,12 +16,11 @@ export function assertPointsSettlements(userId: string, { facts }: AccountingSto
         entry.userId !== userId || entry.accountId !== trade.accountId ||
         entry.currency !== trade.priceCurrency || entry.currency !== currencyFor(trade.marketCode) ||
         entry.entryType !== "TRADE_SETTLEMENT_OUT" || entry.source !== "trade_settlement" ||
-        entry.sourceReference !== trade.id || entry.amount !== 0 || entry.relatedDividendLedgerEntryId ||
+        entry.sourceReference !== trade.id || entry.amount !== resolvePurchaseAmounts(trade).cashImpactAmount || entry.relatedDividendLedgerEntryId ||
         entry.relatedCapitalReductionId || entry.fxTransferId || entry.fxRateToUsd != null ||
         entry.reversalOfCashLedgerEntryId || entry.entryDate !== trade.tradeDate) {
       throw new Error("Invalid or duplicate points settlement");
     }
-    resolvePurchaseAmounts(trade);
     seen.add(trade.id);
   }
   if (seen.size !== purchases.size) throw new Error("Missing points settlement");

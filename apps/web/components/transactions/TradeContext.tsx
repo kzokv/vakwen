@@ -20,15 +20,27 @@ export function TradeContext({ item, locale }: { item: TradeDetails; locale: Loc
   );
 }
 
+type PaymentDetails = Pick<TransactionHistoryItemDto,
+  "funding" | "cashImpactAmount" | "settlementAmount" | "pointsRedemptionAmount" | "cashSource" | "redemptionSource" | "priceCurrency">;
+
+export function PurchasePayment({ item, locale }: { item: PaymentDetails; locale: LocaleCode }) {
+  const copy = tradeCopy(locale);
+  const money = (amount: number) => formatCurrencyAmount(amount, item.priceCurrency, locale, 4);
+  return <>
+    {item.funding && <div>{copy.funding} · {copy.fundingOptions[item.funding]}</div>}
+    {item.settlementAmount != null && <div>{copy.cash} · {money(item.settlementAmount)}{item.cashSource && ` · ${copy.sources[item.cashSource]}`}</div>}
+    {item.cashImpactAmount != null && <div>{copy.impact} · {money(item.cashImpactAmount)}</div>}
+    {item.pointsRedemptionAmount != null && <div>{copy.contribution} · {money(item.pointsRedemptionAmount)}{item.redemptionSource && ` · ${copy.sources[item.redemptionSource]}`}</div>}
+  </>;
+}
+
 export function HistoryTradeContext({ item, locale }: { item: TransactionHistoryItemDto; locale: LocaleCode }) {
   const copy = tradeCopy(locale);
   return (
     <div className="min-w-36 text-xs leading-5">
       <TradeContext item={item} locale={locale} />
-      {item.pointsRedemptionAmount != null && <>
-        <div>{copy.contribution} · {formatCurrencyAmount(item.pointsRedemptionAmount, item.priceCurrency, locale, 4)}</div>
-        {item.settlementAvailable && item.settlementAmount != null &&
-          <div>{copy.cash} · {formatCurrencyAmount(item.settlementAmount, item.priceCurrency, locale, 4)}</div>}
+      {item.pointsRedemptionAmount != null && item.pointsRedemptionAmount > 0 && <>
+        <PurchasePayment item={item} locale={locale} />
         {item.pointsProgram && <div className="max-w-xs break-words whitespace-normal">{item.pointsProgram}</div>}
         {item.pointsCount != null && <div>{copy.count} · {item.pointsCount.toLocaleString(locale)}</div>}
         {item.redemptionRate != null && <div>{copy.rate} · {item.redemptionRate.toLocaleString(locale, { maximumFractionDigits: 6 })} {item.priceCurrency}</div>}

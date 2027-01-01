@@ -241,6 +241,10 @@ export interface CapitalReductionDependentChangeDto {
 }
 
 export interface CapitalReductionTradePreviewDto {
+  funding?: import("@vakwen/domain").PurchaseFunding;
+  cashImpactAmount?: number;
+  cashSource?: import("@vakwen/domain").FundingSource;
+  redemptionSource?: import("@vakwen/domain").FundingSource;
   pointsRedemptionAmount?: number;
   redemptionRate?: number | null;
   redemptionValueDerived?: boolean;

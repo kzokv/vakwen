@@ -7,6 +7,8 @@ it("cash purchase: broker gross and fees differ → retain both discrepancies an
   expect(resolvePurchaseAmounts({ ...cash, brokerGrossAmount: 1000, suggestedCommissionAmount: 20 })).toEqual({
     calculatedGrossAmount: 1000.85, effectiveGrossAmount: 1000, bookedCostAmount: 1001,
     grossMismatch: true, commissionMismatch: true,
+    funding: "CASH_ONLY", settlementAvailable: true, settlementAmount: 1001, cashImpactAmount: -1001,
+    pointsRedemptionAmount: 0, cashSource: "DERIVED", redemptionRate: null, redemptionValueDerived: false,
   });
 });
 
@@ -50,10 +52,34 @@ it("confirmed external points: explicit zero → derive full cost independently 
 
 it("points-only: contradictory or unsupported funding → reject before booking", () => {
   const points = { currency: "TWD", cashAmount: 0, evidence: "BROKER_STATEMENT" as const };
-  for (const change of [{ evidence: undefined }, { cashAmount: 1 }, { currency: "USD" },
+  for (const change of [{ evidence: undefined }, { cashAmount: 1002 }, { currency: "USD" },
     { amount: 1001.8499 }, { amount: 1001.85001 }, { count: 0 }, { count: Infinity }, { program: " " }]) {
     expect(() => resolvePurchaseAmounts({ ...cash, priceCurrency: "TWD",
       pointsFunding: { ...points, ...change } as typeof points })).toThrow(RangeError);
   }
   expect(() => resolvePurchaseAmounts({ ...cash, type: "SELL", priceCurrency: "TWD", pointsFunding: points })).toThrow(RangeError);
+});
+
+it("split purchase: omitted cash → derive the commission as the signed debit", () => {
+  const buy = { ...cash, priceCurrency: "TWD", brokerGrossAmount: 1000 };
+  const pointsFunding = { currency: "TWD", evidence: "BROKER_STATEMENT" as const, amount: 1000, count: 3000 };
+  expect(resolvePurchaseAmounts({ ...buy, pointsFunding })).toMatchObject({
+    funding: "SPLIT", settlementAmount: 1, cashImpactAmount: -1, bookedCostAmount: 1001,
+    pointsRedemptionAmount: 1000, cashSource: "DERIVED", redemptionSource: "BROKER", redemptionRate: 1 / 3,
+  });
+  for (const change of [{ cashAmount: 0 }, { amount: 1002 }, { amount: undefined }, { amount: 0 }]) {
+    expect(() => resolvePurchaseAmounts({ ...buy, pointsFunding: { ...pointsFunding, ...change } })).toThrow(RangeError);
+  }
+});
+
+it("split purchase: four-place commission → keep the exact lot cost and reject a short debit", () => {
+  const buy = { quantity: 1, unitPrice: 10, commissionAmount: 0.0125, taxAmount: 0, priceCurrency: "TWD" };
+  const pointsFunding = { currency: "TWD", evidence: "USER_INSTRUCTION" as const, cashAmount: 0.0125 };
+  expect(resolvePurchaseAmounts({ ...buy, pointsFunding })).toMatchObject({
+    pointsRedemptionAmount: 10, cashImpactAmount: -0.0125, cashSource: "MANUAL", redemptionSource: "DERIVED",
+  });
+  expect(purchaseLotAmounts({ ...buy, pointsFunding })).toEqual({ totalCostAmount: 10.0125, preserveSubcentCost: true });
+  for (const cashAmount of [0.0124, 0.01251, -1, 11]) {
+    expect(() => resolvePurchaseAmounts({ ...buy, pointsFunding: { ...pointsFunding, cashAmount, amount: 10 } })).toThrow(RangeError);
+  }
 });

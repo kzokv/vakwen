@@ -2916,6 +2916,10 @@ describe("mcp routes", () => {
       tradeDate: "2026-01-06", settlementDate: "2026-01-08", purchaseMethod: "RECURRING", note: "January savings",
     }]);
     expect(JSON.stringify(history)).not.toMatch(/Protected broker statement|Batch note/);
+    const withCash = await call<{ items: unknown[] }>("get_recent_transactions", { ...range, funding: "WITH_CASH" });
+    expect(withCash.items).toMatchObject([{ funding: "CASH_ONLY" }]);
+    const withPoints = await call<{ items: unknown[] }>("get_recent_transactions", { ...range, funding: "WITH_POINTS" });
+    expect(withPoints.items).toEqual([]);
     const { userId } = await app.persistence.resolveOrCreateUser("google", "draft-reader", {
       email: "draft-reader@example.com", name: "Draft reader",
     });

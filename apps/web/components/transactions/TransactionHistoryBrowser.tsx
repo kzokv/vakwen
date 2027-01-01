@@ -105,6 +105,19 @@ export function TransactionHistoryBrowser({
             </select>
           </label>
           <label className="grid gap-1 text-sm text-muted-foreground">
+            <span>{copy.funding}</span>
+            <select
+              className="rounded-lg border border-border bg-background px-3 py-2 text-foreground"
+              disabled={state.type === "SELL"}
+              value={state.funding ?? ""}
+              data-testid="transaction-history-funding-filter"
+              onChange={(event) => onChange({ funding: (event.target.value || undefined) as TransactionHistoryRouteState["funding"] }, { resetOffset: true })}
+            >
+              <option value="">{copy.allFunding}</option>
+              {Object.entries(copy.fundingOptions).map(([method, label]) => <option key={method} value={method}>{label}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm text-muted-foreground">
             <span>{dict.transactions.filterPnl}</span>
             <select
               className="rounded-lg border border-border bg-background px-3 py-2 text-foreground"
@@ -314,6 +327,9 @@ function buildActiveFilterChips(
 
   if (state.type !== DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.type && !isRealizedPnlDerivedSellType) {
     chips.push({ key: "type", label: `${dict.transactions.typeTerm}: ${state.type}`, reset: { type: DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.type } });
+  }
+  if (state.funding) {
+    chips.push({ key: "funding", label: tradeCopy(locale).fundingOptions[state.funding], reset: { funding: undefined } });
   }
   if (state.purchaseMethod) {
     const copy = tradeCopy(locale);

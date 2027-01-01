@@ -1095,15 +1095,19 @@ KZO-169 makes BUY/SELL transaction entry market-aware while leaving DIV/STOCK_DI
 
 Cash purchases accept a positive optional `brokerGrossAmount` in the trade currency. The preview reports `calculatedGrossAmount`, `effectiveGrossAmount`, `grossMismatch`, `commissionMismatch` and `bookedCostAmount`. For example, 37 shares at 27.05 calculate to 1,000.85. A broker gross of 1,000 plus commission of 1 and zero tax books 1,001 and debits 1,001. Omitting the gross books 1,001.85. Apply migrations 126 and 127 before deploying readers and writers. Migration 127 retains sub-cent lot precision across reloads. For rollback, keep both additive migrations in place and pause writes before reverting to an older application version that cannot preserve these fields.
 
-#### Points-only purchases (KZO-292)
+#### Points-only and split purchases (KZO-292, KZO-293)
 
-The transaction preview and posting endpoints accept one optional `pointsFunding` object for a BUY. Confirm externally earned reward points with `USER_INSTRUCTION` or `BROKER_STATEMENT`. Set `cashAmount` to zero and supply the account currency. Optional `program` and positive `count` are independent. Omit `amount` to derive it from acquisition cost or supply the exact cost with up to four decimal places.
+The transaction preview and posting endpoints accept one optional `pointsFunding` object for a BUY. Confirm externally earned reward points with `USER_INSTRUCTION` or `BROKER_STATEMENT`. Supply the settlement currency and at least one of `cashAmount` (nonnegative) and `amount` (positive redemption). Optional `program` and positive `count` are independent. The server derives one omitted amount from booked cost and rejects any difference at four-decimal precision. Explicit zero cash requires full redemption.
 
 ```json
 {"pointsFunding":{"evidence":"USER_INSTRUCTION","currency":"TWD","cashAmount":0,"count":3000}}
 ```
 
 The example above applied to a 1,000 purchase with 1 commission gives `pointsRedemptionAmount` and `bookedCostAmount` of 1,001, `settlementAmount` of 0 and `settlementAvailable` of true. The display rate never determines the redeemed amount. The trade owns its single redemption in `trade_events.points_funding` (nullable JSONB). An omitted amount remains distinguishable from a supplied value. Ordinary cash purchases omit the object entirely. Fee recalculation preserves confirmed amounts. Posted updates require a future funding amendment.
+
+For the same purchase, supplying `amount: 1000` and omitting cash yields `funding: SPLIT`, `settlementAmount: 1`, `cashImpactAmount: -1` and `pointsRedemptionAmount: 1000`. The server stores the resolved cash with an internal `cashDerived` flag. Preview and history identify `cashSource` and `redemptionSource` as `BROKER`, `MANUAL` or `DERIVED` where applicable.
+
+Use the `funding` filter on `GET /portfolio/transactions`, `GET /transactions/history` and MCP `get_recent_transactions`. Exact filters are `CASH_ONLY`, `POINTS_ONLY` and `SPLIT`. Split buys appear in both `WITH_CASH` and `WITH_POINTS` even after a sale. All five filters exclude sales.
 
 Apply migration 128 before deploying readers, writers and replay workers. Writes default to disabled. For a synthetic portfolio set the API's `POINTS_PURCHASE_ACCOUNT_IDS` to a comma-separated list of test account IDs and build the web client with `NEXT_PUBLIC_POINTS_PURCHASES=true`. The server checks the account independently. The bypass browser suite enables the seeded memory account. To disable new writes clear the allowlist. Keep compatible readers and migration 128 in place while points trades exist. An older writer or replay worker could erase funding or debit cash.
 

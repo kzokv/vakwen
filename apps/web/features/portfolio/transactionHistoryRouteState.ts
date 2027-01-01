@@ -1,6 +1,6 @@
 "use client";
 
-import { MARKET_CODES, type MarketCode, type PurchaseMethod } from "@vakwen/shared-types";
+import { MARKET_CODES, PURCHASE_FUNDING_FILTERS, type PurchaseFundingFilter, type MarketCode, type PurchaseMethod } from "@vakwen/shared-types";
 
 export const TRANSACTION_HISTORY_TYPE_VALUES = ["ALL", "BUY", "SELL"] as const;
 export const TRANSACTION_HISTORY_PNL_VALUES = ["any", "realized"] as const;
@@ -16,6 +16,7 @@ export type TransactionHistorySortOrder = (typeof TRANSACTION_HISTORY_SORT_ORDER
 
 export interface TransactionHistoryRouteState {
   type: TransactionHistoryTypeFilter;
+  funding?: PurchaseFundingFilter;
   purchaseMethod?: PurchaseMethod;
   pnl: TransactionHistoryPnlFilter;
   marketCode: TransactionHistoryMarketFilter;
@@ -47,6 +48,7 @@ export const DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE: TransactionHistoryRouteSta
 
 const TRANSACTION_HISTORY_QUERY_KEYS = [
   "type",
+  "funding",
   "purchaseMethod",
   "pnl",
   "marketCode",
@@ -74,6 +76,7 @@ export function parseTransactionHistoryRouteState(
 
   const method = read("purchaseMethod");
   return normalizeTransactionHistoryRouteState({
+    funding: PURCHASE_FUNDING_FILTERS.find(value => value === read("funding")),
     purchaseMethod: method === "ONE_TIME" || method === "RECURRING" || method === "UNKNOWN" ? method : undefined,
     type: normalizeValue(read("type"), TRANSACTION_HISTORY_TYPE_VALUES, DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.type),
     pnl: normalizeValue(read("pnl"), TRANSACTION_HISTORY_PNL_VALUES, DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.pnl),
@@ -120,7 +123,10 @@ export function normalizeTransactionHistoryRouteState(
     normalized.type = "SELL";
   }
 
-  if (normalized.type === "SELL") delete normalized.purchaseMethod;
+  if (normalized.type === "SELL") {
+    delete normalized.purchaseMethod;
+    delete normalized.funding;
+  }
   return normalized;
 }
 
@@ -133,6 +139,7 @@ export function transactionHistoryRouteStateToSearchParams(
   if (normalized.type !== DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.type) {
     params.set("type", normalized.type);
   }
+  if (normalized.funding) params.set("funding", normalized.funding);
   if (normalized.purchaseMethod) params.set("purchaseMethod", normalized.purchaseMethod);
   if (normalized.pnl !== DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.pnl) {
     params.set("pnl", normalized.pnl);

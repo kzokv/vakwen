@@ -32,7 +32,9 @@ export function resolvePurchaseGross(input: PurchasePrice) {
 export interface PointsFunding {
   evidence: "USER_INSTRUCTION" | "BROKER_STATEMENT";
   currency: string;
-  cashAmount: number;
+  cashAmount?: number;
+  /** Retain provenance when materializing a derived settlement for storage. */
+  cashDerived?: boolean;
   amount?: number;
   count?: number;
   program?: string;
@@ -51,31 +53,59 @@ export function resolvePurchaseAmounts(input: PurchaseCost & { suggestedCommissi
   const total = units(gross.effectiveGrossAmount) + units(input.commissionAmount) + units(input.taxAmount);
   const bookedCostAmount = total / 10_000;
   if (units(bookedCostAmount) !== total) throw new RangeError("Purchase cost exceeds supported precision");
-  const points = input.pointsFunding;
-  if (points !== undefined && (!points || input.type === "SELL" || !total ||
-    !["USER_INSTRUCTION", "BROKER_STATEMENT"].includes(points.evidence) ||
-    !points.currency || points.currency !== input.priceCurrency || points.cashAmount !== 0 ||
-    (points.amount !== undefined && units(points.amount) !== total) ||
-    (points.count !== undefined && (!(points.count > 0) || !Number.isFinite(points.count) || !Number.isFinite(bookedCostAmount / points.count))) ||
-    (points.program !== undefined && !points.program.trim()))) {
-    throw new RangeError("Confirmed external points must cover the full purchase cost in settlement currency");
-  }
   return {
-    ...(points && {
-      settlementAmount: 0, settlementAvailable: true,
-      pointsRedemptionAmount: bookedCostAmount,
-      redemptionRate: points.count === undefined ? null : bookedCostAmount / points.count,
-      redemptionValueDerived: points.amount === undefined,
-    }),
-    ...gross,
-    bookedCostAmount,
+    ...gross, bookedCostAmount,
+    ...resolveFunding(input, total),
     commissionMismatch: input.suggestedCommissionAmount !== undefined && input.suggestedCommissionAmount !== input.commissionAmount,
   };
 }
 
+export type PurchaseFunding = "CASH_ONLY" | "POINTS_ONLY" | "SPLIT";
+export type FundingSource = "MANUAL" | "BROKER" | "DERIVED";
+
+function resolveFunding(input: PurchaseCost, total: number) {
+  const points = input.pointsFunding;
+  if (points === undefined) {
+    return {
+      funding: "CASH_ONLY" as const, settlementAvailable: true, settlementAmount: total / 10_000,
+      cashImpactAmount: total ? -total / 10_000 : 0, pointsRedemptionAmount: 0,
+      cashSource: "DERIVED" as const, redemptionSource: undefined, redemptionRate: null, redemptionValueDerived: false,
+    };
+  }
+  if (!points || input.type === "SELL" || !total ||
+    !["USER_INSTRUCTION", "BROKER_STATEMENT"].includes(points.evidence) ||
+    !points.currency || points.currency !== input.priceCurrency ||
+    (points.amount === undefined && (points.cashAmount === undefined || points.cashDerived)) ||
+    (points.program !== undefined && !points.program.trim())) {
+    throw new RangeError("Confirm points use and enter cash or a redemption in settlement currency");
+  }
+  const cash = points.cashAmount === undefined ? total - units(points.amount!) : units(points.cashAmount);
+  const redeemed = points.amount === undefined ? total - cash : units(points.amount);
+  if (cash < 0 || redeemed <= 0 || total - cash !== redeemed) {
+    throw new RangeError("Cash and positive points redemption must equal the purchase cost");
+  }
+  const settlementAmount = cash / 10_000;
+  const pointsRedemptionAmount = redeemed / 10_000;
+  if (units(settlementAmount) !== cash || units(pointsRedemptionAmount) !== redeemed) {
+    throw new RangeError("Funding exceeds supported precision");
+  }
+  const redemptionRate = points.count === undefined ? null : pointsRedemptionAmount / points.count;
+  if (points.count !== undefined && (!(points.count > 0) || !Number.isFinite(points.count) || !Number.isFinite(redemptionRate))) {
+    throw new RangeError("Points count must be positive and finite");
+  }
+  const source: FundingSource = points.evidence === "BROKER_STATEMENT" ? "BROKER" : "MANUAL";
+  const funding: PurchaseFunding = cash === 0 ? "POINTS_ONLY" : "SPLIT";
+  const cashSource: FundingSource = points.cashAmount === undefined || points.cashDerived ? "DERIVED" : source;
+  const redemptionSource: FundingSource = points.amount === undefined ? "DERIVED" : source;
+  return {
+    funding, settlementAmount, settlementAvailable: true, cashImpactAmount: cash ? -settlementAmount : 0,
+    pointsRedemptionAmount, redemptionRate, cashSource, redemptionSource,
+    redemptionValueDerived: points.amount === undefined,
+  };
+}
+
 export function signedPurchaseSettlement(input: PurchaseCost) {
-  const purchase = resolvePurchaseAmounts(input);
-  return purchase.settlementAmount ?? -purchase.bookedCostAmount;
+  return resolvePurchaseAmounts(input).cashImpactAmount;
 }
 
 // Legacy lots round at allocation, after combining open costs.
@@ -83,7 +113,7 @@ export function purchaseLotAmounts(input: PurchaseCost) {
   const { bookedCostAmount } = resolvePurchaseAmounts(input);
   return {
     totalCostAmount: bookedCostAmount,
-    ...(input.brokerGrossAmount !== undefined && units(bookedCostAmount) % 100 !== 0
+    ...((input.brokerGrossAmount !== undefined || input.pointsFunding) && units(bookedCostAmount) % 100 !== 0
       ? { preserveSubcentCost: true } : {}),
   };
 }

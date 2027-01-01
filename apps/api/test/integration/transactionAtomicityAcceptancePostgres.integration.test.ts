@@ -22,7 +22,7 @@ import { createTransaction } from "../../src/services/portfolio.js";
 import { capitalReductionInput, confirmation, postCapitalReduction, seedCapitalReductionHolding } from "../helpers/capitalReductionFixtures.js";
 import { loadMigrationManifest } from "../../src/persistence/migrationManifest.js";
 import {
-  verifyBrokerGrossReplay, verifyPointsPurchase,
+  verifyBrokerGrossReplay, verifyPointsPurchase, verifySplitPurchase,
   verifyBackdatedSellReplayCommit,
   verifyDecreasingActionSellRace,
   verifyIncreasingActionSellRace,
@@ -93,6 +93,10 @@ describePostgres("transaction atomicity acceptance (Postgres)", () => {
 
   afterEach(async () => {
     if (app) await app.close();
+  });
+
+  it("split purchase: post → reload → replay → sell retains exact debit and contribution", async () => {
+    await verifySplitPurchase(app);
   });
 
   it("external points: post → reload → full save → replay retains one zero settlement", async () => {

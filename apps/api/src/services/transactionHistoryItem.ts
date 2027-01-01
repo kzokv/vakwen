@@ -3,6 +3,15 @@ import type { TransactionHistoryItemDto } from "@vakwen/shared-types";
 import type { Transaction } from "../types/store.js";
 import { resolveAccountDisplayName } from "./mcpAccountHelpers.js";
 
+export function matchesFunding(trade: Transaction, filter?: import("@vakwen/shared-types").PurchaseFundingFilter) {
+  if (!filter) return true;
+  if (trade.type !== "BUY") return false;
+  const { funding, settlementAmount, pointsRedemptionAmount } = resolvePurchaseAmounts(trade);
+  if (filter === "WITH_CASH") return settlementAmount > 0;
+  if (filter === "WITH_POINTS") return pointsRedemptionAmount > 0;
+  return funding === filter;
+}
+
 export function matchesPurchaseMethod(trade: Transaction, method: TransactionHistoryItemDto["purchaseMethod"]) {
   return !method || (trade.type === "BUY" && (trade.purchaseMethod ?? "UNKNOWN") === method);
 }
@@ -10,14 +19,18 @@ export function matchesPurchaseMethod(trade: Transaction, method: TransactionHis
 export function transactionHistoryAmounts(trade: Transaction) {
   const purchase = trade.type === "BUY" ? resolvePurchaseAmounts(trade) : undefined;
   const grossTradeValueAmount = purchase?.effectiveGrossAmount ?? roundToDecimal(trade.quantity * trade.unitPrice, 2);
-  const settlementAmount = purchase?.settlementAmount ?? purchase?.bookedCostAmount ?? roundToDecimal(grossTradeValueAmount - trade.commissionAmount - trade.taxAmount, 2);
+  const settlementAmount = purchase?.settlementAmount ?? roundToDecimal(grossTradeValueAmount - trade.commissionAmount - trade.taxAmount, 2);
   return {
     brokerGrossAmount: trade.brokerGrossAmount,
     calculatedGrossAmount: purchase?.calculatedGrossAmount,
     grossTradeValueAmount,
     settlementAmount,
+    funding: purchase?.funding,
+    cashImpactAmount: purchase?.cashImpactAmount ?? settlementAmount,
+    cashSource: purchase?.cashSource,
+    redemptionSource: purchase?.redemptionSource,
+    pointsRedemptionAmount: purchase?.pointsRedemptionAmount,
     ...(trade.pointsFunding && {
-      pointsRedemptionAmount: purchase?.pointsRedemptionAmount,
       redemptionRate: purchase?.redemptionRate,
       pointsProgram: trade.pointsFunding.program,
       pointsCount: trade.pointsFunding.count,
