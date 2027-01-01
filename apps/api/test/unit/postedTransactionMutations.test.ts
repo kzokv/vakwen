@@ -376,6 +376,9 @@ describe("posted transaction mutation service", () => {
       vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "");
       await expect(confirmPostedTransactionMutation(persistence, { ...identity, confirmation })).rejects.toMatchObject({ code: "points_disabled" });
       vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+      vi.stubEnv("POINTS_PURCHASE_NEW_WRITES_PAUSED", "true");
+      await expect(confirmPostedTransactionMutation(persistence, { ...identity, confirmation })).rejects.toMatchObject({ code: "points_paused" });
+      vi.stubEnv("POINTS_PURCHASE_NEW_WRITES_PAUSED", "false");
       const altered = await persistence.getPostedTransactionMutationPreview(previewId);
       altered!.items[0]!.after!.pointsFunding = { ...pointsFunding, program: "B" };
       vi.spyOn(persistence, "getPostedTransactionMutationPreview").mockResolvedValueOnce(altered);

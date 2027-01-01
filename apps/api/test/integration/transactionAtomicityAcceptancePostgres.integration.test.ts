@@ -22,6 +22,8 @@ import { buildApp } from "../../src/app.js";
 import type { CapitalReductionPreviewDto, CapitalReductionTradePreviewDto } from "@vakwen/shared-types";
 import { createTransaction } from "../../src/services/portfolio.js";
 import { capitalReductionInput, confirmation, postCapitalReduction, seedCapitalReductionHolding } from "../helpers/capitalReductionFixtures.js";
+import { verifyPointsRollout } from "../helpers/pointsRollout.js";
+import { seedLegacyPortfolio, verifyUpgradedPortfolio, verifyPointsRecovery } from "../helpers/pointsUpgrade.js";
 import { loadMigrationManifest } from "../../src/persistence/migrationManifest.js";
 import {
   verifyBrokerGrossReplay, verifyPointsPurchase, verifySplitPurchase, verifyRedemptions, verifyFundingRecompute, verifyFundingAmendment, verifyFundedDraft,
@@ -80,24 +82,43 @@ async function applyBaselineMigration(): Promise<void> {
   }
 }
 
+async function createPostgresTestApp() {
+  // Match the fresh database per case without sharing the same user's Redis quota across tests.
+  const namespace = randomUUID();
+  const quota = redisQuotaStore(redisUrl!);
+  return buildApp({
+    quotaStore: {
+      take: (key, limit, windowMs) => quota.take(namespace + ":" + key, limit, windowMs),
+      close: () => quota.close!(),
+    },
+    persistenceBackend: "postgres",
+    postgresPoolMax: 1,
+    registerWorkers: false,
+  });
+}
+
+describePostgres("points migration and rollout", () => {
+  it("disposable legacy portfolio: migrate through 128 → post, correct, recover and reload", async () => {
+    await resetDatabase();
+    const pool = new Pool({ connectionString: databaseUrl });
+    const options = { databaseUrl: databaseUrl!, redisUrl: redisUrl! };
+    try {
+      const before = await seedLegacyPortfolio(pool, options, migrationsDir);
+      await verifyUpgradedPortfolio(pool, options, before);
+      const app = await createPostgresTestApp();
+      const ids = await verifyPointsRollout(app).finally(() => app.close());
+      await verifyPointsRecovery(pool, options, ids);
+    } finally { await pool.end(); }
+  });
+});
+
 describePostgres("transaction atomicity acceptance (Postgres)", () => {
   let app: Awaited<ReturnType<typeof buildApp>>;
 
   beforeEach(async () => {
     await resetDatabase();
     await applyBaselineMigration();
-    // Match the fresh database per case without sharing the same user's Redis quota across tests.
-    const namespace = randomUUID();
-    const quota = redisQuotaStore(redisUrl!);
-    app = await buildApp({
-      quotaStore: {
-        take: (key, limit, windowMs) => quota.take(namespace + ":" + key, limit, windowMs),
-        close: () => quota.close!(),
-      },
-      persistenceBackend: "postgres",
-      postgresPoolMax: 1,
-      registerWorkers: false,
-    });
+    app = await createPostgresTestApp();
   });
 
   afterEach(async () => {

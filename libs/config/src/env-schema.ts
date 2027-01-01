@@ -20,6 +20,8 @@ const envBool = z
 export const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   AUTH_MODE: z.enum(["oauth", "dev_bypass"]).default("dev_bypass"),
+  POINTS_PURCHASE_ACCOUNT_IDS: z.string().default(""),
+  POINTS_PURCHASE_NEW_WRITES_PAUSED: envBool,
   MCP_SESSION_IDLE_MINUTES: z.coerce.number().int().positive().max(525600).default(30),
   MCP_SESSION_MAX: z.coerce.number().int().positive().max(100000).default(128),
   // Freeze new consent/code exchanges during cutover; existing access and refresh remain available.

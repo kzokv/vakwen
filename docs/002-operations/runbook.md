@@ -3,6 +3,7 @@
 Operational guide for deploying and operating the **vakwen** stack: local development, production on the QNAP home lab, and related procedures.
 
 For system design details, see:
+- [Reward purchase rollout and recovery](./points-purchase-rollout.md) covers migration checks, the write pause and synthetic reconciliation.
 - [System Architecture](../001-architecture/architecture.md) — monorepo layout, request lifecycle, deployment topology, build model
 - [Environment Variables](./environment-variables.md) — all env vars, schemas, validation, generation
 - [Auth and Session](../001-architecture/auth-and-session.md) — OAuth flow, demo mode, cookies, identity resolution

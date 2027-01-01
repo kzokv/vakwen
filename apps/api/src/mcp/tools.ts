@@ -333,7 +333,7 @@ const toolDefinitions = {
     accessKind: "read" as const,
   },
   get_recent_transactions: {
-    description: `Return recent posted transactions with a default 90-day window, up to one year and 500 rows per call. ${adviceBoundary}`,
+    description: `Return recent posted transactions with a default 90-day window, up to one year and 500 rows per call. Booked cost includes redeemed points. Cash impact reflects only the linked wallet settlement. ${adviceBoundary}`,
     inputSchema: z.object({
       ...mcpSharedInputShape,
       purchaseMethod: purchaseMethodSchema.optional(),

@@ -198,6 +198,7 @@ export function AddTransactionCard({
   sellAvailabilityTransportError = "",
 }: AddTransactionCardProps) {
   const accountSelectId = useId();
+  const pointsHelpId = useId();
   const constrainedMarkets = useMemo(() => {
     if (!availableMarkets) {
       return [...MARKET_CHIPS];
@@ -753,11 +754,12 @@ export function AddTransactionCard({
       {value.type === "BUY" && process.env.NEXT_PUBLIC_POINTS_PURCHASES === "true" && (
         <fieldset className="mt-4 space-y-3 text-sm">
           <label className="flex items-center gap-2">
-            <input type="checkbox" data-testid="points-only" checked={!!points}
+            <input type="checkbox" data-testid="points-only" aria-describedby={pointsHelpId} checked={!!points}
               onChange={event => setField("pointsFunding", event.target.checked
                 ? { evidence: "USER_INSTRUCTION", currency: value.priceCurrency, redemptions: [newRedemption()] } : undefined)} />
             {copy.usePoints}
           </label>
+          <p id={pointsHelpId}>{copy.pointsHelp}</p>
           {points && <>
             <RedemptionFields points={points} locale={locale} onChange={next => setField("pointsFunding", next)} />
             {purchase && effectiveCommissionAmount !== null && <div aria-live="polite">

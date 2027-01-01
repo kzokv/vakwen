@@ -415,6 +415,12 @@ describe("mcp routes", () => {
         }>;
       };
     }>(listTools.body);
+    expect(body.result.tools.find(tool => tool.name === "get_recent_transactions")).toMatchObject({
+      description: expect.stringContaining("linked wallet settlement"),
+    });
+    expect(body.result.tools.find(tool => tool.name === "get_points_contributions")).toMatchObject({
+      description: expect.stringContaining("before pagination"),
+    });
     const overviewTool = body.result.tools.find((tool) => tool.name === "get_portfolio_overview");
     expect(overviewTool?.securitySchemes).toEqual([
       { type: "oauth2", scopes: ["portfolio:mcp_read"] },

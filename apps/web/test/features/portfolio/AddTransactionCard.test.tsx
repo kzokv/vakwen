@@ -358,6 +358,23 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
     }
   });
 
+  it.each([
+    ["en", "Only cash changes your wallet"],
+    ["zh-TW", "只有現金會影響錢包餘額"],
+  ] as const)("points purchase in %s: show payment option → explain wallet impact", (locale, help) => {
+    vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => root?.render(<AddTransactionCard value={valueWith({ accountId: "acc-tw", marketCode: "TW" })}
+        accountOptions={[TWD_ACCOUNT]} pending={false} onChange={() => undefined} onSubmit={async () => undefined}
+        dict={getDictionary(locale)} locale={locale} framed={false} priceHint={null} showPriceUnavailableHint={false} feeEstimate={null} />));
+      const id = container.querySelector('[data-testid="points-only"]')?.getAttribute("aria-describedby");
+      expect(document.getElementById(id ?? "")?.textContent).toContain(help);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("points purchase: confirm external redemption → preview full cost, zero cash and display rate", () => {
     vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
     let draft = valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",

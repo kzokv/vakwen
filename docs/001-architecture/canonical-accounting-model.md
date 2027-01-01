@@ -328,6 +328,13 @@ Represents a booked security trade fact for one account and one instrument. In t
 - `sourceReference`
 - `bookedAt`
 - `reversalOfTradeEventId`
+- Optional BUY context includes `purchaseMethod`, `settlementDate`, `brokerGrossAmount` and `pointsFunding`
+
+### Reward funding
+
+Under [ADR-0005](../003-adr/0005-redeemed-points-as-non-cash-contributions.md), record externally earned rewards as a non-cash contribution on the trade date. Preserve the full booked cost for lots and realized profit. For a BUY, add booked fees and tax to broker gross or the calculated gross when the broker amount is absent. Actual cash plus redeemed value must equal that cost in settlement currency. Keep one linked settlement, including a zero debit when points cover the entire purchase. Only cash affects wallet balances and FX gains.
+
+Correct payment through the audited posted mutation preview and confirmation. Rebuild from the same trade identity, preserving the reviewed payment during replay. Allocate an aggregate once when program details become available. A later sale leaves the contribution in the report.
 
 ### Lifecycle
 
@@ -345,7 +352,7 @@ Represents a booked security trade fact for one account and one instrument. In t
 - posting resolves fee policy from account default first, then account and symbol override if present
 - the user-facing trade flow does not treat raw commission amount as the primary input
 - booked trade facts are not silently mutated after posting
-- corrections to posted trade facts must follow the posted-fact correction contract and must be represented through reversal rather than in-place overwrite
+- corrections to posted trade facts require the server-owned preview, confirmation and atomic replay described in the Practical Mutation Model
 
 ### Current Mapping
 
