@@ -311,6 +311,47 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
     expect(html).toContain("現金加上正數點數折抵須等於取得成本");
   });
 
+  it("redemptions: add and edit → derive one value and retain identity after removal", () => {
+    vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
+    let draft = valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",
+      quantity: 1, unitPrice: 1000, commissionAmount: 0 });
+    function Harness() {
+      const [value, update] = useState(draft);
+      return <AddTransactionCard value={value} accountOptions={[TWD_ACCOUNT]} pending={false}
+        onChange={next => { draft = next; update(next); }} onSubmit={async () => undefined}
+        dict={dict} locale="en" framed={false} priceHint={null} showPriceUnavailableHint={false} feeEstimate={null} />;
+    }
+    const click = (id: string) => act(() => { container!.querySelector<HTMLElement>(`[data-testid="${id}"]`)!.click(); });
+    const fill = (id: string, value: string) => act(() => { setInputValue(`[data-testid="${id}"]`, value); });
+    try {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => root?.render(<Harness />));
+      click("points-only");
+      fill("points-cash", "100");
+      fill("points-program", "A");
+      fill("points-value", "600");
+      click("add-redemption");
+      fill("points-program-2", "B");
+      const id = draft.pointsFunding!.redemptions![1].id;
+      expect(container.textContent).toContain("B · NT$300 · Derived");
+      fill("points-value", "500");
+      expect(container.textContent).toContain("B · NT$400 · Derived");
+      fill("points-value-2", "399");
+      expect(container.textContent).toContain("must equal booked cost");
+      click("remove-redemption-1");
+      expect(draft.pointsFunding?.redemptions).toMatchObject([{ id, program: "B", amount: 399 }]);
+      click("aggregate-redemption");
+      fill("points-program-2", "A");
+      fill("points-value", "900");
+      expect(container.textContent).toContain("Unallocated · NT$900");
+      expect(container.textContent).not.toContain("Value per point");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("points purchase: confirm external redemption → preview full cost, zero cash and display rate", () => {
     vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
     let draft = valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",
@@ -327,7 +368,8 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
       root = createRoot(container);
       act(() => root?.render(<Harness />));
       act(() => { container?.querySelector<HTMLInputElement>('[data-testid="points-only"]')?.click(); });
-      expect(draft.pointsFunding).toEqual({ evidence: "USER_INSTRUCTION", currency: "TWD" });
+      expect(draft.pointsFunding).toMatchObject({ evidence: "USER_INSTRUCTION", currency: "TWD",
+        redemptions: [{ kind: "INDIVIDUAL", id: expect.any(String) }] });
       expect(container.textContent).toContain("Enter cash or redemption");
       act(() => { setInputValue('[data-testid="points-cash"]', "0"); });
       act(() => { setInputValue('[data-testid="points-count"]', "3000"); });

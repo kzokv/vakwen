@@ -2367,6 +2367,7 @@ export const PURCHASE_FUNDING_FILTERS = ["CASH_ONLY", "POINTS_ONLY", "SPLIT", "W
 export type PurchaseFundingFilter = typeof PURCHASE_FUNDING_FILTERS[number];
 
 export interface PurchasePaymentDto {
+  redemptions?: import("@vakwen/domain").ResolvedRedemption[];
   funding?: import("@vakwen/domain").PurchaseFunding;
   cashImpactAmount?: number;
   cashSource?: import("@vakwen/domain").FundingSource;

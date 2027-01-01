@@ -22,6 +22,7 @@ import { SingleCapabilityContext } from "../../features/portfolio-capabilities/c
 import { TooltipInfo } from "../ui/TooltipInfo";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
+import { RedemptionFields, newRedemption } from "./RedemptionFields";
 import { fieldClassName } from "../ui/fieldStyles";
 import type { TransactionInput } from "./types";
 import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
@@ -752,43 +753,15 @@ export function AddTransactionCard({
           <label className="flex items-center gap-2">
             <input type="checkbox" data-testid="points-only" checked={!!points}
               onChange={event => setField("pointsFunding", event.target.checked
-                ? { evidence: "USER_INSTRUCTION", currency: value.priceCurrency } : undefined)} />
+                ? { evidence: "USER_INSTRUCTION", currency: value.priceCurrency, redemptions: [newRedemption()] } : undefined)} />
             {copy.usePoints}
           </label>
           {points && <>
-            <label className="block">{copy.program}
-              <input className={fieldClassName} maxLength={200} value={points.program ?? ""}
-                onChange={event => setField("pointsFunding", { ...points, program: event.target.value || undefined })} />
-            </label>
-            <label className="block">{copy.count}
-              <input className={fieldClassName} data-testid="points-count" type="number" step="any" min="0"
-                value={points.count ?? ""} onChange={event => setField("pointsFunding", { ...points, count: parseOptionalNumber(event.target.value) })} />
-            </label>
-            {([
-              ["cashAmount", "cashSource", "points-cash", "cash-broker", copy.cashInput, copy.brokerCash],
-              ["amount", "redemptionSource", "points-value", "redemption-broker", copy.amount, copy.brokerRedemption],
-            ] as const).map(([field, source, inputId, brokerId, label, brokerLabel]) => (
-              <div key={field}>
-                <label className="block">{label} ({points.currency})
-                  <input className={fieldClassName} data-testid={inputId} type="number" step="0.0001" min={field === "cashAmount" ? 0 : 0.0001}
-                    value={points[field] ?? ""} onChange={event => {
-                      const amount = parseOptionalNumber(event.target.value);
-                      setField("pointsFunding", { ...points, [field]: amount, [source]: amount === undefined ? undefined : points[source] });
-                    }} />
-                </label>
-                {points[field] !== undefined && <label className="flex items-center gap-2">
-                  <input type="checkbox" data-testid={brokerId}
-                    checked={(points[source] ?? (points.evidence === "BROKER_STATEMENT" ? "BROKER" : "MANUAL")) === "BROKER"}
-                    onChange={event => setField("pointsFunding", { ...points, [source]: event.target.checked ? "BROKER" : "MANUAL" })} />
-                  {brokerLabel}
-                </label>}
-              </div>
-            ))}
+            <RedemptionFields points={points} locale={locale} onChange={next => setField("pointsFunding", next)} />
             {purchase && effectiveCommissionAmount !== null && <div aria-live="polite">
               <p>{copy.cost} · {formatCurrencyAmount(purchase.bookedCostAmount, value.priceCurrency, locale, 4)}</p>
               <PurchasePayment item={{ ...purchase, priceCurrency: value.priceCurrency }} locale={locale} />
               <p>{copy.contribution} · {value.tradeDate}</p>
-              {purchase.redemptionRate != null && <p>{copy.rate} · {purchase.redemptionRate.toLocaleString(locale, { maximumFractionDigits: 6 })} {points.currency}</p>}
             </div>}
           </>}
         </fieldset>

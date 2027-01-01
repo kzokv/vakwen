@@ -93,3 +93,34 @@ it("split purchase: record mixed sources → keep each supplied amount's origin"
   });
   expect(() => resolvePurchaseAmounts({ ...buy, pointsFunding: { ...pointsFunding, amount: undefined } })).toThrow(RangeError);
 });
+
+const multiBuy = { ...cash, priceCurrency: "TWD", brokerGrossAmount: 1000, commissionAmount: 0 };
+const confirmed = { currency: "TWD", cashAmount: 100, evidence: "USER_INSTRUCTION" as const };
+const first = { id: "a", kind: "INDIVIDUAL" as const, program: "A", count: 3000, amount: 600, source: "BROKER" as const };
+const second = { id: "b", kind: "INDIVIDUAL" as const, program: "B", count: 100 };
+
+it("several programs: supply one missing amount → derive once and refresh after edits", () => {
+  const pointsFunding = { ...confirmed, redemptions: [first, second] };
+  expect(resolvePurchaseAmounts({ ...multiBuy, pointsFunding })).toMatchObject({
+    pointsRedemptionAmount: 900, settlementAmount: 100, redemptionRate: null,
+    redemptions: [{ ...first, rate: 0.2 }, { ...second, source: "DERIVED", amount: 300, rate: 3 }],
+  });
+  expect(resolvePurchaseAmounts({ ...multiBuy, commissionAmount: 0.0125, pointsFunding }))
+    .toMatchObject({ redemptions: [{ amount: 600 }, { amount: 300.0125 }] });
+  for (const change of [{ cashAmount: undefined }, { amount: 900 }, { redemptions: [first, first] },
+    { redemptions: [first, { ...second, amount: 301 }] }, { redemptions: [] }]) {
+    expect(() => resolvePurchaseAmounts({ ...multiBuy, pointsFunding: { ...pointsFunding, ...change } })).toThrow(RangeError);
+  }
+});
+
+it("aggregate: keep program evidence → one contribution without allocations or rates", () => {
+  const combined = { id: "total", kind: "AGGREGATE" as const, amount: 900, programs: [{ program: "A", count: 500 }, { program: "B" }] };
+  const pointsFunding = { ...confirmed, redemptions: [combined] };
+  expect(resolvePurchaseAmounts({ ...multiBuy, pointsFunding })).toMatchObject({
+    pointsRedemptionAmount: 900, redemptionRate: null, redemptions: [{ ...combined, rate: null, source: "MANUAL" }],
+  });
+  for (const redemptions of [[combined, first], [{ ...combined, amount: undefined }], [{ ...combined, count: 30 }],
+    [{ ...combined, programs: [{ program: "A" }, { program: "A" }] }]]) {
+    expect(() => resolvePurchaseAmounts({ ...multiBuy, pointsFunding: { ...confirmed, redemptions } })).toThrow(RangeError);
+  }
+});

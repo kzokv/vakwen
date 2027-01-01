@@ -32,6 +32,7 @@ export function transactionHistoryAmounts(trade: Transaction) {
     redemptionSource: purchase?.redemptionSource,
     pointsRedemptionAmount: purchase?.pointsRedemptionAmount,
     ...(trade.pointsFunding && {
+      redemptions: purchase?.redemptions,
       redemptionRate: purchase?.redemptionRate,
       pointsProgram: trade.pointsFunding.program,
       pointsCount: trade.pointsFunding.count,
