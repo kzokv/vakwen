@@ -138,5 +138,6 @@ it("fee change: proposed subcent decrease → keep previously derived values and
   expect(compareConfirmedFunding(trade, { commissionAmount: 0.0124, taxAmount: 0 })).toEqual({
     confirmedAmount: 1000.0125, proposedCostAmount: 1000.0124, differenceAmount: -0.0001,
   });
+  expect(() => compareConfirmedFunding(trade, { commissionAmount: 0.00001, taxAmount: 0 })).toThrow(RangeError);
   expect(compareConfirmedFunding(multiBuy, { commissionAmount: 1, taxAmount: 0 })).toBeNull();
 });

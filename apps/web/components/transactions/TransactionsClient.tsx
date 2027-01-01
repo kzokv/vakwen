@@ -24,6 +24,7 @@ import { ZeroAccountSetupGate } from "../../features/portfolio-capabilities/comp
 import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "../ui/Tabs";
+import { HistoryTradeContext } from "./TradeContext";
 import { AiInboxPanel } from "./AiInboxPanel";
 import { TransactionHistoryBrowser } from "./TransactionHistoryBrowser";
 import { resolveTransactionMarketCapabilityState } from "../../features/portfolio/transactionMarketCapabilities";
@@ -80,6 +81,8 @@ export function TransactionsClient({
     type: historyState.type,
   }), [historyState]);
   const history = useTransactionHistory(historyQuery, { enabled: activeTab === "posted" });
+  const amendmentId = searchParams?.get("amend");
+  const amendmentTarget = history.data.items.find(item => item.type === "BUY" && item.id === amendmentId);
   const addPanelRef = useRef<HTMLDivElement | null>(null);
   const [marketNormalizationNotice, setMarketNormalizationNotice] = useState<{
     id: number;
@@ -351,6 +354,13 @@ export function TransactionsClient({
                   effectiveLabel={marketNormalizationNotice.effectiveLabel}
                 />
               ) : null}
+              {amendmentTarget && (
+                <section className="rounded-xl border border-primary p-4" data-testid="amendment-target">
+                  <h2 className="font-semibold">{dict.recompute.reviewPurchase} · {amendmentTarget.ticker}</h2>
+                  <p className="text-sm">{amendmentTarget.tradeDate} · {amendmentTarget.id}</p>
+                  <HistoryTradeContext item={amendmentTarget} locale={locale} />
+                </section>
+              )}
               <TransactionHistoryBrowser
                 accountOptions={effectiveTransactionAccountOptions}
                 availableMarkets={marketCapabilities.configuredMarkets}

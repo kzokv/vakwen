@@ -345,8 +345,7 @@ export async function previewRecomputePortfolioFees(
   });
   await deps.app.persistence.saveRecomputeJob(job);
   const confirmation = buildRecomputeConfirmation(job);
-  const excluded = new Set(job.fundingExclusions?.map(row => row.tradeEventId));
-  const included = job.items.filter(item => !excluded.has(item.tradeEventId));
+  const included = includedTrades(job);
   return {
     jobId: job.id,
     status: job.status,
@@ -437,17 +436,22 @@ export async function recomputePortfolioFees(
     status: job.status,
     mode: job.mode,
     counts: job.counts,
-    affectedItemCount: job.items.length - (job.counts.excluded ?? 0),
+    affectedItemCount: includedTrades(job).length,
     holdingSnapshotGenerationRunId: snapshotRunId,
     walletSnapshotRefreshQueued: true,
   };
+}
+
+function includedTrades(job: RecomputeJob) {
+  const excluded = new Set(job.fundingExclusions?.map(row => row.tradeEventId));
+  return job.items.filter(item => !excluded.has(item.tradeEventId));
 }
 
 function buildRecomputeConfirmation(job: RecomputeJob): { summary: string; digest: string } {
   const impactParts = job.impactsByCurrency.map((impact) => (
     `${impact.currency}: commission ${impact.commissionDelta >= 0 ? "+" : ""}${impact.commissionDelta}, tax ${impact.taxDelta >= 0 ? "+" : ""}${impact.taxDelta}`
   ));
-  const base = `${job.mode}: recompute history for ${job.items.length - (job.counts.excluded ?? 0)} trade event(s) in ${job.accountId ? `account ${job.accountId}` : "all selected accounts"}; expires ${job.expiresAt}`;
+  const base = `${job.mode}: recompute history for ${includedTrades(job).length} trade event(s) in ${job.accountId ? `account ${job.accountId}` : "all selected accounts"}; expires ${job.expiresAt}`;
   if (job.counts.excluded) impactParts.unshift(`${job.counts.excluded} excluded for confirmed funding conflicts. Review a separate purchase amendment.`);
   const summary = buildBoundedConfirmationSummary(base, impactParts);
   const digest = createHash("sha256").update(canonicalJsonStringify({

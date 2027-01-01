@@ -10,7 +10,7 @@ import { listTradeEvents } from "./accountingStore.js";
 import { bookTradeSettlementRecompute } from "./cashLedgerService.js";
 import { previewCapitalReductionReplay, replayPositionHistory } from "./replayPositionHistory.js";
 import { recomputeFeeConfigFingerprint } from "./recomputeFeeConfigFingerprint.js";
-import { isRecomputeRunningLeaseExpired } from "./recomputeLifecycle.js";
+import { buildRecomputeCounts, isRecomputeRunningLeaseExpired } from "./recomputeLifecycle.js";
 
 export const RECOMPUTE_PREVIEW_TTL_MS = 15 * 60 * 1000;
 
@@ -270,13 +270,7 @@ function buildPreview(
     };
   });
 
-  const counts = {
-    total: items.length,
-    ...(fundingExclusions.length && { excluded: fundingExclusions.length }),
-    calculated: items.filter((item) => item.feesSource === "CALCULATED").length,
-    preserved: fundingExclusions.length + items.filter((item) => input.mode === "KEEP_RECORDED" || item.feesSource !== "CALCULATED").length,
-    changed: items.filter(hasFeeChange).length,
-  };
+  const counts = buildRecomputeCounts(items, input.mode, fundingExclusions.length);
   const currencies = [...new Set(items.map((item) => item.currency))].sort();
   const impactsByCurrency = currencies.map((currency) => ({
     currency,
@@ -319,11 +313,6 @@ function calculateTradeFees(trade: BookedTradeEvent, profile: FeeProfile, tradeC
         isDayTrade: trade.isDayTrade,
         marketCode: trade.marketCode,
       });
-}
-
-function hasFeeChange(item: RecomputePreviewItem): boolean {
-  return roundToDecimal(item.previousCommissionAmount, 4) !== roundToDecimal(item.nextCommissionAmount, 4)
-    || roundToDecimal(item.previousTaxAmount, 4) !== roundToDecimal(item.nextTaxAmount, 4);
 }
 
 function compareScopes(

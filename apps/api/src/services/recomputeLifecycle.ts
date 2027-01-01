@@ -1,5 +1,23 @@
-import type { RecomputeJob, Store } from "../types/store.js";
+import { roundToDecimal } from "@vakwen/domain";
+import type { RecomputeJob, RecomputePreviewItem, Store } from "../types/store.js";
 import { capitalReductionDigest } from "./capitalReductionReplay.js";
+
+export function buildRecomputeCounts(
+  items: readonly RecomputePreviewItem[],
+  mode: RecomputeJob["mode"],
+  excluded = 0,
+): RecomputeJob["counts"] {
+  return {
+    total: items.length,
+    calculated: items.filter((item) => item.feesSource === "CALCULATED").length,
+    ...(excluded && { excluded }),
+    preserved: excluded + items.filter((item) => mode === "KEEP_RECORDED" || item.feesSource !== "CALCULATED").length,
+    changed: items.filter((item) => (
+      roundToDecimal(item.previousCommissionAmount, 4) !== roundToDecimal(item.nextCommissionAmount, 4)
+      || roundToDecimal(item.previousTaxAmount, 4) !== roundToDecimal(item.nextTaxAmount, 4)
+    )).length,
+  };
+}
 
 export function saveRecomputeReview(store: Store, job: RecomputeJob) {
   const facts = store.accounting.facts.capitalReductions ??= { announcements: [], actions: [], previews: [] };

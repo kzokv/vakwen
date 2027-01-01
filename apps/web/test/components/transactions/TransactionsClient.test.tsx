@@ -78,7 +78,9 @@ vi.mock("../../../components/portfolio/AddTransactionCard", () => ({
 vi.mock("../../../features/portfolio/hooks/useTransactionHistory", () => ({
   useTransactionHistory: () => ({
     data: {
-      items: [],
+      items: ["first", "second"].map(id => ({
+        id, type: "BUY", ticker: "2330", accountId: "a", tradeDate: "2026-01-01", note: id,
+      })),
       total: 0,
       limit: 50,
       offset: 0,
@@ -187,6 +189,18 @@ describe("TransactionsClient shared AI Inbox visibility", () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+  });
+
+  it("same-day purchases: follow amendment link → select only the linked trade", () => {
+    searchParamsValue.value = "amend=second&ticker=2330&accountId=a&from=2026-01-01&to=2026-01-01";
+    act(() => root.render(
+      <AppShellDataProvider value={buildShellData([])}>
+        <TransactionsClient />
+      </AppShellDataProvider>,
+    ));
+    const selected = container.querySelector("[data-testid=amendment-target]");
+    expect(selected?.textContent).toContain("second");
+    expect(selected?.textContent).not.toContain("first");
   });
 
   it("hides AI Inbox for shared delegates without portfolio:mcp_read", () => {

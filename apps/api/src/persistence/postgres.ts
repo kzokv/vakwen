@@ -112,7 +112,7 @@ import {
   recomputeFeeConfigFingerprint,
   recomputeReferencedProfileIds,
 } from "../services/recomputeFeeConfigFingerprint.js";
-import { recomputeRunningLeaseCutoff, saveRecomputeReview } from "../services/recomputeLifecycle.js";
+import { buildRecomputeCounts, recomputeRunningLeaseCutoff, saveRecomputeReview } from "../services/recomputeLifecycle.js";
 import { MemoryPersistence } from "./memory.js";
 import type {
   AdminAuditLogListOptions,
@@ -271,21 +271,6 @@ import type {
   ResolvedFxRate,
   UserRole,
 } from "./types.js";
-
-function buildRecomputeCounts(
-  items: readonly RecomputePreviewItem[],
-  mode: RecomputeJob["mode"],
-): RecomputeJob["counts"] {
-  return {
-    total: items.length,
-    calculated: items.filter((item) => item.feesSource === "CALCULATED").length,
-    preserved: items.filter((item) => mode === "KEEP_RECORDED" || item.feesSource !== "CALCULATED").length,
-    changed: items.filter((item) => (
-      roundToDecimal(item.previousCommissionAmount, 4) !== roundToDecimal(item.nextCommissionAmount, 4)
-      || roundToDecimal(item.previousTaxAmount, 4) !== roundToDecimal(item.nextTaxAmount, 4)
-    )).length,
-  };
-}
 
 function buildRecomputeImpacts(items: readonly RecomputePreviewItem[]): RecomputeJob["impactsByCurrency"] {
   return [...new Set(items.map((item) => item.currency))].sort().map((currency) => ({
@@ -7733,8 +7718,7 @@ export class PostgresPersistence implements Persistence {
       const record=store.accounting.facts.capitalReductions!.recomputePreviews?.find(row=>row.jobId===job.id);
       if (record?.fundingExclusions?.length) {
         job.fundingExclusions = structuredClone(record.fundingExclusions);
-        job.counts.excluded = record.fundingExclusions.length;
-        job.counts.preserved += record.fundingExclusions.length;
+        job.counts = buildRecomputeCounts(job.items, job.mode, record.fundingExclusions.length);
       }
       if(record){job.dependentCapitalReductions=structuredClone(record.dependentCapitalReductions);job.capitalReductionDependencyDigest=record.capitalReductionDependencyDigest;}
     }
