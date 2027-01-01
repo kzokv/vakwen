@@ -2363,9 +2363,19 @@ export interface UnrealizedPnlAnalysisDto {
 
 export type PurchaseMethod = "ONE_TIME" | "RECURRING" | "UNKNOWN";
 
-export interface TransactionHistoryItemDto {
+export const PURCHASE_FUNDING_FILTERS = ["CASH_ONLY", "POINTS_ONLY", "SPLIT", "WITH_CASH", "WITH_POINTS"] as const;
+export type PurchaseFundingFilter = typeof PURCHASE_FUNDING_FILTERS[number];
+
+export interface PurchasePaymentDto {
+  funding?: import("@vakwen/domain").PurchaseFunding;
+  cashImpactAmount?: number;
+  cashSource?: import("@vakwen/domain").FundingSource;
+  redemptionSource?: import("@vakwen/domain").FundingSource;
   pointsRedemptionAmount?: number;
   redemptionRate?: number | null;
+}
+
+export interface TransactionHistoryItemDto extends PurchasePaymentDto {
   pointsCount?: number;
   pointsProgram?: string;
   purchaseMethod?: PurchaseMethod;

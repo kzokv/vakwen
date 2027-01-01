@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import {
-  verifyBrokerGrossReplay, verifyPointsPurchase,
+  verifyBrokerGrossReplay, verifyPointsPurchase, verifySplitPurchase,
   verifyBackdatedSellReplayCommit,
   verifyDecreasingActionSellRace,
   verifyIncreasingActionSellRace,
@@ -22,6 +22,10 @@ describe("transaction atomicity acceptance (memory)", () => {
 
   afterEach(async () => {
     if (app) await app.close();
+  });
+
+  it("split purchase: post → reload → replay → sell retains exact debit and contribution", async () => {
+    await verifySplitPurchase(app);
   });
 
   it("external points: post → reload → full save → replay retains one zero settlement", async () => {

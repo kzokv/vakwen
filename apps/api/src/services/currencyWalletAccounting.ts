@@ -30,8 +30,8 @@
  *   - WAC intermediate: full floating-point precision.
  *   - wacFxToUsd at write: roundToDecimal(wac, 8).
  *   - balance and realizedFxPnlLifetime at write: roundToDecimal(val, 2).
- *   - balance and realizedFxPnlLifetime: rounded to 2dp at each step within
- *     this module (consistent with architect-design §3 pseudocode).
+ *   - Realized FX and ordinary balances round to cents per step. Carry a
+ *     split settlement's fractions until they cancel or a snapshot is written.
  *   - wacFxToUsd: full precision here; caller rounds to 8dp at snapshot-write.
  */
 import { roundToDecimal } from "@vakwen/domain";
@@ -55,6 +55,7 @@ export type WalletState = {
 };
 
 export type WalletEntry = {
+  pointsSettlement?: boolean;
   /** Native, signed. Positive = inflow, negative = outflow. */
   amount: number;
   /** Non-null only on FX-conversion entries (native → USD). */
@@ -160,10 +161,12 @@ export function applyEntryToWalletState(prev: WalletState, entry: WalletEntry): 
   // Points settlements must not round an existing sub-cent balance.
   if (amount === 0) return { ...prev };
 
+  const balancePrecision = entry.pointsSettlement || prev.balance !== roundToDecimal(prev.balance, 2) ? 4 : 2;
+
   // Case A: no FX rate stamped
   if (fxRateToUsd === null) {
     return {
-      balance: roundToDecimal(prev.balance + amount, 2),
+      balance: roundToDecimal(prev.balance + amount, balancePrecision),
       wacFxToUsd: prev.wacFxToUsd,
       realizedFxPnlLifetime: prev.realizedFxPnlLifetime,
     };
@@ -182,7 +185,7 @@ export function applyEntryToWalletState(prev: WalletState, entry: WalletEntry): 
       newWac = (prevUsdCost + newUsdCost) / newBalance;
     }
     return {
-      balance: roundToDecimal(newBalance, 2),
+      balance: roundToDecimal(newBalance, balancePrecision),
       wacFxToUsd: newWac,
       realizedFxPnlLifetime: prev.realizedFxPnlLifetime,
     };
@@ -204,7 +207,7 @@ export function applyEntryToWalletState(prev: WalletState, entry: WalletEntry): 
 
   if (prev.wacFxToUsd === null && prev.balance + amount > 0) {
     return {
-      balance: roundToDecimal(prev.balance + amount, 2),
+      balance: roundToDecimal(prev.balance + amount, balancePrecision),
       wacFxToUsd: fxRateToUsd,
       realizedFxPnlLifetime: prev.realizedFxPnlLifetime,
     };
@@ -223,7 +226,7 @@ export function applyEntryToWalletState(prev: WalletState, entry: WalletEntry): 
   }
 
   const realized = computeRealizedFxPnl(prev.wacFxToUsd, fxRateToUsd, requestedAbsolute);
-  const newBalance = roundToDecimal(prev.balance + amount, 2);
+  const newBalance = roundToDecimal(prev.balance + amount, balancePrecision);
   // WAC is unchanged after a partial sell (AC3). When balance goes to exactly
   // 0, reset WAC to null so the next inflow re-seeds it (D11 backward compat).
   const newWac = newBalance === 0 ? null : prev.wacFxToUsd;

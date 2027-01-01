@@ -1,5 +1,6 @@
+import { PURCHASE_FUNDING_FILTERS, type PurchaseFundingFilter } from "@vakwen/shared-types";
 import { resolvePurchaseForRequest } from "../services/portfolio.js";
-import { mapTransactionHistoryItem, matchesPurchaseMethod } from "../services/transactionHistoryItem.js";
+import { mapTransactionHistoryItem, matchesPurchaseFilters } from "../services/transactionHistoryItem.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { compareAccountingTimestamps } from "../services/accountingTimestamp.js";
 import { capitalReductionAsOfDate, loadCapitalReductionValuations } from "../services/capitalReductionValuation.js";
@@ -437,7 +438,9 @@ const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
 const purchaseAmountsSchema = {
   pointsFunding: z.strictObject({
     evidence: z.enum(["USER_INSTRUCTION", "BROKER_STATEMENT"]),
-    cashAmount: z.literal(0),
+    cashAmount: z.number().nonnegative().optional(),
+    cashSource: z.enum(["BROKER", "MANUAL"]).optional(),
+    redemptionSource: z.enum(["BROKER", "MANUAL"]).optional(),
     currency: currencyCodeSchema,
     amount: z.number().positive().optional(),
     count: z.number().positive().optional(),
@@ -2608,6 +2611,7 @@ function buildTransactionHistoryItems(
   query: {
     includePrivateNote?: boolean;
     purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
+    funding?: PurchaseFundingFilter;
     ticker?: string;
     accountId?: string;
     accountIds?: string[];
@@ -2619,7 +2623,7 @@ function buildTransactionHistoryItems(
   const buildRealizedPnlBreakdown = createRealizedPnlBreakdownResolver(store.accounting);
   const accountIds = query.accountId ? new Set([query.accountId]) : new Set(query.accountIds ?? []);
   const sortedTrades = listTradeEvents(store)
-    .filter(trade => matchesPurchaseMethod(trade, query.purchaseMethod))
+    .filter(trade => matchesPurchaseFilters(trade, query))
     .filter((trade) => (query.ticker ? trade.ticker === query.ticker : true))
     .filter((trade) => (accountIds.size > 0 ? accountIds.has(trade.accountId) : true))
     .filter((trade) => (query.marketCode ? trade.marketCode === query.marketCode : true))
@@ -2634,6 +2638,7 @@ type TransactionHistorySortOrder = "asc" | "desc";
 interface TransactionHistoryPageQuery {
   includePrivateNote: boolean;
   purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
+  funding?: PurchaseFundingFilter;
   type: "BUY" | "SELL" | "ALL";
   pnl: "realized" | "any";
   ticker?: string;
@@ -2655,7 +2660,7 @@ function buildTransactionHistoryPage(
   const buildRealizedPnlBreakdown = createRealizedPnlBreakdownResolver(store.accounting);
   const effectiveType = query.pnl === "realized" ? "SELL" : query.type;
   const filteredTrades = listTradeEvents(store)
-    .filter(trade => matchesPurchaseMethod(trade, query.purchaseMethod))
+    .filter(trade => matchesPurchaseFilters(trade, query))
     .filter((trade) => (effectiveType === "ALL" ? true : trade.type === effectiveType))
     .filter((trade) => (query.pnl === "realized" ? trade.realizedPnlAmount !== undefined && trade.realizedPnlAmount !== null : true))
     .filter((trade) => (query.ticker ? trade.ticker === query.ticker : true))
@@ -6359,6 +6364,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
   app.get("/portfolio/transactions", async (req, reply) => {
     const query = z.object({
       purchaseMethod: purchaseMethodSchema.optional(),
+      funding: z.enum(PURCHASE_FUNDING_FILTERS).optional(),
       ticker: tickerSchema.optional(),
       accountId: userScopedIdSchema.optional(),
       accountIds: z.preprocess(normalizeAccountIdsQueryValue, z.array(userScopedIdSchema).max(50).optional()),
@@ -6376,6 +6382,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       type: z.enum(["BUY", "SELL", "ALL"]).default("ALL"),
       pnl: z.enum(["realized", "any"]).default("any"),
       purchaseMethod: purchaseMethodSchema.optional(),
+      funding: z.enum(PURCHASE_FUNDING_FILTERS).optional(),
       ticker: tickerSchema.optional(),
       accountId: z.union([userScopedIdSchema, z.literal("ALL")]).optional(),
       marketCode: z.enum(MARKET_FILTER_CODES).default("ALL"),

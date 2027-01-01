@@ -2,9 +2,14 @@ import type { LocaleCode } from "@vakwen/shared-types";
 
 export function tradeCopy(locale: LocaleCode) {
   return locale === "zh-TW" ? {
-    pointsOnly: "確認使用外部獲得的點數支付全部成本，現金交割為零",
+    usePoints: "確認使用外部獲得的點數支付部分或全部成本",
+    brokerCash: "現金金額來自券商對帳單", brokerRedemption: "折抵金額來自券商對帳單",
+    cashInput: "現金支付（全額折抵請填 0，留空自動計算）",
+    impact: "現金影響", funding: "付款方式", allFunding: "所有付款方式",
+    sources: { BROKER: "券商", MANUAL: "手動輸入", DERIVED: "自動計算" },
+    fundingOptions: { CASH_ONLY: "全額現金", POINTS_ONLY: "全額點數", SPLIT: "現金與點數", WITH_CASH: "含現金支付", WITH_POINTS: "含點數折抵" },
     program: "點數計畫（選填）", count: "使用點數（選填）", amount: "折抵金額（留空依成本計算）",
-    cash: "現金交割", contribution: "點數投入", rate: "每點價值", pointsError: "點數折抵須符合全部取得成本與交割幣別，點數須為正數。",
+    cash: "現金交割", contribution: "點數投入", rate: "每點價值", pointsError: "請輸入現金或折抵金額。現金加上正數點數折抵須等於取得成本，幣別須相同，金額最多四位小數，點數須為正數。",
     note: "交易備註",
     settlementDate: "交割日",
     method: "買入方式",
@@ -16,9 +21,14 @@ export function tradeCopy(locale: LocaleCode) {
     grossWarning: "券商成交金額與數量乘以單價不同，將採用券商金額。",
     commissionWarning: "手續費與預估值不同，將採用輸入的金額。",
   } : {
-    pointsOnly: "I used externally earned reward points for the entire cost and paid zero cash",
+    usePoints: "I used externally earned reward points for part or all of this purchase",
+    brokerCash: "Cash amount from broker statement", brokerRedemption: "Redemption from broker statement",
+    cashInput: "Cash paid (enter 0 for points only or leave blank to calculate)",
+    impact: "Cash impact", funding: "Payment method", allFunding: "All payments",
+    sources: { BROKER: "Broker", MANUAL: "Manual", DERIVED: "Derived" },
+    fundingOptions: { CASH_ONLY: "Cash only", POINTS_ONLY: "Points only", SPLIT: "Cash and points", WITH_CASH: "Includes cash", WITH_POINTS: "Includes points" },
     program: "Reward program (optional)", count: "Points used (optional)", amount: "Redemption value (leave blank to derive from cost)",
-    cash: "Cash settlement", contribution: "Points contribution", rate: "Value per point", pointsError: "Points must cover the full cost in settlement currency. Enter a positive count or leave it blank.",
+    cash: "Cash settlement", contribution: "Points contribution", rate: "Value per point", pointsError: "Enter cash or redemption. Cash plus a positive redemption must equal booked cost in settlement currency. Use up to four decimal places and a positive count if supplied.",
     note: "Transaction note",
     settlementDate: "Settlement date",
     method: "Purchase method",

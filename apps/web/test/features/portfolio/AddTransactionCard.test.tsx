@@ -300,6 +300,17 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
     expect(html).not.toContain('data-testid="tx-market-chip-TW"');
   });
 
+  it("split purchase: contradictory zero cash → display localized reconciliation error", () => {
+    const html = renderToStaticMarkup(
+      <AddTransactionCard value={valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",
+        quantity: 1, unitPrice: 1000, commissionAmount: 1,
+        pointsFunding: { currency: "TWD", evidence: "USER_INSTRUCTION", cashAmount: 0, amount: 1000 } })}
+        accountOptions={[TWD_ACCOUNT]} pending={false} onChange={() => undefined} onSubmit={async () => undefined}
+        dict={getDictionary("zh-TW")} locale="zh-TW" framed={false} priceHint={null} showPriceUnavailableHint={false} feeEstimate={null} />,
+    );
+    expect(html).toContain("現金加上正數點數折抵須等於取得成本");
+  });
+
   it("points purchase: confirm external redemption → preview full cost, zero cash and display rate", () => {
     vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
     let draft = valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",
@@ -316,13 +327,25 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
       root = createRoot(container);
       act(() => root?.render(<Harness />));
       act(() => { container?.querySelector<HTMLInputElement>('[data-testid="points-only"]')?.click(); });
-      expect(draft.pointsFunding).toEqual({ evidence: "USER_INSTRUCTION", currency: "TWD", cashAmount: 0 });
+      expect(draft.pointsFunding).toEqual({ evidence: "USER_INSTRUCTION", currency: "TWD" });
+      expect(container.textContent).toContain("Enter cash or redemption");
+      act(() => { setInputValue('[data-testid="points-cash"]', "0"); });
       act(() => { setInputValue('[data-testid="points-count"]', "3000"); });
       expect(container.textContent).toContain("0.333333");
       expect(container.textContent).toContain("NT$1,000");
       expect(container.textContent).toContain("NT$0");
       act(() => { setInputValue('[data-testid="points-value"]', "999"); });
-      expect(container.textContent).toContain("must cover the full cost");
+      expect(container.textContent).toContain("must equal booked cost");
+      act(() => { setInputValue('[data-testid="points-cash"]', ""); });
+      expect(container.textContent).toContain("Cash impact · -NT$1");
+      expect(container.textContent).toContain("Points contribution · NT$999");
+      expect(container.textContent).toContain("Cash settlement · NT$1 · Derived");
+      act(() => { container?.querySelector<HTMLInputElement>('[data-testid="redemption-broker"]')?.click(); });
+      expect(container.textContent).toContain("Points contribution · NT$999 · Broker");
+      act(() => { setInputValue('[data-testid="points-value"]', ""); });
+      expect(container.textContent).toContain("Enter cash or redemption");
+      act(() => { setInputValue('[data-testid="points-cash"]', "2"); });
+      expect(container.textContent).toContain("Points contribution · NT$998 · Derived");
     } finally {
       vi.unstubAllEnvs();
     }
@@ -341,6 +364,8 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
     );
     expect(html).toContain("NT$1,000.85");
     expect(html).toContain("NT$1,001");
+    expect(html).toContain("Cash only");
+    expect(html).toContain("-NT$1,001");
     expect(html).toContain("Broker gross differs");
     expect(html).toContain("Commission differs");
   });

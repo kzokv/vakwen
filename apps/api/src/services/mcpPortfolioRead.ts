@@ -1,5 +1,5 @@
 import { capitalReductionAsOfDate, loadCapitalReductionValuations } from "./capitalReductionValuation.js";
-import { matchesPurchaseMethod, transactionHistoryAmounts } from "./transactionHistoryItem.js";
+import { matchesPurchaseFilters, transactionHistoryAmounts } from "./transactionHistoryItem.js";
 import type { CurrencyCode, MarketCode } from "@vakwen/domain";
 import {
   ACCOUNT_DEFAULT_CURRENCIES,
@@ -7,6 +7,7 @@ import {
   marketCodeFor,
   type AccountDefaultCurrency,
   type DashboardPerformanceRange,
+  type PurchaseFundingFilter,
   type PurchaseMethod,
 } from "@vakwen/shared-types";
 import { resolveReportingCurrency, resolveEffectiveRanges } from "./userPreferences.js";
@@ -246,6 +247,7 @@ export async function getRecentTransactions(
   deps: McpReadServiceDeps,
   input: ReadOverrides & {
     purchaseMethod?: PurchaseMethod;
+    funding?: PurchaseFundingFilter;
     fromDate?: string;
     toDate?: string;
     limit: number;
@@ -272,7 +274,7 @@ export async function getRecentTransactions(
   const accountById = new Map(store.accounts.map((account) => [account.id, account]));
   const all = store.accounting.facts.tradeEvents
     .filter((trade) => trade.tradeDate >= fromDate && trade.tradeDate <= toDate)
-    .filter((trade) => matchesPurchaseMethod(trade, input.purchaseMethod))
+    .filter((trade) => matchesPurchaseFilters(trade, input))
     .filter((trade) => !tickerFilter || tickerFilter.has(trade.ticker))
     .filter((trade) => !accountFilter || accountFilter.has(trade.accountId))
     .sort(compareTransactionsForHistory)

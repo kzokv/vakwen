@@ -8873,6 +8873,7 @@ export class PostgresPersistence implements Persistence {
       currency: string;
       entry_date: string;
       amount: string;
+      points_settlement: boolean;
       fx_rate_to_usd: string | null;
       fx_transfer_id: string | null;
       related_capital_reduction_id?: string | null;
@@ -8886,7 +8887,9 @@ export class PostgresPersistence implements Persistence {
       // [active-only filter ADDED]
       `SELECT id, account_id, currency, entry_date::text, amount::text,
               fx_rate_to_usd::text, fx_transfer_id::text, related_capital_reduction_id, entry_type,
-              reversal_of_cash_ledger_entry_id, booked_at::text AS booked_at
+              reversal_of_cash_ledger_entry_id, booked_at::text AS booked_at,
+              EXISTS (SELECT 1 FROM trade_events t WHERE t.user_id = c.user_id
+                AND t.id = c.related_trade_event_id AND t.points_funding IS NOT NULL) AS points_settlement
        FROM cash_ledger_entries c
        WHERE user_id = $1
          AND account_id IN (SELECT id FROM accounts WHERE user_id = $1 AND deleted_at IS NULL)
@@ -8905,6 +8908,7 @@ export class PostgresPersistence implements Persistence {
       currency: row.currency,
       entryDate: row.entry_date,
       amount: Number(row.amount),
+      ...(row.points_settlement && { pointsSettlement: true }),
       fxRateToUsd: row.fx_rate_to_usd != null ? Number(row.fx_rate_to_usd) : null,
       fxTransferId: row.fx_transfer_id ?? null,
       relatedCapitalReductionId: row.related_capital_reduction_id ?? undefined,
@@ -8930,12 +8934,13 @@ export class PostgresPersistence implements Persistence {
     const tradeParams = scope ? [userId, scope.accountId, scope.ticker, scope.marketCode ?? null] : [userId];
     const tradesResult = await this.pool.query<{
       id: string; account_id: string; ticker: string; trade_type: string;
+      points_funding: import("@vakwen/domain").PointsFunding | null;
       quantity: string; unit_price: string; broker_gross_amount: string | null; trade_date: string;
       trade_timestamp: string | null; booking_sequence: number | null;
       commission_amount: string; tax_amount: string;
       price_currency: string; market_code: string;
     }>(
-      `SELECT id, account_id, ticker, trade_type, quantity, unit_price, broker_gross_amount, trade_date::text,
+      `SELECT id, account_id, ticker, trade_type, quantity, unit_price, broker_gross_amount, points_funding, trade_date::text,
               trade_timestamp::text, booking_sequence, commission_amount, tax_amount,
               price_currency, market_code
        FROM trade_events
@@ -9019,6 +9024,7 @@ export class PostgresPersistence implements Persistence {
         type: row.trade_type as "BUY" | "SELL",
         quantity: Number(row.quantity),
         unitPrice: Number(row.unit_price),
+        pointsFunding: row.points_funding ?? undefined,
         brokerGrossAmount: row.broker_gross_amount == null ? undefined : Number(row.broker_gross_amount),
         tradeDate: row.trade_date,
         tradeTimestamp: row.trade_timestamp ? normalizeDateTime(row.trade_timestamp) : undefined,

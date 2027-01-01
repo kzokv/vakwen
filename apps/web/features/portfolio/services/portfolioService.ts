@@ -1,5 +1,6 @@
 import { getJson, postJson, postNoBody } from "../../../lib/api";
 import type {
+  PurchaseFundingFilter,
   AccountDto,
   CapitalReductionTradePreviewDto,
   CapitalReductionSourceMutationPreviewDto,
@@ -165,6 +166,7 @@ export async function fetchTransactionHistory(filters: {
 }
 
 export interface TransactionHistoryPageQuery {
+  funding?: PurchaseFundingFilter;
   purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
   type?: "BUY" | "SELL" | "ALL";
   pnl?: "any" | "realized";
@@ -183,6 +185,7 @@ export async function fetchTransactionHistoryPage(query: TransactionHistoryPageQ
   const params = new URLSearchParams();
 
   if (query.type && query.type !== "ALL") params.set("type", query.type);
+  if (query.funding) params.set("funding", query.funding);
   if (query.purchaseMethod) params.set("purchaseMethod", query.purchaseMethod);
   if (query.pnl && query.pnl !== "any") params.set("pnl", query.pnl);
   if (query.marketCode && query.marketCode !== "ALL") params.set("marketCode", query.marketCode);

@@ -62,6 +62,7 @@ export function buildCurrencyWalletSnapshots(
     // unwrapped per typed-transient-error-catch-audit.md.
     group.walletState = applyEntryToWalletState(group.walletState, {
       amount: entry.amount,
+      pointsSettlement: entry.pointsSettlement,
       fxRateToUsd: entry.fxRateToUsd,
       entryDate: entry.entryDate,
       currency: entry.currency,

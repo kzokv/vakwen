@@ -163,11 +163,16 @@ export function buildTransactionRecord(
   const commissionAmount = input.commissionAmount ?? suggestedFees.commissionAmount;
   const taxAmount = input.taxAmount ?? suggestedFees.taxAmount;
 
-  if (input.pointsFunding) {
-    resolvePurchaseForRequest({ ...input, commissionAmount, taxAmount });
+  let pointsFunding = input.pointsFunding;
+  if (pointsFunding) {
+    const amounts = resolvePurchaseForRequest({ ...input, commissionAmount, taxAmount });
+    // The database requires explicit zero on fully redeemed purchases.
+    if (pointsFunding.cashAmount === undefined) {
+      pointsFunding = { ...pointsFunding, cashAmount: amounts.settlementAmount, cashDerived: true };
+    }
   }
   return {
-    ...(input.pointsFunding && { pointsFunding: { ...input.pointsFunding } }),
+    ...(pointsFunding && { pointsFunding: { ...pointsFunding } }),
     id: input.id,
     userId,
     accountId: input.accountId,

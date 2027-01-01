@@ -328,6 +328,17 @@ export function useTransactionSubmission({
         const refreshingReviewedPreview = reviewed !== null;
         const nextPreview = await previewTransaction(draftTransaction);
         if (tradeInputKeyRef.current !== tradeInputKey) return false;
+        if (draftTransaction.pointsFunding && (
+          nextPreview.commissionAmount !== (draftTransaction.commissionAmount ?? feeEstimate?.commissionAmount) ||
+          nextPreview.taxAmount !== (draftTransaction.taxAmount ?? feeEstimate?.taxAmount ?? 0)
+        )) {
+          setTradeReview(null);
+          if (nextPreview.commissionAmount != null && nextPreview.taxAmount != null) {
+            setFeeEstimate({ commissionAmount: nextPreview.commissionAmount, taxAmount: nextPreview.taxAmount });
+          }
+          setMessage(capitalCopy.postingPreviewRefreshed);
+          return false;
+        }
         if (refreshingReviewedPreview || nextPreview.dependentCapitalReductions.length > 0) {
           setTradeReview({ inputKey: tradeInputKey, preview: nextPreview });
           setMessage(refreshingReviewedPreview ? capitalCopy.postingPreviewRefreshed : capitalCopy.dependentPreviewReady);
@@ -361,7 +372,7 @@ export function useTransactionSubmission({
     } finally {
       setIsSubmitting(false);
     }
-  }, [capitalCopy.dependentPreviewReady, capitalCopy.postingPreviewRefreshed, capitalReductionPreview, draftTransaction, noAccountsMessage, refresh, successMessage, tickerRequiredMessage, tradeInputKey]);
+  }, [capitalCopy.dependentPreviewReady, capitalCopy.postingPreviewRefreshed, capitalReductionPreview, draftTransaction, feeEstimate, noAccountsMessage, refresh, successMessage, tickerRequiredMessage, tradeInputKey]);
 
   const markUnitPriceEdited = useCallback(() => {
     hasUserEditedUnitPriceRef.current = true;

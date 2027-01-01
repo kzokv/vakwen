@@ -3,7 +3,7 @@ import { capitalReductionInputSchema, capitalReductionConfirmSchema, capitalRedu
 import { z } from "zod";
 import {
   ACCOUNT_DEFAULT_CURRENCIES,
-  MARKET_CODES,
+  MARKET_CODES, PURCHASE_FUNDING_FILTERS,
   REPORT_CURRENCY_MODES,
   REPORT_SCOPES,
   type AiConnectorAccessKind,
@@ -318,6 +318,7 @@ const toolDefinitions = {
     inputSchema: z.object({
       ...mcpSharedInputShape,
       purchaseMethod: purchaseMethodSchema.optional(),
+      funding: z.enum(PURCHASE_FUNDING_FILTERS).optional(),
       fromDate: isoDateSchema.optional(),
       toDate: isoDateSchema.optional(),
       limit: z.number().int().positive().max(500).default(100),

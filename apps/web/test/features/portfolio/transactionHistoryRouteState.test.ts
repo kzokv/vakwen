@@ -36,3 +36,10 @@ it("purchase method: reopen filtered history → retain recurring, ignore invali
   expect(parseTransactionHistoryRouteState({ purchaseMethod: "points" }).purchaseMethod).toBeUndefined();
   expect(parseTransactionHistoryRouteState({ purchaseMethod: "UNKNOWN", type: "SELL" }).purchaseMethod).toBeUndefined();
 });
+
+it("funding: reload a filter → keep split purchases and clear on sale", () => {
+  const state = parseTransactionHistoryRouteState({ funding: "WITH_POINTS" });
+  expect(transactionHistoryRouteStateToSearchParams(state).get("funding")).toBe("WITH_POINTS");
+  expect(parseTransactionHistoryRouteState({ funding: "SPLIT", type: "SELL" }).funding).toBeUndefined();
+  expect(parseTransactionHistoryRouteState({ funding: "unknown" }).funding).toBeUndefined();
+});

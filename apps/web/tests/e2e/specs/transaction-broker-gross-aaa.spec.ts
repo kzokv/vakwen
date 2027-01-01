@@ -47,7 +47,21 @@ test("[points purchase]: confirm external points → reload full cost and zero c
 }) => {
   await enterPurchase({ appShell, dashboard, settings, transactions, page });
   await page.getByTestId("points-only").check();
+  await page.getByTestId("points-cash").fill("0");
   await page.getByTestId("points-count").fill("3000");
   await postAndReload({ transactions, page });
   await transactions.assert.historyContainsPurchase("Monthly ETF order", "3,000", "NT$0");
+});
+
+test("[split purchase]: supply redemption → reload filtered debit and contribution", async ({
+  appShell, dashboard, settings, transactions, page,
+}) => {
+  await enterPurchase({ appShell, dashboard, settings, transactions, page });
+  await page.getByTestId("points-only").check();
+  await page.getByTestId("points-value").fill("1000");
+  await postAndReload({ transactions, page });
+  await page.getByTestId("transaction-history-funding-filter").selectOption("SPLIT");
+  await page.waitForURL(/funding=SPLIT/);
+  await page.reload();
+  await transactions.assert.historyContainsPurchase("Monthly ETF order", "-NT$1", "NT$1,000");
 });

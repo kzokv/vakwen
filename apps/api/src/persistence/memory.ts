@@ -5731,6 +5731,7 @@ export class MemoryPersistence implements Persistence {
   ): Promise<import("./types.js").CashLedgerEntryForWalletReplay[]> {
     const store = await this.loadStore(userId);
     const entries = store.accounting.facts.cashLedgerEntries;
+    const pointsTrades = new Set(store.accounting.facts.tradeEvents.filter(t => t.pointsFunding).map(t => t.id));
     const reversedIds = new Set<string>();
     for (const e of entries) {
       if (e.reversalOfCashLedgerEntryId) reversedIds.add(e.reversalOfCashLedgerEntryId);
@@ -5744,6 +5745,7 @@ export class MemoryPersistence implements Persistence {
         entryDate: e.entryDate,
         amount: e.amount,
         fxRateToUsd: e.fxRateToUsd ?? null,
+        ...(e.relatedTradeEventId && pointsTrades.has(e.relatedTradeEventId) && { pointsSettlement: true }),
         fxTransferId: e.fxTransferId ?? null,
         entryType: e.entryType,
         reversalOfCashLedgerEntryId: e.reversalOfCashLedgerEntryId,
@@ -5853,6 +5855,7 @@ export class MemoryPersistence implements Persistence {
         quantity: t.quantity,
         unitPrice: t.unitPrice,
         brokerGrossAmount: t.brokerGrossAmount,
+        pointsFunding: t.pointsFunding,
         tradeDate: t.tradeDate,
         tradeTimestamp: t.tradeTimestamp,
         bookingSequence: t.bookingSequence,
