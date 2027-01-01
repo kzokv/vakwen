@@ -1,3 +1,4 @@
+import { fundingAmendmentSchema } from "../validation/purchase.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { capitalReductionInputSchema, capitalReductionConfirmSchema, capitalReductionAnnouncementInputSchema } from "../validation/capitalReduction.js";
 import { z } from "zod";
@@ -171,6 +172,7 @@ const importProvenanceSchema = z.object({
 }).strict();
 
 const postedTransactionMutationUpdatePatchSchema = z.object({
+  pointsFunding: fundingAmendmentSchema,
   tradeDate: isoDateSchema.optional(),
   quantity: z.number().int().positive().optional(),
   unitPrice: z.number().positive().multipleOf(0.01).optional(),
@@ -331,7 +333,7 @@ const toolDefinitions = {
     accessKind: "read" as const,
   },
   preview_update_posted_transactions: {
-    description: `Preview explicit-ID updates to one or more posted transactions in one selected portfolio. Present the impact, then wait for explicit post-preview approval before calling update_posted_transactions. ${adviceBoundary}`,
+    description: `Preview explicit-ID updates to one or more posted transactions in one selected portfolio. Use patch.pointsFunding for a complete confirmed redemption replacement or null to restore cash only. Show gross, booked cost, cash, contributions, evidence and downstream impact before and after, then wait for explicit post-preview approval before calling update_posted_transactions. ${adviceBoundary}`,
     inputSchema: z.object({
       ...mcpSharedInputShape,
       reason: postedTransactionMutationReasonSchema,
@@ -350,7 +352,7 @@ const toolDefinitions = {
     accessKind: "write" as const,
   },
   preview_delete_posted_transactions: {
-    description: `Preview explicit-ID deletion of one or more posted transactions in one selected portfolio. Deletion is permanent and may require manual dividend receipt re-entry. Present the impact, then wait for explicit post-preview approval before calling delete_posted_transactions. ${adviceBoundary}`,
+    description: `Preview explicit-ID deletion of one or more posted transactions in one selected portfolio. Deletion is permanent and may require manual dividend receipt re-entry. Show removed contributions and downstream impact, then wait for explicit post-preview approval before calling delete_posted_transactions. ${adviceBoundary}`,
     inputSchema: z.object({
       ...mcpSharedInputShape,
       reason: postedTransactionMutationReasonSchema,

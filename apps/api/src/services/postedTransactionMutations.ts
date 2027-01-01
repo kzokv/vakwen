@@ -1,6 +1,6 @@
 import { capitalReductionDigest } from "./capitalReductionReplay.js";
 import { createHash, randomUUID } from "node:crypto";
-import { calculateBuyFees, calculateSellFees, resolvePurchaseGross, resolvePurchaseAmounts, signedPurchaseSettlement, roundToDecimal } from "@vakwen/domain";
+import { calculateBuyFees, calculateSellFees, resolvePurchaseGross, roundToDecimal } from "@vakwen/domain";
 import type {
   MarketCode,
   PostedTransactionMutationConfirmRequestDto,
@@ -19,6 +19,10 @@ import type {
 } from "@vakwen/shared-types";
 import { MemoryPersistence } from "../persistence/memory.js";
 import type { Persistence, TradeEventPatch } from "../persistence/types.js";
+import { checkPointsAccess } from "../validation/purchase.js";
+import { materializePurchaseFunding, resolvePurchaseForRequest } from "./portfolio.js";
+import { transactionHistoryAmounts } from "./transactionHistoryItem.js";
+import { bookTradeSettlementRecompute } from "./cashLedgerService.js";
 import { routeError } from "../lib/routeError.js";
 import { commitPositionReplay, replayPositionHistory } from "./replayPositionHistory.js";
 import { recomputeSnapshotsForTicker } from "./snapshotGeneration.js";
@@ -162,7 +166,20 @@ function mapPreviewFactsRecord(
     throw new Error("Invalid posted transaction mutation preview facts record");
   }
 
+  const payment = facts as Partial<PostedTransactionMutationTransactionFactsDto>;
   return {
+    brokerGrossAmount: payment.brokerGrossAmount,
+    calculatedGrossAmount: payment.calculatedGrossAmount,
+    settlementDate: payment.settlementDate,
+    purchaseMethod: payment.purchaseMethod,
+    pointsFunding: payment.pointsFunding,
+    funding: payment.funding,
+    cashImpactAmount: payment.cashImpactAmount,
+    cashSource: payment.cashSource,
+    pointsRedemptionAmount: payment.pointsRedemptionAmount,
+    redemptions: payment.redemptions,
+    redemptionRate: payment.redemptionRate,
+    redemptionSource: payment.redemptionSource,
     transactionId,
     accountId,
     accountName,
@@ -226,23 +243,12 @@ function accountRevisionsMatch(
     && expectedEntries.every(([accountId, revision]) => actual[accountId] === revision);
 }
 
-function settlementAmountForTrade(trade: BookedTradeEvent): number {
-  const gross = roundToDecimal(trade.quantity * trade.unitPrice, 2);
-  return trade.type === "BUY"
-    ? Math.abs(signedPurchaseSettlement(trade))
-    : roundToDecimal(gross - trade.commissionAmount - trade.taxAmount, 2);
-}
-
-function bookedCostForTrade(trade: BookedTradeEvent): number | null {
-  if (trade.type !== "BUY") return null;
-  return resolvePurchaseAmounts(trade).bookedCostAmount;
-}
-
 function toTradeFacts(trade: BookedTradeEvent, accountName: string): PostedTransactionMutationTransactionFactsDto {
-  const grossTradeValueAmount = trade.type === "BUY"
-    ? resolvePurchaseGross(trade).effectiveGrossAmount
-    : roundToDecimal(trade.quantity * trade.unitPrice, 2);
   return {
+    ...transactionHistoryAmounts(trade),
+    pointsFunding: trade.pointsFunding,
+    purchaseMethod: trade.purchaseMethod,
+    settlementDate: trade.settlementDate,
     transactionId: trade.id,
     accountId: trade.accountId,
     accountName,
@@ -253,12 +259,8 @@ function toTradeFacts(trade: BookedTradeEvent, accountName: string): PostedTrans
     side: trade.type,
     quantity: trade.quantity,
     unitPrice: trade.unitPrice,
-    grossTradeValueAmount,
     commissionAmount: trade.commissionAmount,
     taxAmount: trade.taxAmount,
-    settlementAmount: settlementAmountForTrade(trade),
-    settlementAvailable: true,
-    bookedCostAmount: bookedCostForTrade(trade),
     isDayTrade: trade.isDayTrade,
     feesSource: trade.feesSource ?? "CALCULATED",
   };
@@ -417,6 +419,11 @@ function buildScopeFingerprint(trades: readonly BookedTradeEvent[], scope: Scope
       quantity: trade.quantity,
       unitPrice: trade.unitPrice,
       brokerGrossAmount: trade.brokerGrossAmount,
+      pointsFunding: trade.pointsFunding,
+      purchaseMethod: trade.purchaseMethod,
+      settlementDate: trade.settlementDate,
+      priceCurrency: trade.priceCurrency,
+      feesSource: trade.feesSource,
       commissionAmount: trade.commissionAmount,
       taxAmount: trade.taxAmount,
       isDayTrade: trade.isDayTrade,
@@ -565,11 +572,18 @@ function buildScopeImpactFromStores(
 }
 
 function normalizeUpdatePatch(item: PostedTransactionMutationUpdateItemDto, trade: BookedTradeEvent): { patch: TradeEventPatch; changedFields: string[] } {
-  if (trade.pointsFunding) {
+  if (trade.pointsFunding && item.patch.pointsFunding === undefined) {
     throw routeError(409, "points_amendment_required", "Changing a points purchase requires a funding amendment");
   }
   const patch: TradeEventPatch = {};
   const changedFields: string[] = [];
+  if (item.patch.pointsFunding !== undefined) {
+    if (trade.type !== "BUY" || item.patch.side === "SELL") {
+      throw routeError(400, "invalid_purchase", "Only a purchase may have a funding correction");
+    }
+    checkPointsAccess({ accountId: trade.accountId, pointsFunding: item.patch.pointsFunding ?? trade.pointsFunding });
+    if (hashPayload(item.patch.pointsFunding) !== hashPayload(trade.pointsFunding ?? null)) changedFields.push("pointsFunding");
+  }
   if (item.patch.tradeDate !== undefined && item.patch.tradeDate !== trade.tradeDate) {
     patch.date = item.patch.tradeDate;
     changedFields.push("tradeDate");
@@ -706,8 +720,18 @@ async function simulateMutation(
     const key = scopeKey(baseTrade);
 
     if (operation === "update") {
-      const { patch } = normalizeUpdatePatch(item as PostedTransactionMutationUpdateItemDto, baseTrade);
+      const update = item as PostedTransactionMutationUpdateItemDto;
+      const { patch } = normalizeUpdatePatch(update, baseTrade);
       const { oldTradeDate } = applyUpdatePatch(draftTrade, patch);
+      if (update.patch.pointsFunding !== undefined) {
+        if (update.patch.pointsFunding === null) {
+          delete draftTrade.pointsFunding;
+          resolvePurchaseForRequest(draftTrade);
+        } else {
+          draftTrade.pointsFunding = materializePurchaseFunding({ ...draftTrade, pointsFunding: update.patch.pointsFunding });
+        }
+        bookTradeSettlementRecompute(draftStore, draftTrade);
+      }
       if (patch.date && patch.date !== oldTradeDate) {
         assignBookingSequence(draftStore.accounting.facts.tradeEvents, draftTrade, draftTrade.id, patch.date);
         compactBookingSequence(draftStore.accounting.facts.tradeEvents, draftTrade.accountId, oldTradeDate);
@@ -1523,6 +1547,30 @@ export async function confirmPostedTransactionMutation(
   ) {
     throw routeError(409, "posted_transaction_mutation_confirmation_conflict", "Mutation confirmation does not match preview");
   }
+  const hasPoints = preview.items.some(item => item.before?.pointsFunding || item.after?.pointsFunding);
+  if (hasPoints) {
+    const digest = hashPayload({
+      operation: preview.operation,
+      reason: preview.reason,
+      summary: preview.summary,
+      items: preview.items,
+      capitalReductionDependencyDigest: capitalReductionDigest(preview.dependentCapitalReductions ?? []),
+    });
+    if (digest !== preview.confirmationDigest) {
+      throw routeError(409, "posted_transaction_mutation_confirmation_conflict", "Reviewed funding details changed");
+    }
+  }
+  if (preview.operation === "update") {
+    for (const item of preview.items) {
+      const pointsFunding = item.before?.pointsFunding ?? item.after?.pointsFunding;
+      if (!pointsFunding) continue;
+      checkPointsAccess({ accountId: String(item.before?.accountId), pointsFunding });
+      const trade = preview.finalAccounting.facts.tradeEvents.find(row => row.id === item.transactionId);
+      if (!trade || hashPayload(toTradeFacts(trade, String(item.after?.accountName))) !== hashPayload(item.after)) {
+        throw routeError(409, "posted_transaction_mutation_confirmation_conflict", "Funding differs from the reviewed purchase");
+      }
+    }
+  }
   const runId = preview.reservedRunId ?? randomUUID();
   const createdAt = new Date().toISOString();
   const deletedTradeEventIds = preview.items.reduce<string[]>((acc, item) => {
@@ -1633,6 +1681,9 @@ export async function confirmPostedTransactionMutation(
           dependentCapitalReductions:preview.dependentCapitalReductions ?? [],
           capitalReductionDependencyDigest:preview.capitalReductionDependencyDigest,
           mutation: "posted_transaction_mutation_confirmed",
+          reason: preview.reason,
+          confirmationDigest: preview.confirmationDigest,
+          summary: preview.summary,
           previewId: preview.id,
           runId,
           operation: preview.operation,

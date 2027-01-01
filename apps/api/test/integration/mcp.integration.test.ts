@@ -2481,6 +2481,38 @@ describe("mcp routes", () => {
     expect(savePreview).toHaveBeenCalledTimes(1);
   });
 
+  it("funding amendment: preview via MCP → bind evidence and signed cash to approval", async () => {
+    await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
+    const trade = await createTrade(app, { quantity: 10, unitPrice: 100, commissionAmount: 1, taxAmount: 0, tradeDate: "2026-01-05" });
+    const headers = {
+      authorization: `Bearer ${devToken({ userId: "user-1", scopes: ["portfolio:mcp_read", "transaction:write"] })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const sessionId = await initializeMcpSession(headers);
+    const selfPortfolio = await getSelfPortfolio(headers, sessionId);
+
+    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    try {
+      const portfolio = { label: selfPortfolio.label };
+      const pointsFunding = { evidence: "BROKER_STATEMENT", currency: "TWD", cashAmount: 0, program: "A", count: 500 };
+      const response = await callMcpTool(headers, sessionId, "preview_update_posted_transactions", {
+        portfolio, reason: "Correct payment evidence", items: [{ transactionId: trade.id, patch: { pointsFunding } }],
+      });
+      const { result } = parseMcpJson<{ result: { structuredContent: import("@vakwen/shared-types").PostedTransactionMutationPreviewDto } }>(response.body);
+      expect(result.structuredContent).toMatchObject({ summary: { cashDelta: 1001 }, page: { items: [{
+        before: { grossTradeValueAmount: 1000, cashImpactAmount: -1001, pointsRedemptionAmount: 0 },
+        after: { pointsFunding, cashImpactAmount: 0, bookedCostAmount: 1001, redemptions: [{ amount: 1001, source: "DERIVED" }] },
+      }] } });
+      const { previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest } = result.structuredContent;
+      const approved = await callMcpTool(headers, sessionId, "update_posted_transactions", {
+        portfolio, previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest,
+      });
+      expect(parseMcpJson<{ result: { isError?: boolean } }>(approved.body).result.isError).not.toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("previews, confirms, and reports posted-transaction MCP update runs", async () => {
     await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
     const trade = await createTrade(app, { quantity: 10, unitPrice: 100, tradeDate: "2026-01-05" });

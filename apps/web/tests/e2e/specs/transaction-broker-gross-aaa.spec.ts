@@ -82,3 +82,25 @@ for (const aggregate of [false, true]) {
     await transactions.assert.historyContainsPurchase("Monthly ETF order", "NT$900", aggregate ? "-NT$101" : "NT$300");
   });
 }
+
+test("[funding amendment]: review posted cash → approve full redemption → reload one points payment", async ({
+  appShell, dashboard, settings, transactions, page,
+}) => {
+  await enterPurchase({ appShell, dashboard, settings, transactions, page });
+  await postAndReload({ transactions, page });
+  await page.getByTestId("amend-funding").filter({ visible: true }).first().click();
+  const form = page.getByTestId("amendment-target");
+  await form.getByTestId("amend-points").check();
+  await form.getByTestId("points-cash").fill("0");
+  await form.getByTestId("amend-reason").fill("Reconcile statement");
+  await form.getByTestId("preview-amendment").click();
+  await form.getByTestId("amend-after").getByText(/Points contribution.*1,001/).waitFor();
+  await form.getByTestId("edit-amendment").click();
+  await form.getByTestId("points-program").fill("Confirmed program");
+  await form.getByTestId("preview-amendment").click();
+  await form.getByTestId("amend-after").getByText(/Confirmed program/).waitFor();
+  await form.getByTestId("confirm-amendment").click();
+  await form.getByTestId("amendment-complete").waitFor();
+  await page.reload();
+  await transactions.assert.historyContainsPurchase("Monthly ETF order", "Confirmed program", "NT$0");
+});

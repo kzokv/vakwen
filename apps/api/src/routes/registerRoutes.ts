@@ -185,6 +185,7 @@ import {
 import { generateHoldingSnapshots, recomputeSnapshotsForTicker } from "../services/snapshotGeneration.js";
 import { generateCurrencyWalletSnapshots } from "../services/currencyWalletSnapshotGeneration.js";
 import { ReadPathTiming } from "../services/readPathTiming.js";
+import { checkPointsAccess, currencyCodeSchema, fundingAmendmentSchema, purchaseAmountsSchema } from "../validation/purchase.js";
 import { bookedChargeFieldSchema, isValidBookedCharge } from "../validation/bookedCharge.js";
 import {
   createFxTransfer,
@@ -309,11 +310,6 @@ const isoDateSchema = z.string().refine(isIsoCalendarDate, {
 });
 const TICKER_CHART_RANGES = ["1M", "3M", "YTD", "1Y", "3Y", "5Y", "ALL"] as const;
 const tickerChartRangeSchema = z.enum(TICKER_CHART_RANGES);
-const currencyCodeSchema = z
-  .string()
-  .trim()
-  .toUpperCase()
-  .regex(/^[A-Z]{3}$/);
 const aiConnectorScopeValues = [
   "portfolio:mcp_read",
   "account:manage",
@@ -435,39 +431,6 @@ const tickerChartQuerySchema = z.object({
 });
 
 const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
-const redemptionFields = {
-  id: z.string().trim().min(1).max(100),
-  source: z.enum(["BROKER", "MANUAL"]).optional(),
-};
-const programName = z.string().trim().min(1).max(200);
-const pointsCount = z.number().positive().optional();
-const redemptionSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    ...redemptionFields, kind: z.literal("INDIVIDUAL"), program: programName.optional(),
-    count: pointsCount, amount: z.number().positive().optional(),
-  }),
-  z.strictObject({
-    ...redemptionFields, kind: z.literal("AGGREGATE"), amount: z.number().positive(),
-    programs: z.array(z.strictObject({ program: programName.optional(), count: pointsCount })),
-  }),
-]);
-const purchaseAmountsSchema = {
-  pointsFunding: z.strictObject({
-    evidence: z.enum(["USER_INSTRUCTION", "BROKER_STATEMENT"]),
-    cashAmount: z.number().nonnegative().optional(),
-    cashSource: z.enum(["BROKER", "MANUAL"]).optional(),
-    redemptionSource: z.enum(["BROKER", "MANUAL"]).optional(),
-    currency: currencyCodeSchema,
-    amount: z.number().positive().optional(),
-    count: pointsCount,
-    program: programName.optional(),
-    redemptions: z.array(redemptionSchema).min(1).optional(),
-  }).optional(),
-  brokerGrossAmount: bookedChargeFieldSchema("Broker gross").optional(),
-  commissionAmount: bookedChargeFieldSchema("Commission").optional(),
-  taxAmount: bookedChargeFieldSchema("Tax").optional(),
-};
-
 function validPurchaseAmounts(data: {
   type: "BUY" | "SELL"; quantity: number; unitPrice: number;
   pointsFunding?: unknown; brokerGrossAmount?: number; commissionAmount?: number; taxAmount?: number;
@@ -493,12 +456,6 @@ const transactionContextFields = {
 
 function validPurchaseMethod(data: { type: "BUY" | "SELL"; purchaseMethod?: string }) {
   return data.type === "BUY" || data.purchaseMethod === undefined;
-}
-
-function checkPointsAccess(input: { accountId: string; pointsFunding?: unknown }) {
-  if (input.pointsFunding && !process.env.POINTS_PURCHASE_ACCOUNT_IDS?.split(",").map(id => id.trim()).includes(input.accountId)) {
-    throw routeError(403, "points_disabled", "Points purchases are disabled for this account");
-  }
 }
 
 const capitalReductionTradeProofSchema = z.object({
@@ -2692,7 +2649,10 @@ function buildTransactionHistoryPage(
     compareTransactionsForHistorySort(left, right, accountById, query.sortBy, query.sortOrder));
   const visibleTrades = sortedTrades.slice(query.offset, query.offset + query.limit);
   return {
-    items: visibleTrades.map((trade) => mapTransactionHistoryItem(trade, accountById, buildRealizedPnlBreakdown, query.includePrivateNote === true)),
+    items: visibleTrades.map((trade) => ({
+      ...mapTransactionHistoryItem(trade, accountById, buildRealizedPnlBreakdown, query.includePrivateNote === true),
+      ...(query.tradeEventId && trade.pointsFunding && { pointsFunding: trade.pointsFunding }),
+    })),
     total: filteredTrades.length,
     limit: query.limit,
     offset: query.offset,
@@ -5705,7 +5665,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     taxAmount: bookedChargeFieldSchema("Tax").optional(),
     confirmFeeRecalculation: z.boolean().optional(),
     keepManualFees: z.boolean().optional(),
-  }).refine(
+  }).strict().refine(
     (data) =>
       data.date !== undefined
       || data.quantity !== undefined
@@ -6235,6 +6195,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         transactionId: userScopedIdSchema,
         note: z.string().trim().max(500).optional(),
         patch: z.object({
+          pointsFunding: fundingAmendmentSchema,
           tradeDate: isoDateSchema.optional(),
           quantity: z.number().int().positive().optional(),
           unitPrice: z.number().positive().multipleOf(0.01).optional(),

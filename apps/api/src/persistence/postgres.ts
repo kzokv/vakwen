@@ -272,6 +272,15 @@ import type {
   UserRole,
 } from "./types.js";
 
+type MutationPreview = import("./types.js").PostedTransactionMutationPreviewRecord;
+type MutationReviewDetails = Pick<MutationPreview, "reservedRunId" | "dependentCapitalReductions" | "capitalReductionDependencyDigest">;
+
+// Keep the original summary fields readable by older workers.
+function mutationPreviewSummary(record: MutationPreview) {
+  const { reservedRunId, dependentCapitalReductions, capitalReductionDependencyDigest } = record;
+  return JSON.stringify({ ...record.summary, reservedRunId, dependentCapitalReductions, capitalReductionDependencyDigest });
+}
+
 function buildRecomputeImpacts(items: readonly RecomputePreviewItem[]): RecomputeJob["impactsByCurrency"] {
   return [...new Set(items.map((item) => item.currency))].sort().map((currency) => ({
     currency,
@@ -10643,7 +10652,7 @@ export class PostgresPersistence implements Persistence {
           input.preview.confirmationDigest,
           input.preview.fingerprint,
           input.preview.batchLimit,
-          JSON.stringify(input.preview.summary),
+          mutationPreviewSummary(input.preview),
           JSON.stringify(input.preview.warnings),
           JSON.stringify(input.preview.blockers),
           JSON.stringify(input.preview.errors),
@@ -22893,7 +22902,7 @@ export class PostgresPersistence implements Persistence {
           record.confirmationDigest,
           record.fingerprint,
           record.batchLimit,
-          JSON.stringify(record.summary),
+          mutationPreviewSummary(record),
           JSON.stringify(record.warnings),
           JSON.stringify(record.blockers),
           JSON.stringify(record.errors),
@@ -22962,7 +22971,7 @@ export class PostgresPersistence implements Persistence {
         confirmation_digest: string;
         fingerprint: string;
         batch_limit: number;
-        summary_json: import("./types.js").PostedTransactionMutationPreviewRecord["summary"];
+        summary_json: MutationPreview["summary"] & MutationReviewDetails;
         warnings_json: string[];
         blockers_json: string[];
         errors_json: import("./types.js").PostedTransactionMutationErrorRecord[];
@@ -23007,7 +23016,11 @@ export class PostgresPersistence implements Persistence {
     ]);
     const preview = previewResult.rows[0];
     if (!preview) return null;
+    const { reservedRunId, dependentCapitalReductions, capitalReductionDependencyDigest, ...summary } = preview.summary_json;
     return {
+      reservedRunId,
+      dependentCapitalReductions,
+      capitalReductionDependencyDigest,
       id: preview.id,
       ownerUserId: preview.owner_user_id,
       actorUserId: preview.actor_user_id,
@@ -23019,7 +23032,7 @@ export class PostgresPersistence implements Persistence {
       confirmationDigest: preview.confirmation_digest,
       fingerprint: preview.fingerprint,
       batchLimit: preview.batch_limit,
-      summary: preview.summary_json,
+      summary,
       warnings: preview.warnings_json ?? [],
       blockers: preview.blockers_json ?? [],
       errors: preview.errors_json ?? [],
@@ -23116,7 +23129,7 @@ export class PostgresPersistence implements Persistence {
       warnings_json: string[];
       blockers_json: string[];
       errors_json: import("./types.js").PostedTransactionMutationErrorRecord[];
-      summary_json: import("./types.js").PostedTransactionMutationPreviewRecord["summary"];
+      summary_json: MutationPreview["summary"];
       affected_account_ids_json: string[];
       affected_tickers_json: Array<{ ticker: string; marketCode: MarketCode }>;
       scopes_json: import("./types.js").PostedTransactionMutationScopeRecord[];

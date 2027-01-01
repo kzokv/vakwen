@@ -24,7 +24,7 @@ import { createTransaction } from "../../src/services/portfolio.js";
 import { capitalReductionInput, confirmation, postCapitalReduction, seedCapitalReductionHolding } from "../helpers/capitalReductionFixtures.js";
 import { loadMigrationManifest } from "../../src/persistence/migrationManifest.js";
 import {
-  verifyBrokerGrossReplay, verifyPointsPurchase, verifySplitPurchase, verifyRedemptions, verifyFundingRecompute,
+  verifyBrokerGrossReplay, verifyPointsPurchase, verifySplitPurchase, verifyRedemptions, verifyFundingRecompute, verifyFundingAmendment,
   verifyBackdatedSellReplayCommit,
   verifyDecreasingActionSellRace,
   verifyIncreasingActionSellRace,
@@ -102,6 +102,10 @@ describePostgres("transaction atomicity acceptance (Postgres)", () => {
 
   afterEach(async () => {
     if (app) await app.close();
+  });
+
+  it("funding amendment: confirm cash → points → cash with one settlement per approved state", async () => {
+    await verifyFundingAmendment(app);
   });
 
   it("fee recompute: exclude confirmed funding → update ordinary fees and retain one zero through replay", async () => {
