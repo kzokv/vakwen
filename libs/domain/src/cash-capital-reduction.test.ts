@@ -12,6 +12,40 @@ const terms = {
 };
 
 describe("cash capital reduction", () => {
+  test("broker gross: reduce shares and settle fraction → conserve four-place cost and cent cash", () => {
+    const conversion = calculateCashCapitalReduction({
+      ...terms, ratioNumerator: "55", ratioDenominator: "100", repaymentPerOldShare: "1",
+      confirmedWholeQuantity: 5, lots: [{ ...lot("broker", 10, 1000.0042), preserveSubcentCost: true }],
+    });
+    expect(conversion).toMatchObject({
+      grossRepaymentAmount: 10, remainingCostAmount: 990.0042,
+      wholeCostAmount: 900.0038, fractionalCostAmount: 90.0004,
+      lots: [{ openQuantity: 5, totalCostAmount: 900.0038, preserveSubcentCost: true }],
+    });
+    const fractionSettlement = {
+      id: "fraction", evidenceReference: "synthetic", receivedDate: "2026-11-02",
+      grossAmount: 91, processingFeeAmount: 0, feeOffsetAmount: 0, cashAmount: 91, feeCashPaidAmount: 0,
+    };
+    expect(calculateCapitalReductionSettlement(conversion, { repaymentReceipts: [], fractionSettlement }))
+      .toMatchObject({ fractionalRealizedAmount: 0.9996, cashAmount: 91 });
+    expect(() => calculateCapitalReductionSettlement(conversion, {
+      repaymentReceipts: [], fractionSettlement: { ...fractionSettlement, grossAmount: 91.0001 },
+    })).toThrow(/two decimal/);
+  });
+
+  test("mixed basis: allocate retained cost → propagate precision and reject excess decimals", () => {
+    const reduce = (cost: number) => calculateCashCapitalReduction({
+      ...terms, ratioNumerator: "1", ratioDenominator: "2", repaymentPerOldShare: "1",
+      confirmedWholeQuantity: 2,
+      lots: [lot("legacy", 2, 200), { ...lot("broker", 2, cost), preserveSubcentCost: true }],
+    });
+    expect(reduce(200.0042).lots).toMatchObject([
+      { totalCostAmount: 198.0021, preserveSubcentCost: true },
+      { totalCostAmount: 198.0021, preserveSubcentCost: true },
+    ]);
+    expect(() => reduce(200.00001)).toThrow(/four decimal/);
+  });
+
   test("synthetic conversion: exact published ratio → whole shares, receivable and conserved fraction cost", () => {
     const result = calculateCashCapitalReduction({ lots: [lot("original-buy", 1000, 30000)], ...terms });
     expect(result).toMatchObject({
