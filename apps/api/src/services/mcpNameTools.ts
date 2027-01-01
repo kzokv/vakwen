@@ -900,7 +900,11 @@ async function previewDraftRowMutation(
           }
         : row;
     });
-    const checked = await preflightTransactionDraftCandidates(deps, { candidates: mapDraftRowsToCandidates(previewRows) });
+    // Recover the original timestamp evidence before overlaying edits, as the write path does.
+    const candidates = mapDraftRowsToCandidates(resolvedRows.rows).map(candidate => ({
+      ...candidate, ...patchByRowNumber.get(candidate.rowNumber),
+    }));
+    const checked = await preflightTransactionDraftCandidates(deps, { candidates });
     const byNumber = new Map(checked.rows.map(row => [row.rowNumber, row]));
     previewRows = previewRows.map(row => {
       const check = byNumber.get(row.rowNumber)!;

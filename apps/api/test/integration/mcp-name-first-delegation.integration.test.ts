@@ -1006,6 +1006,7 @@ describe("mcp name-first delegation", () => {
         quantity: 1,
         unitPrice: 100,
         ...payment,
+        ...(funded && { tradeTimestamp: "2026-01-05T09:00:00.1234567Z" }),
         priceCurrency: "TWD",
         tradeDate: "2026-01-05",
         settlementDate: "2026-01-07",
@@ -1072,10 +1073,10 @@ describe("mcp name-first delegation", () => {
     const batchLabel = listedBody.result.structuredContent.batches[0]?.batchLabel;
     expect(batchLabel).toBe("name-first preview import");
     if (funded) {
-      const edit = { portfolio, batchLabel, rows: [{ rowNumber: 1, patch: { brokerGrossAmount: 1001 } }] };
+      const edit = { portfolio, batchLabel, rows: [{ rowNumber: 1, patch: { brokerGrossAmount: 1001, tradeTimestamp: "2026-01-05T10:00:00.2345678Z" } }] };
       const check = await callMcpTool(headers, sessionId, "update_transaction_draft_rows_by_name", edit);
       const { result } = parseMcpJson<{ result: { structuredContent: { confirmationSummary: string; confirmationDigest: string } } }>(check.body);
-      expect(result.structuredContent).toMatchObject({ rows: [{ state: "ready", cashImpactAmount: -102, bookedCostAmount: 1002 }] });
+      expect(result.structuredContent).toMatchObject({ rows: [{ state: "ready", tradeTimestamp: "2026-01-05T10:00:00.2345678Z", cashImpactAmount: -102, bookedCostAmount: 1002 }] });
       expect(JSON.stringify(result.structuredContent)).not.toContain("accountId");
       const invalid = await callMcpTool(headers, sessionId, "update_transaction_draft_rows_by_name", {
         ...edit, rows: [{ rowNumber: 1, patch: { brokerGrossAmount: 800 } }],
