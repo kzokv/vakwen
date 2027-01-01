@@ -2,6 +2,7 @@
 
 import React from "react";
 import { Pencil, Trash2 } from "lucide-react";
+import { HistoryTradeContext } from "../transactions/TradeContext";
 import type { LocaleCode, TransactionHistoryItemDto } from "@vakwen/shared-types";
 import type { AppDictionary } from "../../lib/i18n";
 import type { TransactionPatch } from "../../features/portfolio/hooks/useTransactionMutations";
@@ -87,6 +88,7 @@ export function TransactionHistoryTable({
                       <div>
                         <p className="text-base font-semibold text-foreground">{transaction.ticker}</p>
                         <p className="mt-1 text-sm text-muted-foreground">{formatDateLabel(transaction.tradeDate, locale)}</p>
+                        <HistoryTradeContext item={transaction} locale={locale} />
                       </div>
                       <TypePill type={transaction.type} />
                     </div>
@@ -100,11 +102,11 @@ export function TransactionHistoryTable({
                       />
                       <HistoryDetail
                         label={dict.tickerHistory.commissionLabel}
-                        value={formatCurrencyAmount(transaction.commissionAmount, transaction.priceCurrency, locale)}
+                        value={formatCurrencyAmount(transaction.commissionAmount, transaction.priceCurrency, locale, 4)}
                       />
                       <HistoryDetail
                         label={dict.tickerHistory.taxLabel}
-                        value={formatCurrencyAmount(transaction.taxAmount, transaction.priceCurrency, locale)}
+                        value={formatCurrencyAmount(transaction.taxAmount, transaction.priceCurrency, locale, 4)}
                       />
                       <HistoryDetail
                         label={dict.tickerHistory.bookedCostLabel}
@@ -212,15 +214,15 @@ export function TransactionHistoryTable({
                     )}
                     data-testid="transaction-row"
                   >
-                    <td className="sticky left-0 z-10 bg-card border-r border-border md:static md:bg-transparent md:border-r-0 px-4 py-4">{formatDateLabel(transaction.tradeDate, locale)}</td>
+                    <td className="sticky left-0 z-10 bg-card border-r border-border md:static md:bg-transparent md:border-r-0 px-4 py-4">{formatDateLabel(transaction.tradeDate, locale)}<HistoryTradeContext item={transaction} locale={locale} /></td>
                     <td className="px-4 py-4 text-muted-foreground">{transactionAccountDisplayName(transaction)}</td>
                     <td className="px-4 py-4">
                       <TypePill type={transaction.type} />
                     </td>
                     <td className="px-4 py-4 text-right">{formatNumber(transaction.quantity, locale)}</td>
                     <td className="px-4 py-4 text-right">{formatCurrencyAmount(transaction.unitPrice, transaction.priceCurrency, locale)}</td>
-                    <td className="px-4 py-4 text-right">{formatCurrencyAmount(transaction.commissionAmount, transaction.priceCurrency, locale)}</td>
-                    <td className="px-4 py-4 text-right">{formatCurrencyAmount(transaction.taxAmount, transaction.priceCurrency, locale)}</td>
+                    <td className="px-4 py-4 text-right">{formatCurrencyAmount(transaction.commissionAmount, transaction.priceCurrency, locale, 4)}</td>
+                    <td className="px-4 py-4 text-right">{formatCurrencyAmount(transaction.taxAmount, transaction.priceCurrency, locale, 4)}</td>
                     <td className="px-4 py-4 text-right">
                       {transaction.bookedCostAmount == null
                         ? dict.tickerHistory.noRealizedPnl

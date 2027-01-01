@@ -78,6 +78,7 @@ export interface TransactionEstimateInput {
   marketCode?: MarketCode;
   quantity: number;
   unitPrice: number;
+  brokerGrossAmount?: number;
   type: "BUY" | "SELL";
   isDayTrade: boolean;
   accountId: string;
@@ -164,6 +165,7 @@ export async function fetchTransactionHistory(filters: {
 }
 
 export interface TransactionHistoryPageQuery {
+  purchaseMethod?: TransactionHistoryItemDto["purchaseMethod"];
   type?: "BUY" | "SELL" | "ALL";
   pnl?: "any" | "realized";
   marketCode?: MarketCode | "ALL";
@@ -181,6 +183,7 @@ export async function fetchTransactionHistoryPage(query: TransactionHistoryPageQ
   const params = new URLSearchParams();
 
   if (query.type && query.type !== "ALL") params.set("type", query.type);
+  if (query.purchaseMethod) params.set("purchaseMethod", query.purchaseMethod);
   if (query.pnl && query.pnl !== "any") params.set("pnl", query.pnl);
   if (query.marketCode && query.marketCode !== "ALL") params.set("marketCode", query.marketCode);
   if (query.accountId && query.accountId !== "ALL") params.set("accountId", query.accountId);

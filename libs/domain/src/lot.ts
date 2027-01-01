@@ -22,14 +22,16 @@ export function allocateSellLots(lots: Lot[], quantityToSell: number): SellAlloc
   }
 
   // The rounded average is for display only. Allocate the aggregate cost in
-  // cents so a sale cannot create cost or leave cost behind on liquidation.
-  const totalOpenCostMinorUnits = costToMinorUnits(totalOpenCostAmount);
+  // cents for ordinary lots, retaining ten-thousandths for sub-cent charges.
+  const places = lotCostPrecision(orderedLots);
+  const divisor = 10 ** places;
+  const totalOpenCostMinorUnits = costToMinorUnits(totalOpenCostAmount, places);
   const allocatedCostMinorUnits = roundNonNegativeRatio(
     totalOpenCostMinorUnits * BigInt(quantityToSell),
     BigInt(totalOpenQuantity),
   );
-  const allocatedCostAmount = Number(allocatedCostMinorUnits) / 100;
-  const remainingOpenCostAmount = Number(totalOpenCostMinorUnits - allocatedCostMinorUnits) / 100;
+  const allocatedCostAmount = Number(allocatedCostMinorUnits) / divisor;
+  const remainingOpenCostAmount = Number(totalOpenCostMinorUnits - allocatedCostMinorUnits) / divisor;
 
   let remainingQty = quantityToSell;
   const matchedLotIds: string[] = [];
@@ -73,16 +75,25 @@ function roundNonNegativeRatio(numerator: bigint, denominator: bigint): bigint {
   return quotient + (remainder * 2n >= denominator ? 1n : 0n);
 }
 
-function costToMinorUnits(amount: number): bigint {
+export function lotCostPrecision(lots: readonly Lot[]): 2 | 4 {
+  return lots.some(lot => lot.openQuantity > 0 && lot.preserveSubcentCost) ? 4 : 2;
+}
+
+function costToMinorUnits(amount: number, places: number): bigint {
   // Parse the decimal representation rather than multiplying a binary float
   // by 100; that multiplication can put an exact half-cent below the tie.
   const [coefficient, exponent = "0"] = amount.toString().split(/e/i);
   const [whole, fraction = ""] = coefficient.split(".");
   const digits = BigInt(whole + fraction);
-  const scale = fraction.length - Number(exponent) - 2;
+  const scale = fraction.length - Number(exponent) - places;
   return scale <= 0
     ? digits * 10n ** BigInt(-scale)
     : roundNonNegativeRatio(digits, 10n ** BigInt(scale));
+}
+
+function proportionalCost(cost: number, quantity: number, remaining: number, places: 2 | 4): number {
+  if (places === 2) return roundToDecimal((cost * quantity) / remaining, 2);
+  return Number(roundNonNegativeRatio(costToMinorUnits(cost, places) * BigInt(quantity), BigInt(remaining))) / 10_000;
 }
 
 function normalizeLotsForWeightedAverage(lots: Lot[], forcedTotalCostAmount?: number): Lot[] {
@@ -103,6 +114,7 @@ function normalizeLotsForWeightedAverage(lots: Lot[], forcedTotalCostAmount?: nu
 
   let costLeftToAssign =
     forcedTotalCostAmount ?? orderedOpenLots.reduce((sum, lot) => sum + Math.max(0, lot.totalCostAmount), 0);
+  const places = lotCostPrecision(orderedOpenLots);
   let quantityLeftToAssign = totalOpenQuantity;
 
   const normalizedCosts = new Map<string, number>();
@@ -111,9 +123,9 @@ function normalizeLotsForWeightedAverage(lots: Lot[], forcedTotalCostAmount?: nu
     const isLast = index === orderedOpenLots.length - 1;
     const nextCost = isLast
       ? costLeftToAssign
-      : roundToDecimal((costLeftToAssign * lot.openQuantity) / quantityLeftToAssign, 2);
+      : proportionalCost(costLeftToAssign, lot.openQuantity, quantityLeftToAssign, places);
     normalizedCosts.set(lot.id, nextCost);
-    costLeftToAssign = roundToDecimal(costLeftToAssign - nextCost, 2);
+    costLeftToAssign = roundToDecimal(costLeftToAssign - nextCost, places);
     quantityLeftToAssign -= lot.openQuantity;
   }
 
@@ -121,6 +133,7 @@ function normalizeLotsForWeightedAverage(lots: Lot[], forcedTotalCostAmount?: nu
     lot.openQuantity > 0
       ? {
           ...lot,
+          ...(places === 4 && { preserveSubcentCost: true }),
           totalCostAmount: normalizedCosts.get(lot.id) ?? 0,
         }
       : {
@@ -146,12 +159,13 @@ function allocateMatchedLotCosts(
   quantityToSell: number,
 ): SellAllocationResult["matchedAllocations"] {
   let costLeftToAssign = allocatedCostAmount;
+  const places = lotCostPrecision(matches.map(match => match.lot));
   let quantityLeftToAssign = quantityToSell;
 
   return matches.map(({ lot, quantity }, index) => {
     const isLast = index === matches.length - 1;
-    const nextCost = isLast ? costLeftToAssign : roundToDecimal((costLeftToAssign * quantity) / quantityLeftToAssign, 2);
-    costLeftToAssign = roundToDecimal(costLeftToAssign - nextCost, 2);
+    const nextCost = isLast ? costLeftToAssign : proportionalCost(costLeftToAssign, quantity, quantityLeftToAssign, places);
+    costLeftToAssign = roundToDecimal(costLeftToAssign - nextCost, places);
     quantityLeftToAssign -= quantity;
 
     return {

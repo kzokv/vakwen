@@ -1,11 +1,13 @@
 import { capitalReductionAsOfDate, loadCapitalReductionValuations } from "./capitalReductionValuation.js";
-import { roundToDecimal, type CurrencyCode, type MarketCode } from "@vakwen/domain";
+import { matchesPurchaseMethod, transactionHistoryAmounts } from "./transactionHistoryItem.js";
+import type { CurrencyCode, MarketCode } from "@vakwen/domain";
 import {
   ACCOUNT_DEFAULT_CURRENCIES,
   MARKET_CODES,
   marketCodeFor,
   type AccountDefaultCurrency,
   type DashboardPerformanceRange,
+  type PurchaseMethod,
 } from "@vakwen/shared-types";
 import { resolveReportingCurrency, resolveEffectiveRanges } from "./userPreferences.js";
 import { buildDashboardOverview } from "./dashboard.js";
@@ -243,6 +245,7 @@ function defaultRecentWindow(): { fromDate: string; toDate: string } {
 export async function getRecentTransactions(
   deps: McpReadServiceDeps,
   input: ReadOverrides & {
+    purchaseMethod?: PurchaseMethod;
     fromDate?: string;
     toDate?: string;
     limit: number;
@@ -269,14 +272,11 @@ export async function getRecentTransactions(
   const accountById = new Map(store.accounts.map((account) => [account.id, account]));
   const all = store.accounting.facts.tradeEvents
     .filter((trade) => trade.tradeDate >= fromDate && trade.tradeDate <= toDate)
+    .filter((trade) => matchesPurchaseMethod(trade, input.purchaseMethod))
     .filter((trade) => !tickerFilter || tickerFilter.has(trade.ticker))
     .filter((trade) => !accountFilter || accountFilter.has(trade.accountId))
     .sort(compareTransactionsForHistory)
     .map((trade) => {
-      const grossTradeValueAmount = roundToDecimal(trade.quantity * trade.unitPrice, 2);
-      const settlementAmount = trade.type === "BUY"
-        ? roundToDecimal(grossTradeValueAmount + trade.commissionAmount + trade.taxAmount, 2)
-        : roundToDecimal(grossTradeValueAmount - trade.commissionAmount - trade.taxAmount, 2);
       return {
         id: trade.id,
         accountId: trade.accountId,
@@ -288,14 +288,14 @@ export async function getRecentTransactions(
         unitPrice: trade.unitPrice,
         priceCurrency: trade.priceCurrency,
         tradeDate: trade.tradeDate,
+        settlementDate: trade.settlementDate ?? null,
+        purchaseMethod: trade.type === "BUY" ? trade.purchaseMethod ?? "UNKNOWN" : null,
+        note: deps.requestContext.resolvedContext.shareId ? null : trade.note ?? null,
         tradeTimestamp: trade.tradeTimestamp ?? null,
         bookingSequence: trade.bookingSequence ?? null,
-        grossTradeValueAmount,
+        ...transactionHistoryAmounts(trade),
         commissionAmount: trade.commissionAmount,
         taxAmount: trade.taxAmount,
-        settlementAmount,
-        settlementAvailable: true,
-        bookedCostAmount: trade.type === "BUY" ? settlementAmount : null,
         isDayTrade: trade.isDayTrade,
         source: trade.source ?? null,
         sourceReference: trade.sourceReference ?? null,

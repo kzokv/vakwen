@@ -71,6 +71,7 @@ export function TransactionsClient({
     marketCode: historyState.marketCode,
     offset: historyState.offset,
     pnl: historyState.pnl,
+    purchaseMethod: historyState.purchaseMethod,
     sortBy: historyState.sortBy,
     sortOrder: historyState.sortOrder,
     ticker: historyState.ticker,

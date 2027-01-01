@@ -50,7 +50,7 @@ Additional constraints:
 3. **`confirmRecompute` (`recompute.ts:84`)** — calls `replaceCashLedgerEntryForTrade` when fees change on an existing trade. Reuses the `cash-{tradeId}` ID.
 
 Settlement amount formula:
-- BUY: `-(quantity × unitPrice + commission + tax)`
+- For cash purchases, debit `-(effective gross + commission + tax)`. Use the broker gross when supplied and otherwise round quantity times unit price to two decimal places. Booking and replay retain up to four decimal places for booked amounts.
 - SELL: `quantity × unitPrice - commission - tax`
 
 ### Dividend Cash Paths

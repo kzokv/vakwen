@@ -45,6 +45,10 @@ export interface InstrumentDef {
 export type TransactionType = "BUY" | "SELL";
 
 export interface BookedTradeEvent {
+  brokerGrossAmount?: number;
+  purchaseMethod?: import("@vakwen/shared-types").PurchaseMethod;
+  settlementDate?: string;
+  note?: string;
   id: string;
   userId: string;
   accountId: string;

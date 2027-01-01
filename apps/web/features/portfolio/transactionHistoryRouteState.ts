@@ -1,6 +1,6 @@
 "use client";
 
-import { MARKET_CODES, type MarketCode } from "@vakwen/shared-types";
+import { MARKET_CODES, type MarketCode, type PurchaseMethod } from "@vakwen/shared-types";
 
 export const TRANSACTION_HISTORY_TYPE_VALUES = ["ALL", "BUY", "SELL"] as const;
 export const TRANSACTION_HISTORY_PNL_VALUES = ["any", "realized"] as const;
@@ -16,6 +16,7 @@ export type TransactionHistorySortOrder = (typeof TRANSACTION_HISTORY_SORT_ORDER
 
 export interface TransactionHistoryRouteState {
   type: TransactionHistoryTypeFilter;
+  purchaseMethod?: PurchaseMethod;
   pnl: TransactionHistoryPnlFilter;
   marketCode: TransactionHistoryMarketFilter;
   accountId: string | "ALL";
@@ -46,6 +47,7 @@ export const DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE: TransactionHistoryRouteSta
 
 const TRANSACTION_HISTORY_QUERY_KEYS = [
   "type",
+  "purchaseMethod",
   "pnl",
   "marketCode",
   "accountId",
@@ -70,7 +72,9 @@ export function parseTransactionHistoryRouteState(
     return Array.isArray(value) ? value[0] : value;
   };
 
+  const method = read("purchaseMethod");
   return normalizeTransactionHistoryRouteState({
+    purchaseMethod: method === "ONE_TIME" || method === "RECURRING" || method === "UNKNOWN" ? method : undefined,
     type: normalizeValue(read("type"), TRANSACTION_HISTORY_TYPE_VALUES, DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.type),
     pnl: normalizeValue(read("pnl"), TRANSACTION_HISTORY_PNL_VALUES, DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.pnl),
     marketCode: normalizeValue(
@@ -116,6 +120,7 @@ export function normalizeTransactionHistoryRouteState(
     normalized.type = "SELL";
   }
 
+  if (normalized.type === "SELL") delete normalized.purchaseMethod;
   return normalized;
 }
 
@@ -128,6 +133,7 @@ export function transactionHistoryRouteStateToSearchParams(
   if (normalized.type !== DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.type) {
     params.set("type", normalized.type);
   }
+  if (normalized.purchaseMethod) params.set("purchaseMethod", normalized.purchaseMethod);
   if (normalized.pnl !== DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.pnl) {
     params.set("pnl", normalized.pnl);
   }

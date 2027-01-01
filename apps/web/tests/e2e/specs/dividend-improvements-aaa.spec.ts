@@ -124,7 +124,7 @@ test.describe("locked dividend browser coverage", () => {
       }],
     });
 
-    await dividendReview.actions.navigateToReview();
+    await dividendReview.actions.navigateToReviewForYear(2026);
     await dividendReview.assert.pageLoaded();
     const sortResponse = page.waitForResponse((response) =>
       response.url().includes("/portfolio/dividends/review")
@@ -139,7 +139,7 @@ test.describe("locked dividend browser coverage", () => {
     await reviewDrawer.waitFor({ state: "hidden" });
     await appShell.assert.mxAssertEqual(await reviewDrawer.isVisible().catch(() => false), false, "review drawer hidden");
 
-    await dividendReview.actions.navigateToReview();
+    await dividendReview.actions.navigateToReviewForYear(2026);
     await dividendReview.actions.clickRow(posted.dividendLedgerEntryId);
     const drawer = page.getByRole("dialog");
     await drawer.waitFor({ state: "visible" });
@@ -232,7 +232,7 @@ test.describe("locked dividend browser coverage", () => {
       "holding split impact preview count",
     );
     const pageSizeSelects = activity.getByRole("combobox");
-    await appShell.assert.mxAssertEqual(await pageSizeSelects.count(), 2, "holding activity page size select count");
+    await dividendReview.assert.locatorHasCount(pageSizeSelects, 2);
     for (const select of await pageSizeSelects.all()) {
       await appShell.assert.mxAssertEqual(await select.inputValue(), "10", "holding activity page size default");
       await appShell.assert.mxAssertDeepEqual(
@@ -488,7 +488,7 @@ test.describe("locked dividend browser coverage", () => {
       sourceLines: [],
     });
 
-    await dividendReview.actions.navigateToReviewWithParams("ticker=2886");
+    await dividendReview.actions.navigateToReviewForYear(2026, "ticker=2886");
     await dividendReview.assert.pageLoaded();
     await page.getByTestId("filter-ticker-summary").click();
     await dividendReview.assert.mxAssertMatches(
@@ -522,7 +522,7 @@ test.describe("locked dividend browser coverage", () => {
     await dividendReview.assert.drawerIsHidden();
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await dividendReview.actions.navigateToReviewWithParams("ticker=2886");
+    await dividendReview.actions.navigateToReviewForYear(2026, "ticker=2886");
     const mobileRow = page.getByTestId(`review-row-${posted.dividendLedgerEntryId}-open`);
     await mobileRow.focus();
     await page.keyboard.press("Enter");
@@ -701,7 +701,7 @@ test.describe("locked dividend browser coverage", () => {
       receivedCashAmount: 108,
     });
 
-    await dividendReview.actions.navigateToReviewWithParams("ticker=2886&ticker=3714");
+    await dividendReview.actions.navigateToReviewForYear(2026, "ticker=2886&ticker=3714");
     await dividendReview.assert.pageLoaded();
     await dividendReview.assert.urlContains("ticker=2886");
     await dividendReview.assert.urlContains("ticker=3714");
@@ -765,7 +765,7 @@ test.describe("locked dividend browser coverage", () => {
       }],
     });
 
-    await dividendReview.actions.navigateToReviewWithParams("ticker=7830");
+    await dividendReview.actions.navigateToReviewForYear(2026, "ticker=7830");
     await dividendReview.assert.pageLoaded();
     await dividendReview.assert.rowStatusContains(seeded.dividendLedgerEntryId, /Cash .* Matched|現金 .* 相符/i);
     await dividendReview.assert.rowStatusContains(seeded.dividendLedgerEntryId, /Stock .* Matched|股票 .* 相符/i);

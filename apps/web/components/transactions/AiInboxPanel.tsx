@@ -32,6 +32,8 @@ import {
   type DraftRow,
   type DraftRowPatch,
 } from "../../features/ai-inbox/service";
+import { TradeContext } from "./TradeContext";
+import { TradeDateAndMethod } from "./TradeDateAndMethod";
 import { aiInboxCopy } from "./aiInboxI18n";
 import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
 import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
@@ -55,6 +57,8 @@ const EMPTY_EDIT_DRAFT: EditDraft = {
   unitPrice: "",
   priceCurrency: "",
   tradeDate: "",
+  settlementDate: "",
+  purchaseMethod: "",
   tradeTimestamp: "",
   bookingSequence: "",
   isDayTrade: "",
@@ -122,6 +126,8 @@ function toEditDraft(row: DraftRow): EditDraft {
     unitPrice: row.unitPrice === null ? "" : String(row.unitPrice),
     priceCurrency: row.priceCurrency ?? "",
     tradeDate: row.tradeDate ?? "",
+    settlementDate: row.settlementDate ?? "",
+    purchaseMethod: row.purchaseMethod ?? "",
     tradeTimestamp: row.tradeTimestamp ?? "",
     bookingSequence: row.bookingSequence === null ? "" : String(row.bookingSequence),
     isDayTrade: row.isDayTrade === null ? "" : row.isDayTrade ? "true" : "false",
@@ -150,6 +156,8 @@ function parseEditDraft(value: EditDraft): DraftRowPatch {
     unitPrice: numberOrNull(value.unitPrice),
     priceCurrency: value.priceCurrency.trim().toUpperCase() || null,
     tradeDate: textOrNull(value.tradeDate),
+    settlementDate: textOrNull(value.settlementDate),
+    purchaseMethod: value.type === "BUY" && value.purchaseMethod ? value.purchaseMethod as DraftRow["purchaseMethod"] : null,
     tradeTimestamp: textOrNull(value.tradeTimestamp),
     bookingSequence: numberOrNull(value.bookingSequence),
     isDayTrade: value.isDayTrade === "" ? null : value.isDayTrade === "true",
@@ -615,6 +623,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                               <div className="text-xs text-slate-500">
                                 {row.tradeDate ?? "-"} · {row.marketCode ?? "-"} · {row.priceCurrency ?? "-"}
                               </div>
+                              <TradeContext item={row} locale={locale} />
                             </TableCell>
                             <TableCell>{rowAccountLabel(row)}</TableCell>
                             <TableCell className="text-right">
@@ -675,6 +684,10 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                         />
                       </label>
                     ))}
+                    <TradeDateAndMethod locale={locale} isBuy={editDraft.type === "BUY"}
+                      settlementDate={editDraft.settlementDate} purchaseMethod={editDraft.purchaseMethod}
+                      onDate={(settlementDate) => setEditDraft((current) => ({ ...current, settlementDate }))}
+                      onMethod={(purchaseMethod) => setEditDraft((current) => ({ ...current, purchaseMethod }))} />
                     <label className="text-xs font-medium text-slate-600">
                       {copy.dayTrade}
                       <select
@@ -690,6 +703,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                     <label className="text-xs font-medium text-slate-600 md:col-span-3">
                       {copy.note}
                       <textarea
+                        maxLength={1000}
                         value={editDraft.note}
                         onChange={(event) => setEditDraft((current) => ({ ...current, note: event.target.value }))}
                         className="mt-1 block min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"

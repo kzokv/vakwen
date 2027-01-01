@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import {
+  verifyBrokerGrossReplay,
   verifyBackdatedSellReplayCommit,
   verifyDecreasingActionSellRace,
   verifyIncreasingActionSellRace,
@@ -21,6 +22,10 @@ describe("transaction atomicity acceptance (memory)", () => {
 
   afterEach(async () => {
     if (app) await app.close();
+  });
+
+  it("cash purchase: broker gross → reload → replay → sale preserves cost and legacy debit", async () => {
+    await verifyBrokerGrossReplay(app);
   });
 
   it("serializes a quantity-increasing position action before a competing SELL", async () => {

@@ -1,6 +1,6 @@
 import { capitalReductionDigest } from "./capitalReductionReplay.js";
 import { createHash, randomUUID } from "node:crypto";
-import { calculateBuyFees, calculateSellFees, roundToDecimal, type FeeProfile } from "@vakwen/domain";
+import { calculateBuyFees, calculateSellFees, resolvePurchaseGross, roundToDecimal, type FeeProfile } from "@vakwen/domain";
 import type { RecomputeFeeMode } from "@vakwen/shared-types";
 import { routeError } from "../lib/routeError.js";
 import { MemoryPersistence } from "../persistence/memory.js";
@@ -223,6 +223,7 @@ function buildPreview(
       type: trade.type,
       quantity: trade.quantity,
       unitPrice: trade.unitPrice,
+      brokerGrossAmount: trade.brokerGrossAmount,
       priceCurrency: trade.priceCurrency,
       tradeDate: trade.tradeDate,
       isDayTrade: trade.isDayTrade,
@@ -283,7 +284,9 @@ function buildPreview(
 }
 
 function calculateTradeFees(trade: BookedTradeEvent, profile: FeeProfile, tradeCurrency: string) {
-  const tradeValue = roundToDecimal(trade.unitPrice * trade.quantity, 2);
+  const tradeValue = trade.type === "BUY"
+    ? resolvePurchaseGross(trade).effectiveGrossAmount
+    : roundToDecimal(trade.unitPrice * trade.quantity, 2);
   return trade.type === "BUY"
     ? calculateBuyFees(profile, tradeValue, tradeCurrency)
     : calculateSellFees(profile, {

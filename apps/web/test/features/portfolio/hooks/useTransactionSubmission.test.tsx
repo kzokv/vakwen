@@ -90,6 +90,19 @@ describe("useTransactionSubmission sell availability", () => {
     vi.useRealTimers();
   });
 
+  it("broker gross: edit price inputs → clear stale fees before re-estimating", async () => {
+    await act(async () => { root.render(<Harness />); });
+    await act(async () => { hookValue.setDraftTransaction({ ...initialValue, type: "BUY", brokerGrossAmount: 500 }); });
+    await act(async () => { vi.advanceTimersByTime(400); });
+    expect(hookValue.feeEstimate?.commissionAmount).toBe(1);
+    vi.mocked(estimateTransaction).mockResolvedValue({ commissionAmount: 20, taxAmount: 0 });
+    await act(async () => { hookValue.setDraftTransaction(current => ({ ...current, brokerGrossAmount: 12000 })); });
+    expect(hookValue.feeEstimate).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(400); });
+    expect(vi.mocked(estimateTransaction).mock.lastCall?.[0].brokerGrossAmount).toBe(12000);
+    expect(hookValue.feeEstimate?.commissionAmount).toBe(20);
+  });
+
   it("enters loading synchronously before the debounce request is sent", async () => {
     await act(async () => {
       root.render(<Harness />);

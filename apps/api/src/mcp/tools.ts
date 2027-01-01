@@ -219,6 +219,7 @@ const postedTransactionMutationPreviewQuerySchema = z.object({
   status: z.enum(["changed", "deleted", "unchanged", "warning", "blocked"]).optional(),
 }).strict();
 
+const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
 const draftRecordTypeSchema = z.enum(["trade", "unsupported"]);
 
 export const mcpDraftCandidateSchema = z.object({
@@ -233,12 +234,14 @@ export const mcpDraftCandidateSchema = z.object({
   unitPrice: z.number().positive().multipleOf(0.01).optional(),
   priceCurrency: currencyCodeSchema.optional(),
   tradeDate: isoDateSchema.optional(),
+  settlementDate: z.iso.date().nullish(),
+  purchaseMethod: purchaseMethodSchema.nullish(),
   tradeTimestamp: isoDateTimeSchema.optional(),
   bookingSequence: z.number().int().positive().optional(),
   isDayTrade: z.boolean().optional(),
   commissionAmount: bookedChargeFieldSchema("Commission").optional(),
   taxAmount: bookedChargeFieldSchema("Tax").optional(),
-  note: z.string().trim().max(1_000).optional(),
+  note: z.string().trim().max(1_000).nullish(),
   sourceRowRef: z.string().trim().max(200).optional(),
   sourceSnippet: z.string().trim().max(500).optional(),
   sourceMetadata: candidateSourceMetadataSchema.optional(),
@@ -314,6 +317,7 @@ const toolDefinitions = {
     description: `Return recent posted transactions with a default 90-day window, up to one year and 500 rows per call. ${adviceBoundary}`,
     inputSchema: z.object({
       ...mcpSharedInputShape,
+      purchaseMethod: purchaseMethodSchema.optional(),
       fromDate: isoDateSchema.optional(),
       toDate: isoDateSchema.optional(),
       limit: z.number().int().positive().max(500).default(100),

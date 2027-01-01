@@ -1,3 +1,4 @@
+import { mapTransactionHistoryItem } from "./transactionHistoryItem.js";
 import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import { capitalReductionAsOfDate, capitalReductionInput, loadCapitalReductionValuations, registeredCapitalReductionValuationKey } from "./capitalReductionValuation.js";
 import { selectCapitalReductionAction, selectRegisteredCapitalReductionAnnouncement } from "./capitalReductionReporting.js";
@@ -26,7 +27,6 @@ import {
   type HoldingActivityPositionActionPageDto,
   type MarketCode,
   type TickerDetailsDto,
-  type TransactionHistoryItemDto,
 } from "@vakwen/shared-types";
 import type { PersistedTickerFundamentalsRecord, Persistence } from "../persistence/types.js";
 import { routeError } from "../lib/routeError.js";
@@ -45,7 +45,6 @@ import {
   isRegularSessionMarketCode,
   type RegularSessionClock,
 } from "./market-data/marketRegularSession.js";
-import { resolveAccountDisplayName } from "./mcpAccountHelpers.js";
 import { listHoldings } from "./portfolio.js";
 import { createRealizedPnlBreakdownResolver } from "./realizedPnlBreakdown.js";
 import type { DividendEvent, Store, Transaction } from "../types/store.js";
@@ -54,6 +53,7 @@ type TickerChartRange = "1M" | "3M" | "YTD" | "1Y" | "3Y" | "5Y" | "ALL";
 type TickerChartSelection = TickerChartRange | "CUSTOM";
 
 interface BuildTickerDetailsInput {
+  includePrivateNote?: boolean;
   persistence: Pick<Persistence, "getDailyBarsForTickerMarket" | "getLatestBarDatesByTickerMarket" | "getLatestBarsByTickerMarket" | "getLatestBars" | "getLatestIntradayOverlays" | "getInstrument" | "getFxRate" | "listHoldingSnapshots">;
   store: Store;
   userId: string;
@@ -362,7 +362,7 @@ export async function buildTickerDetails(
       points: chart.points,
     },
     unrealizedPnlHistory,
-    transactions: filteredTransactions.map((trade) => mapTransactionHistoryItem(trade, accountById, buildRealizedPnlBreakdown)),
+    transactions: filteredTransactions.map((trade) => mapTransactionHistoryItem(trade, accountById, buildRealizedPnlBreakdown, input.includePrivateNote === true)),
     dividends: {
       upcomingCount: upcomingDividendPage.total,
       nextPaymentDate: minNullableDate(allUpcomingDividends.map((dividend) => dividend.paymentDate)),
@@ -1480,46 +1480,6 @@ function buildFundamentalsRefresh(
     lastAttemptedAt: record.lastAttemptedAt,
     lastError: record.lastError,
     status,
-  };
-}
-
-function mapTransactionHistoryItem(
-  trade: Transaction,
-  accountById: ReadonlyMap<string, { id: string; name: string }>,
-  buildRealizedPnlBreakdown: (trade: Transaction) => TransactionHistoryItemDto["realizedPnlBreakdown"],
-): TransactionHistoryItemDto {
-  const grossTradeValueAmount = roundToDecimal(trade.quantity * trade.unitPrice, 2);
-  const settlementAmount = trade.type === "BUY"
-    ? roundToDecimal(grossTradeValueAmount + trade.commissionAmount + trade.taxAmount, 2)
-    : roundToDecimal(grossTradeValueAmount - trade.commissionAmount - trade.taxAmount, 2);
-  return {
-    id: trade.id,
-    accountId: trade.accountId,
-    accountName: resolveAccountDisplayName(accountById, trade.accountId),
-    ticker: trade.ticker,
-    marketCode: trade.marketCode,
-    instrumentType: trade.instrumentType,
-    type: trade.type,
-    quantity: trade.quantity,
-    unitPrice: trade.unitPrice,
-    priceCurrency: trade.priceCurrency,
-    tradeDate: trade.tradeDate,
-    tradeTimestamp: trade.tradeTimestamp ?? null,
-    bookingSequence: trade.bookingSequence ?? null,
-    grossTradeValueAmount,
-    commissionAmount: trade.commissionAmount,
-    taxAmount: trade.taxAmount,
-    settlementAmount,
-    settlementAvailable: true,
-    bookedCostAmount: trade.type === "BUY" ? settlementAmount : null,
-    isDayTrade: trade.isDayTrade,
-    realizedPnlAmount: trade.realizedPnlAmount ?? null,
-    realizedPnlCurrency: trade.realizedPnlCurrency ?? null,
-    realizedPnlBreakdown: buildRealizedPnlBreakdown(trade),
-    feeProfileId: trade.feeSnapshot.id,
-    feeProfileName: trade.feeSnapshot.name,
-    bookedAt: trade.bookedAt ?? null,
-    feesSource: trade.feesSource ?? "CALCULATED",
   };
 }
 

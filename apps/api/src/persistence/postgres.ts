@@ -956,6 +956,8 @@ function mapAiTransactionDraftRowRow(row: {
   trade_date: string | null;
   trade_timestamp: string | null;
   booking_sequence: number | null;
+  settlement_date: string | null;
+  purchase_method: AiTransactionDraftRowRecord["purchaseMethod"];
   is_day_trade: boolean | null;
   commission_amount: string | number | null;
   tax_amount: string | number | null;
@@ -991,6 +993,8 @@ function mapAiTransactionDraftRowRow(row: {
     tradeDate: row.trade_date,
     tradeTimestamp: row.trade_timestamp === null ? null : normalizeDateTime(row.trade_timestamp),
     bookingSequence: row.booking_sequence === null ? null : Number(row.booking_sequence),
+    settlementDate: row.settlement_date,
+    purchaseMethod: row.purchase_method,
     isDayTrade: row.is_day_trade,
     commissionAmount: row.commission_amount === null ? null : Number(row.commission_amount),
     taxAmount: row.tax_amount === null ? null : Number(row.tax_amount),
@@ -4760,6 +4764,8 @@ export class PostgresPersistence implements Persistence {
       trade_date: string | null;
       trade_timestamp: string | null;
       booking_sequence: number | null;
+      settlement_date: string | null;
+      purchase_method: AiTransactionDraftRowRecord["purchaseMethod"];
       is_day_trade: boolean | null;
       commission_amount: string | number | null;
       tax_amount: string | number | null;
@@ -4810,12 +4816,12 @@ export class PostgresPersistence implements Persistence {
          confirmed_at,
          confirmed_by_user_id,
          created_at,
-         updated_at
+         updated_at, settlement_date, purchase_method
        ) VALUES (
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
          $11, $12, $13, $14, $15::date, $16::timestamptz, $17, $18, $19, $20,
          $21, $22, $23, $24, $25::jsonb, $26::jsonb, $27::jsonb, $28, $29,
-         $30::timestamptz, $31, COALESCE($32::timestamptz, NOW()), $33::timestamptz
+         $30::timestamptz, $31, COALESCE($32::timestamptz, NOW()), $33::timestamptz, $35::date, $36
        )
        ON CONFLICT (id) DO UPDATE SET
          batch_id = EXCLUDED.batch_id,
@@ -4834,6 +4840,8 @@ export class PostgresPersistence implements Persistence {
          trade_date = EXCLUDED.trade_date,
          trade_timestamp = EXCLUDED.trade_timestamp,
          booking_sequence = EXCLUDED.booking_sequence,
+         settlement_date = EXCLUDED.settlement_date,
+         purchase_method = EXCLUDED.purchase_method,
          is_day_trade = EXCLUDED.is_day_trade,
          commission_amount = EXCLUDED.commission_amount,
          tax_amount = EXCLUDED.tax_amount,
@@ -4867,7 +4875,7 @@ export class PostgresPersistence implements Persistence {
                  trade_date::text AS trade_date,
                  trade_timestamp::text AS trade_timestamp,
                  booking_sequence,
-                 is_day_trade,
+                 settlement_date::text, purchase_method, is_day_trade,
                  commission_amount,
                  tax_amount,
                  fees_source,
@@ -4918,6 +4926,8 @@ export class PostgresPersistence implements Persistence {
         input.createdAt ?? null,
         input.updatedAt ?? new Date().toISOString(),
         input.expectedVersion ?? null,
+        input.settlementDate ?? null,
+        input.purchaseMethod ?? null,
       ],
     );
     return result.rows[0] ? mapAiTransactionDraftRowRow(result.rows[0]) : null;
@@ -4942,6 +4952,8 @@ export class PostgresPersistence implements Persistence {
       trade_date: string | null;
       trade_timestamp: string | null;
       booking_sequence: number | null;
+      settlement_date: string | null;
+      purchase_method: AiTransactionDraftRowRecord["purchaseMethod"];
       is_day_trade: boolean | null;
       commission_amount: string | number | null;
       tax_amount: string | number | null;
@@ -4976,7 +4988,7 @@ export class PostgresPersistence implements Persistence {
               trade_date::text AS trade_date,
               trade_timestamp::text AS trade_timestamp,
               booking_sequence,
-              is_day_trade,
+              settlement_date::text, purchase_method, is_day_trade,
               commission_amount,
               tax_amount,
               fees_source,
@@ -5194,6 +5206,8 @@ export class PostgresPersistence implements Persistence {
           trade_date: string | null;
           trade_timestamp: string | null;
           booking_sequence: number | null;
+          settlement_date: string | null;
+          purchase_method: AiTransactionDraftRowRecord["purchaseMethod"];
           is_day_trade: boolean | null;
           commission_amount: string | number | null;
           tax_amount: string | number | null;
@@ -5240,7 +5254,7 @@ export class PostgresPersistence implements Persistence {
                      trade_date::text AS trade_date,
                      trade_timestamp::text AS trade_timestamp,
                      booking_sequence,
-                     is_day_trade,
+                     settlement_date::text, purchase_method, is_day_trade,
                      commission_amount,
                      tax_amount,
                      fees_source,
@@ -6459,7 +6473,7 @@ export class PostgresPersistence implements Persistence {
         : Promise.resolve({ rows: [] }),
       accountIds.length
         ? this.pool.query(
-            `SELECT id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence
+            `SELECT id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost
              FROM lots
              WHERE account_id = ANY($1)
              ORDER BY opened_at, opened_sequence, id`,
@@ -6559,6 +6573,7 @@ export class PostgresPersistence implements Persistence {
             accountId: row.account_id,
             ticker: row.ticker,
             openQuantity: row.open_quantity,
+            ...(row.preserve_subcent_cost && { preserveSubcentCost: true }),
             totalCostAmount: Number(row.total_cost_amount),
             costCurrency: row.cost_currency,
             openedAt: normalizeDate(row.opened_at),
@@ -6622,7 +6637,7 @@ export class PostgresPersistence implements Persistence {
                 trade_event.market_code, trade_event.instrument_type, trade_event.trade_type, trade_event.quantity,
                 trade_event.unit_price, trade_event.price_currency, trade_event.trade_date,
                 trade_event.trade_timestamp::text AS trade_timestamp, trade_event.booking_sequence, trade_event.commission_amount,
-                trade_event.tax_amount, trade_event.is_day_trade, trade_event.fee_policy_snapshot_id, trade_event.source,
+                trade_event.tax_amount, trade_event.broker_gross_amount, trade_event.transaction_note, trade_event.settlement_date::text, trade_event.purchase_method, trade_event.is_day_trade, trade_event.fee_policy_snapshot_id, trade_event.source,
                 trade_event.source_reference, trade_event.booked_at::text AS booked_at, trade_event.reversal_of_trade_event_id,
                 trade_event.fees_source,
                 snapshot.profile_id_at_booking, snapshot.profile_name_at_booking, snapshot.board_commission_rate,
@@ -6695,7 +6710,7 @@ export class PostgresPersistence implements Persistence {
         : Promise.resolve({ rows: [] }),
       accountIds.length
         ? this.pool.query(
-            `SELECT id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence
+            `SELECT id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost
              FROM lots
              WHERE account_id = ANY($1)
              ORDER BY opened_at, opened_sequence, id`,
@@ -6854,6 +6869,7 @@ export class PostgresPersistence implements Persistence {
       bookingSequence: row.booking_sequence,
       commissionAmount: Number(row.commission_amount),
       taxAmount: Number(row.tax_amount),
+      ...mapTradeContext(row),
       isDayTrade: row.is_day_trade,
       feeSnapshot: hydrateTradeFeeSnapshot(
         row,
@@ -7008,6 +7024,7 @@ export class PostgresPersistence implements Persistence {
             accountId: row.account_id,
             ticker: row.ticker,
             openQuantity: row.open_quantity,
+            ...(row.preserve_subcent_cost && { preserveSubcentCost: true }),
             totalCostAmount: Number(row.total_cost_amount),
             costCurrency: row.cost_currency,
             openedAt: normalizeDate(row.opened_at),
@@ -7283,7 +7300,7 @@ export class PostgresPersistence implements Persistence {
                 trade_event.market_code, trade_event.instrument_type, trade_event.trade_type, trade_event.quantity,
                 trade_event.unit_price, trade_event.price_currency, trade_event.trade_date,
                 trade_event.trade_timestamp::text AS trade_timestamp, trade_event.booking_sequence, trade_event.commission_amount,
-                trade_event.tax_amount, trade_event.is_day_trade, trade_event.fee_policy_snapshot_id, trade_event.source,
+                trade_event.tax_amount, trade_event.broker_gross_amount, trade_event.transaction_note, trade_event.settlement_date::text, trade_event.purchase_method, trade_event.is_day_trade, trade_event.fee_policy_snapshot_id, trade_event.source,
                 trade_event.source_reference, trade_event.booked_at::text AS booked_at, trade_event.reversal_of_trade_event_id,
                 trade_event.fees_source,
                 snapshot.profile_id_at_booking, snapshot.profile_name_at_booking, snapshot.board_commission_rate,
@@ -7386,7 +7403,7 @@ export class PostgresPersistence implements Persistence {
         : Promise.resolve({ rows: [] }),
       accountIds.length
         ? client.query(
-            `SELECT id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence
+            `SELECT id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost
              FROM lots
              WHERE account_id = ANY($1)
              ORDER BY opened_at, opened_sequence, id`,
@@ -7513,6 +7530,7 @@ export class PostgresPersistence implements Persistence {
       bookingSequence: row.booking_sequence,
       commissionAmount: Number(row.commission_amount),
       taxAmount: Number(row.tax_amount),
+      ...mapTradeContext(row),
       isDayTrade: row.is_day_trade,
       feeSnapshot: hydrateTradeFeeSnapshot(
         row,
@@ -7690,6 +7708,7 @@ export class PostgresPersistence implements Persistence {
             accountId: row.account_id,
             ticker: row.ticker,
             openQuantity: row.open_quantity,
+            ...(row.preserve_subcent_cost && { preserveSubcentCost: true }),
             totalCostAmount: Number(row.total_cost_amount),
             costCurrency: row.cost_currency,
             openedAt: normalizeDate(row.opened_at),
@@ -8910,12 +8929,12 @@ export class PostgresPersistence implements Persistence {
     const tradeParams = scope ? [userId, scope.accountId, scope.ticker, scope.marketCode ?? null] : [userId];
     const tradesResult = await this.pool.query<{
       id: string; account_id: string; ticker: string; trade_type: string;
-      quantity: string; unit_price: string; trade_date: string;
+      quantity: string; unit_price: string; broker_gross_amount: string | null; trade_date: string;
       trade_timestamp: string | null; booking_sequence: number | null;
       commission_amount: string; tax_amount: string;
       price_currency: string; market_code: string;
     }>(
-      `SELECT id, account_id, ticker, trade_type, quantity, unit_price, trade_date::text,
+      `SELECT id, account_id, ticker, trade_type, quantity, unit_price, broker_gross_amount, trade_date::text,
               trade_timestamp::text, booking_sequence, commission_amount, tax_amount,
               price_currency, market_code
        FROM trade_events
@@ -8999,6 +9018,7 @@ export class PostgresPersistence implements Persistence {
         type: row.trade_type as "BUY" | "SELL",
         quantity: Number(row.quantity),
         unitPrice: Number(row.unit_price),
+        brokerGrossAmount: row.broker_gross_amount == null ? undefined : Number(row.broker_gross_amount),
         tradeDate: row.trade_date,
         tradeTimestamp: row.trade_timestamp ? normalizeDateTime(row.trade_timestamp) : undefined,
         bookingSequence: row.booking_sequence ?? undefined,
@@ -10872,12 +10892,12 @@ export class PostgresPersistence implements Persistence {
            id, user_id, account_id, ticker, market_code, instrument_type, trade_type,
            quantity, unit_price, price_currency, trade_date, trade_timestamp, booking_sequence, commission_amount,
            tax_amount, is_day_trade, fee_policy_snapshot_id, source, source_reference, booked_at,
-           reversal_of_trade_event_id, fees_source
+           reversal_of_trade_event_id, fees_source, broker_gross_amount, transaction_note, settlement_date, purchase_method
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7,
            $8, $9, $10, $11, $12, $13, $14,
            $15, $16, $17, $18, $19, $20,
-           $21, $22
+           $21, $22, $23, $24, $25, $26
          )`,
         [
           trade.id,
@@ -10903,6 +10923,10 @@ export class PostgresPersistence implements Persistence {
           accountingTimestampParameter(trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
           trade.reversalOfTradeEventId ?? null,
           trade.feesSource ?? "CALCULATED",
+          trade.brokerGrossAmount ?? null,
+          trade.note ?? null,
+          trade.settlementDate ?? null,
+          trade.purchaseMethod ?? null,
         ],
       );
 
@@ -10979,9 +11003,9 @@ export class PostgresPersistence implements Persistence {
       );
         for (const lot of nextLots) {
           await client.query(
-            `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1],
+            `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1, lot.preserveSubcentCost ?? false],
         );
       }
 
@@ -11026,12 +11050,12 @@ export class PostgresPersistence implements Persistence {
          id, user_id, account_id, ticker, market_code, instrument_type, trade_type,
          quantity, unit_price, price_currency, trade_date, trade_timestamp, booking_sequence, commission_amount,
          tax_amount, is_day_trade, fee_policy_snapshot_id, source, source_reference, booked_at,
-         reversal_of_trade_event_id, fees_source
+         reversal_of_trade_event_id, fees_source, broker_gross_amount, transaction_note, settlement_date, purchase_method
        ) VALUES (
          $1, $2, $3, $4, $5, $6, $7,
          $8, $9, $10, $11, $12, $13, $14,
          $15, $16, $17, $18, $19, $20,
-         $21, $22
+         $21, $22, $23, $24, $25, $26
        )`,
       [
         trade.id,
@@ -11057,6 +11081,10 @@ export class PostgresPersistence implements Persistence {
         accountingTimestampParameter(trade.bookedAt ?? new Date(`${trade.tradeDate}T00:00:00.000Z`).toISOString()),
         trade.reversalOfTradeEventId ?? null,
         trade.feesSource ?? "CALCULATED",
+        trade.brokerGrossAmount ?? null,
+        trade.note ?? null,
+        trade.settlementDate ?? null,
+        trade.purchaseMethod ?? null,
       ],
     );
 
@@ -11133,8 +11161,8 @@ export class PostgresPersistence implements Persistence {
     );
     for (const lot of nextLots) {
       await client.query(
-        `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
         [
           lot.id,
           lot.accountId,
@@ -11144,6 +11172,7 @@ export class PostgresPersistence implements Persistence {
           lot.costCurrency,
           lot.openedAt,
           lot.openedSequence ?? 1,
+          lot.preserveSubcentCost ?? false,
         ],
       );
     }
@@ -11237,9 +11266,9 @@ export class PostgresPersistence implements Persistence {
     for (const lot of accounting.projections.lots) {
       if (lot.accountId !== input.accountId || lot.ticker !== input.ticker) continue;
       await client.query(
-        `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1],
+        `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1, lot.preserveSubcentCost ?? false],
       );
     }
     for (const allocation of accounting.projections.lotAllocations) {
@@ -11706,9 +11735,9 @@ export class PostgresPersistence implements Persistence {
       );
       for (const lot of nextLots) {
         await client.query(
-          `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1],
+          `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1, lot.preserveSubcentCost ?? false],
         );
       }
 
@@ -12341,9 +12370,9 @@ export class PostgresPersistence implements Persistence {
       );
       for (const lot of input.lots) {
         await client.query(
-          `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1],
+          `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1, lot.preserveSubcentCost ?? false],
         );
       }
 
@@ -12755,7 +12784,7 @@ export class PostgresPersistence implements Persistence {
                     trade.instrument_type, trade.trade_type, trade.quantity, trade.unit_price,
                     trade.price_currency, trade.trade_date, trade.trade_timestamp::text AS trade_timestamp,
                     trade.booking_sequence, trade.commission_amount, trade.tax_amount,
-                    trade.is_day_trade, trade.source, trade.source_reference, trade.booked_at::text AS booked_at,
+                    trade.broker_gross_amount, trade.transaction_note, trade.settlement_date::text, trade.purchase_method, trade.is_day_trade, trade.source, trade.source_reference, trade.booked_at::text AS booked_at,
                     trade.reversal_of_trade_event_id, trade.fees_source
              FROM trade_events AS trade
              JOIN accounts AS account
@@ -12942,6 +12971,7 @@ export class PostgresPersistence implements Persistence {
         bookingSequence: row.booking_sequence == null ? undefined : Number(row.booking_sequence),
         commissionAmount: Number(row.commission_amount),
         taxAmount: Number(row.tax_amount),
+        ...mapTradeContext(row),
         isDayTrade: Boolean(row.is_day_trade),
         feeSnapshot: createDefaultFeeProfile(
           String(row.account_id),
@@ -17027,12 +17057,12 @@ export class PostgresPersistence implements Persistence {
            id, user_id, account_id, ticker, market_code, instrument_type, trade_type,
            quantity, unit_price, price_currency, trade_date, trade_timestamp, booking_sequence, commission_amount,
            tax_amount, is_day_trade, fee_policy_snapshot_id, source, source_reference, booked_at,
-           reversal_of_trade_event_id, fees_source
+           reversal_of_trade_event_id, fees_source, broker_gross_amount, transaction_note, settlement_date, purchase_method
          ) VALUES (
            $1, $2, $3, $4, $5, $6, $7,
            $8, $9, $10, $11, $12, $13, $14,
            $15, $16, $17, $18, $19, $20,
-           $21, $22
+           $21, $22, $23, $24, $25, $26
          )`,
         [
           tx.id,
@@ -17058,6 +17088,10 @@ export class PostgresPersistence implements Persistence {
           accountingTimestampParameter(tx.bookedAt ?? new Date(`${tx.tradeDate}T00:00:00.000Z`).toISOString()),
           tx.reversalOfTradeEventId ?? null,
           tx.feesSource ?? "CALCULATED",
+          tx.brokerGrossAmount ?? null,
+          tx.note ?? null,
+          tx.settlementDate ?? null,
+          tx.purchaseMethod ?? null,
         ],
       );
     }
@@ -17150,9 +17184,9 @@ export class PostgresPersistence implements Persistence {
       for (const lot of accounting.projections.lots) {
         if (!accountIdSet.has(lot.accountId)) continue;
         await client.query(
-          `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1],
+          `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1, lot.preserveSubcentCost ?? false],
         );
       }
 
@@ -17215,7 +17249,7 @@ export class PostgresPersistence implements Persistence {
               te.market_code, te.instrument_type, te.trade_type, te.quantity,
               te.unit_price, te.price_currency, te.trade_date,
               te.trade_timestamp::text AS trade_timestamp, te.booking_sequence, te.commission_amount,
-              te.tax_amount, te.is_day_trade, te.fee_policy_snapshot_id, te.source,
+              te.tax_amount, te.broker_gross_amount, te.transaction_note, te.settlement_date::text, te.purchase_method, te.is_day_trade, te.fee_policy_snapshot_id, te.source,
               te.source_reference, te.booked_at::text AS booked_at, te.reversal_of_trade_event_id, te.fees_source,
               s.profile_id_at_booking, s.profile_name_at_booking, s.board_commission_rate,
               s.commission_discount_percent, s.minimum_commission_amount,
@@ -17414,7 +17448,7 @@ export class PostgresPersistence implements Persistence {
               te.market_code, te.instrument_type, te.trade_type, te.quantity,
               te.unit_price, te.price_currency, te.trade_date,
               te.trade_timestamp::text AS trade_timestamp, te.booking_sequence, te.commission_amount,
-              te.tax_amount, te.is_day_trade, te.fee_policy_snapshot_id, te.source,
+              te.tax_amount, te.broker_gross_amount, te.transaction_note, te.settlement_date::text, te.purchase_method, te.is_day_trade, te.fee_policy_snapshot_id, te.source,
               te.source_reference, te.booked_at::text AS booked_at, te.reversal_of_trade_event_id, te.fees_source,
               s.profile_id_at_booking, s.profile_name_at_booking, s.board_commission_rate,
               s.commission_discount_percent, s.minimum_commission_amount,
@@ -17630,13 +17664,14 @@ export class PostgresPersistence implements Persistence {
   async bulkUpsertLots(_userId: string, lots: Lot[]): Promise<void> {
     for (const lot of lots) {
       await this.pool.query(
-        `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        `INSERT INTO lots (id, account_id, ticker, open_quantity, total_cost_amount, cost_currency, opened_at, opened_sequence, preserve_subcent_cost)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (id) DO UPDATE SET
            open_quantity = EXCLUDED.open_quantity,
            total_cost_amount = EXCLUDED.total_cost_amount,
+           preserve_subcent_cost = EXCLUDED.preserve_subcent_cost,
            cost_currency = EXCLUDED.cost_currency`,
-        [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1],
+        [lot.id, lot.accountId, lot.ticker, lot.openQuantity, lot.totalCostAmount, lot.costCurrency, lot.openedAt, lot.openedSequence ?? 1, lot.preserveSubcentCost ?? false],
       );
     }
   }
@@ -24869,6 +24904,15 @@ function validateAccountingMarketDataCrossReferences(accounting: AccountingStore
   }
 }
 
+function mapTradeContext(row: Record<string, unknown>) {
+  return {
+    ...(row.broker_gross_amount != null && { brokerGrossAmount: Number(row.broker_gross_amount) }),
+    ...(row.transaction_note != null && { note: String(row.transaction_note) }),
+    ...(row.settlement_date != null && { settlementDate: String(row.settlement_date) }),
+    ...(row.purchase_method != null && { purchaseMethod: row.purchase_method as BookedTradeEvent["purchaseMethod"] }),
+  };
+}
+
 function mapTradeEventRow(row: Record<string, unknown>, taxRuleRows: Record<string, unknown>[]): BookedTradeEvent {
   return {
     id: String(row.id),
@@ -24888,6 +24932,7 @@ function mapTradeEventRow(row: Record<string, unknown>, taxRuleRows: Record<stri
     bookingSequence: Number(row.booking_sequence),
     commissionAmount: Number(row.commission_amount),
     taxAmount: Number(row.tax_amount),
+    ...mapTradeContext(row),
     isDayTrade: Boolean(row.is_day_trade),
     feeSnapshot: hydrateTradeFeeSnapshot(row, taxRuleRows),
     source: String(row.source),
@@ -25231,7 +25276,7 @@ async function insertTradeFeePolicySnapshot(
   }
 
   const calculatedTaxComponents = calculateAppliedTaxComponents(feeSnapshot, {
-    tradeValueAmount: roundToDecimal(trade.quantity * trade.unitPrice, 2),
+    tradeValueAmount: trade.brokerGrossAmount ?? roundToDecimal(trade.quantity * trade.unitPrice, 2),
     instrumentType: trade.instrumentType,
     isDayTrade: trade.isDayTrade,
     // KZO-169: marketCode is required on BookedTradeEvent.

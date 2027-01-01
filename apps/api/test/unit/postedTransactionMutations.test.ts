@@ -13,7 +13,7 @@ import {
 import { createTransaction } from "../../src/services/portfolio.js";
 import { createDividendEvent } from "../../src/services/dividends.js";
 
-async function seedTrade(persistence: MemoryPersistence, userId = "user-1"): Promise<string> {
+async function seedTrade(persistence: MemoryPersistence, userId = "user-1", brokerGrossAmount?: number): Promise<string> {
   const store = await persistence.loadStore(userId);
   createTransaction(store, userId, {
     id: "trade-1",
@@ -22,6 +22,7 @@ async function seedTrade(persistence: MemoryPersistence, userId = "user-1"): Pro
     marketCode: "TW",
     quantity: 10,
     unitPrice: 100,
+    brokerGrossAmount,
     priceCurrency: "TWD",
     tradeDate: "2026-01-02",
     commissionAmount: 0,
@@ -75,6 +76,19 @@ async function seedConfirmedDraftRow(persistence: MemoryPersistence, tradeId: st
 }
 
 describe("posted transaction mutation service", () => {
+  it("broker gross: update commission → preview preserves source cost and exact debit", async () => {
+    const persistence = new MemoryPersistence();
+    const transactionId = await seedTrade(persistence, "user-1", 999.9);
+    const preview = await previewPostedTransactionUpdateBatch(persistence, {
+      ownerUserId: "user-1", actorUserId: "user-1", reason: "Correct commission",
+      appBaseUrl: "http://localhost", items: [{ transactionId, patch: { commissionAmount: 1.2345 } }],
+    });
+    expect(preview.page.items[0]?.after).toMatchObject({
+      grossTradeValueAmount: 999.9, bookedCostAmount: 1001.1345, settlementAmount: 1001.1345,
+    });
+    expect(preview.summary).toMatchObject({ cashDelta: -1.2345, costBasisDelta: 1.2345 });
+  });
+
   it("reports signed holding and cash effects for BUY updates and SELL deletions", async () => {
     const persistence = new MemoryPersistence();
     const buyId = await seedTrade(persistence);
@@ -288,6 +302,15 @@ describe("posted transaction mutation service", () => {
         confirmationDigest: preview.confirmationDigest,
       },
     })).rejects.toMatchObject({ code: "posted_transaction_mutation_inventory_conflict" });
+  });
+
+  it("broker gross: change BUY to SELL → reject incompatible purchase facts", async () => {
+    const persistence = new MemoryPersistence();
+    const transactionId = await seedTrade(persistence, "user-1", 999);
+    await expect(previewPostedTransactionUpdateBatch(persistence, {
+      ownerUserId: "user-1", actorUserId: "user-1", reason: "Correct side",
+      appBaseUrl: "http://localhost", items: [{ transactionId, patch: { side: "SELL" } }],
+    })).rejects.toMatchObject({ code: "incompatible_purchase_facts" });
   });
 
   it("returns a blocked preview when changing a lone BUY into a SELL", async () => {

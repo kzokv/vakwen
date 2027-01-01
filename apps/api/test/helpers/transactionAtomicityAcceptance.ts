@@ -8,7 +8,8 @@ import {
   dispatchPostedTransactionMutationRebuild,
   previewPostedTransactionUpdateBatch,
 } from "../../src/services/postedTransactionMutations.js";
-import { scheduleReplayWithRetry } from "../../src/services/replayPositionHistory.js";
+import { createTransaction } from "../../src/services/portfolio.js";
+import { replayPositionHistory, scheduleReplayWithRetry } from "../../src/services/replayPositionHistory.js";
 import type { TransactionType } from "./fixtures.js";
 import {
   dividendPostingPayload,
@@ -963,4 +964,49 @@ export async function verifyPostedMutationRebuildQueuesNewerWriter(app: TestApp)
     await replay.drain();
   }
   await assertFinalState?.();
+}
+
+export async function verifyBrokerGrossReplay(app: TestApp) {
+  await app.persistence.upsertInstruments("user-1", [{ ticker, type: "STOCK", marketCode: "TW", name: "Synthetic purchase" }]);
+  const persistence = app.persistence;
+  const store = await persistence.loadStore("user-1");
+  const accountId = store.accounts[0]!.id;
+  const trade = transactionPayload({ accountId, ticker, quantity: 37, unitPrice: 27.05, commissionAmount: 1, taxAmount: 0 });
+  const legacy = createTransaction(store, store.userId, { ...trade, id: randomUUID() });
+  const buy = createTransaction(store, store.userId, {
+    ...trade, id: randomUUID(), tradeDate: "2026-01-02", brokerGrossAmount: 1000,
+    note: "Recurring buy", purchaseMethod: "RECURRING", settlementDate: "2026-01-04",
+  });
+  expect(store.accounting.projections.lots.filter(lot => lot.ticker === ticker)
+    .reduce((sum, lot) => sum + lot.totalCostAmount, 0)).toBe(2002.85);
+  await persistence.saveAccountingStore(store.userId, store.accounting);
+  await replayPositionHistory(persistence, store.userId, accountId, ticker, { marketCode: "TW" });
+  const reloaded = await persistence.loadStore(store.userId);
+  expect(reloaded.accounting.facts.tradeEvents.find(row => row.id === buy.id)).toMatchObject({
+    unitPrice: 27.05, brokerGrossAmount: 1000, commissionAmount: 1,
+    note: "Recurring buy", purchaseMethod: "RECURRING", settlementDate: "2026-01-04",
+  });
+  const debits = (id: string) => reloaded.accounting.facts.cashLedgerEntries
+    .filter(row => row.relatedTradeEventId === id).map(row => row.amount);
+  expect(debits(legacy.id)).toEqual([-1001.85]);
+  expect(debits(buy.id)).toEqual([-1001]);
+  createTransaction(reloaded, store.userId, {
+    ...trade, id: randomUUID(), type: "SELL", tradeDate: "2026-01-05", quantity: 74, unitPrice: 30,
+  });
+  await persistence.saveAccountingStore(store.userId, reloaded.accounting);
+  const replay = await replayPositionHistory(persistence, store.userId, accountId, ticker, { marketCode: "TW" });
+  expect(replay.updatedHoldings).toMatchObject({ openQuantity: 0, totalRealizedPnl: 216.15 });
+
+  const flat = await persistence.loadStore(store.userId);
+  createTransaction(flat, store.userId, {
+    ...trade, id: randomUUID(), tradeDate: "2026-01-06", quantity: 2, unitPrice: 10,
+    brokerGrossAmount: 20, commissionAmount: 0.0042,
+  });
+  await persistence.saveAccountingStore(store.userId, flat.accounting);
+  const reopened = await persistence.loadStore(store.userId);
+  createTransaction(reopened, store.userId, {
+    ...trade, id: randomUUID(), type: "SELL", tradeDate: "2026-01-07", quantity: 1, unitPrice: 11,
+  });
+  expect(reopened.accounting.projections.holdings.find(holding => holding.ticker === ticker))
+    .toMatchObject({ quantity: 1, costBasisAmount: 10.0021 });
 }

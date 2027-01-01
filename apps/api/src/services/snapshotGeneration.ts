@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { applyBuyToLots, allocateSellLots, roundToDecimal, type Lot } from "@vakwen/domain";
+import { applyBuyToLots, allocateSellLots, lotCostPrecision, purchaseLotAmounts, roundToDecimal, type Lot } from "@vakwen/domain";
 import { capitalReductionInput, capitalReductionSuspensionEvidenceMatches, capitalReductionValuation, registeredCapitalReductionValuation, selectCapitalReductionValuationAction } from "./capitalReductionValuation.js";
 import { applyPositionActionToLots, buildReplayLotsBeforeBoundary, compareReplayEntries } from "./replayPositionHistory.js";
 import { getCapitalReductionApplicability } from "./capitalReductionApplicability.js";
@@ -215,7 +215,7 @@ export function walkPositionHistory(params: WalkerParams): HoldingSnapshot[] {
       else {
         const trade = entry.trade;
         if (trade.type === "BUY") lots = applyBuyToLots(lots, { id: `lot-${trade.id}`, accountId, ticker, openQuantity: trade.quantity,
-          totalCostAmount: roundToDecimal(trade.quantity * trade.unitPrice, 2) + trade.commissionAmount + trade.taxAmount,
+          ...purchaseLotAmounts(trade),
           costCurrency: trade.priceCurrency, openedAt: trade.tradeDate, openedSequence: trade.bookingSequence ?? 1 }).updatedLots;
         else {
           const allocation = allocateSellLots(lots.filter((lot) => lot.openQuantity > 0), trade.quantity);
@@ -226,7 +226,7 @@ export function walkPositionHistory(params: WalkerParams): HoldingSnapshot[] {
       streamIndex++;
     }
     quantity = lots.reduce((sum, lot) => sum + lot.openQuantity, 0);
-    costBasis = roundToDecimal(lots.reduce((sum, lot) => sum + lot.totalCostAmount, 0), 2);
+    costBasis = roundToDecimal(lots.reduce((sum, lot) => sum + lot.totalCostAmount, 0), lotCostPrecision(lots));
 
     // Accumulate dividends paid on or before this date.
     while (dividendIdx < dividends.length && dividends[dividendIdx].paymentDate <= date) {

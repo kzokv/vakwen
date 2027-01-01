@@ -159,6 +159,8 @@ async function createTrade(
     quantity: number;
     unitPrice: number;
     tradeDate: string;
+    note: string;
+    brokerGrossAmount: number;
     commissionAmount: number;
     taxAmount: number;
   }> = {},
@@ -174,6 +176,8 @@ async function createTrade(
       type: overrides.type ?? "BUY",
       quantity: overrides.quantity ?? 10,
       unitPrice: overrides.unitPrice ?? 100,
+      note: overrides.note,
+      brokerGrossAmount: overrides.brokerGrossAmount,
       tradeDate: overrides.tradeDate ?? "2026-01-05",
       commissionAmount: overrides.commissionAmount ?? 0,
       taxAmount: overrides.taxAmount ?? 0,
@@ -2865,6 +2869,132 @@ describe("mcp routes", () => {
     expect(call.statusCode).toBe(200);
     expect(call.body).toContain("Unrecognized key");
     expect(call.body).toContain("rawPayload");
+  });
+
+  it("MCP purchase: edit a recurring draft → preview and history keep settlement date and individual note", async () => {
+    const headers = {
+      authorization: `Bearer ${devToken({ userId: "user-1", scopes: ["portfolio:mcp_read", "transaction_draft:create", "transaction_draft:edit", "transaction:write"] })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const session = await initializeMcpSession(headers);
+    async function call<T>(tool: string, args: Record<string, unknown>) {
+      const response = await callMcpTool(headers, session, tool, args);
+      const { result } = parseMcpJson<{ result: { isError?: boolean; structuredContent: T } }>(response.body);
+      expect(result.isError, response.body).not.toBe(true);
+      return result.structuredContent;
+    }
+    await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
+    const created = await call<{ batch: { id: string } }>("create_transaction_draft_batch", {
+      note: "Batch note",
+      candidates: [{
+        rowNumber: 1, accountId: "acc-1", type: "BUY", ticker: "2330", quantity: 1, unitPrice: 100,
+        tradeDate: "2026-01-06", settlementDate: "2026-01-08", purchaseMethod: "RECURRING",
+        note: "Before edit", sourceSnippet: "Protected broker statement",
+      }],
+    });
+    const batchId = created.batch.id;
+    type Detail = { batch: { version: number }; rows: { id: string; version: number }[] };
+    const detail = await call<Detail>("get_transaction_draft_batch", { batchId });
+    const row = detail.rows[0]!;
+    await call("update_transaction_draft_rows", {
+      batchId,
+      rows: [{ rowId: row.id, expectedVersion: row.version, patch: { note: "January savings" } }],
+    });
+    const updated = await call<Detail>("get_transaction_draft_batch", { batchId });
+    const selection = { batchId, expectedBatchVersion: updated.batch.version, rowIds: [row.id] };
+    const preview = await call<{ rows: unknown[] }>("get_transaction_draft_posting_preview", selection);
+    expect(preview.rows[0]).toMatchObject({
+      tradeDate: "2026-01-06", settlementDate: "2026-01-08", purchaseMethod: "RECURRING", note: "January savings",
+    });
+    await call("post_transaction_draft_rows", {
+      ...selection, expectedRowVersions: [{ rowId: row.id, expectedVersion: updated.rows[0]!.version }],
+      idempotencyKey: "recurring-purchase",
+    });
+    const range = { fromDate: "2026-01-06", toDate: "2026-01-06" };
+    const history = await call<{ items: unknown[] }>("get_recent_transactions", { ...range, purchaseMethod: "RECURRING" });
+    expect(history.items).toMatchObject([{
+      tradeDate: "2026-01-06", settlementDate: "2026-01-08", purchaseMethod: "RECURRING", note: "January savings",
+    }]);
+    expect(JSON.stringify(history)).not.toMatch(/Protected broker statement|Batch note/);
+    const { userId } = await app.persistence.resolveOrCreateUser("google", "draft-reader", {
+      email: "draft-reader@example.com", name: "Draft reader",
+    });
+    const share = await app.persistence.createShareGrant({
+      ownerUserId: "user-1", granteeUserId: userId, auditInput: { actorUserId: "user-1", ipAddress: "127.0.0.1" },
+    });
+    await app.persistence.setShareCapabilities({
+      shareId: share.id, capabilities: ["portfolio:mcp_read"], grantedByUserId: "user-1",
+    });
+    for (const url of [`/ai/transaction-drafts/${batchId}`, "/ai/transaction-drafts"]) {
+      const shared = await app.inject({
+        method: "GET", url, headers: { "x-user-id": userId, "x-context-user-id": "user-1" },
+      });
+      expect(shared.statusCode).toBe(200);
+      expect(shared.body).not.toMatch(/January savings|Protected broker statement|Batch note/);
+    }
+    expect(await call("get_recent_transactions", { ...range, purchaseMethod: "UNKNOWN" })).toMatchObject({ total: 0 });
+  });
+
+  it("MCP purchase: read-only portfolio share → legacy purchase method is unknown and note stays private", async () => {
+    await createTrade(app, { note: "Private savings" });
+    const { userId } = await app.persistence.resolveOrCreateUser("google", "shared-history-reader", {
+      email: "shared-reader@example.com", name: "History reader",
+    });
+    const share = await app.persistence.createShareGrant({
+      ownerUserId: "user-1", granteeUserId: userId, auditInput: { actorUserId: "user-1", ipAddress: "127.0.0.1" },
+    });
+    await app.persistence.setShareCapabilities({
+      shareId: share.id, capabilities: ["portfolio:mcp_read"], grantedByUserId: "user-1",
+    });
+    const headers = {
+      authorization: `Bearer ${devToken({ userId, scopes: ["portfolio:mcp_read"] })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const session = await initializeMcpSession(headers);
+    const response = await callMcpTool(headers, session, "get_recent_transactions", {
+      portfolioContextUserId: "user-1", fromDate: "2026-01-01", toDate: "2026-01-31", purchaseMethod: "UNKNOWN",
+    });
+    expect(response.body).toContain('"purchaseMethod":"UNKNOWN"');
+    expect(response.body).not.toContain("Private savings");
+  });
+
+  it("MCP purchase: sale with purchase method → preflight blocks the conflicting method", async () => {
+    await createTrade(app);
+    const headers = {
+      authorization: `Bearer ${devToken({ userId: "user-1", scopes: ["transaction_draft:create"] })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const session = await initializeMcpSession(headers);
+    const response = await callMcpTool(headers, session, "preflight_transaction_draft_candidates", {
+      candidates: [{
+        rowNumber: 1, accountId: "acc-1", type: "SELL", ticker: "2330", quantity: 1, unitPrice: 100,
+        tradeDate: "2026-01-06", purchaseMethod: "RECURRING",
+      }],
+    });
+    expect(response.body).toContain("purchase_method_requires_buy");
+  });
+
+  it("MCP purchase: cash purchase and sale → history preserves broker gross, exact cost and distinct notes", async () => {
+    await createTrade(app, {
+      quantity: 37, unitPrice: 27.05, brokerGrossAmount: 1000, commissionAmount: 1.1234, note: "Initial buy",
+    });
+    await createTrade(app, { type: "SELL", tradeDate: "2026-01-06", note: "Partial sale" });
+    const headers = {
+      authorization: `Bearer ${devToken({ userId: "user-1", scopes: ["portfolio:mcp_read"] })}`,
+      accept: "application/json, text/event-stream",
+    };
+    const session = await initializeMcpSession(headers);
+    const response = await callMcpTool(headers, session, "get_recent_transactions", {
+      fromDate: "2026-01-01", toDate: "2026-01-31",
+    });
+    const { result } = parseMcpJson<{ result: { structuredContent: { items: unknown[] } } }>(response.body);
+    expect(result.structuredContent.items).toMatchObject([
+      { type: "SELL", purchaseMethod: null, note: "Partial sale", settlementAmount: 1000 },
+      {
+        type: "BUY", purchaseMethod: "UNKNOWN", note: "Initial buy", brokerGrossAmount: 1000,
+        grossTradeValueAmount: 1000, unitPrice: 27.05, bookedCostAmount: 1001.1234, settlementAmount: 1001.1234,
+      },
+    ]);
   });
 
   it("posts draft rows over MCP with compact results and ChatGPT component audit metadata", async () => {

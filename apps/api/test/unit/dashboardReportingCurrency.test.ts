@@ -2102,7 +2102,10 @@ describe("translatePerformancePoints (snapshot-backed branch)", () => {
     expect(out.points).toEqual([]);
   });
 
-  it("uses canonical lot allocations and realized amounts for dated FX replay", async () => {
+  it.each([
+    { unitPrice: 200, brokerGrossAmount: undefined },
+    { unitPrice: 200.85, brokerGrossAmount: 200 },
+  ])("dated FX replay: price $unitPrice, broker gross $brokerGrossAmount → use canonical cost and realized amounts", async ({ unitPrice, brokerGrossAmount }) => {
     const persistence = makeFakePersistence({
       fxRates: [
         { base: "USD", quote: "AUD", rate: 1.5, asOf: "2026-01-01" },
@@ -2166,7 +2169,8 @@ describe("translatePerformancePoints (snapshot-backed branch)", () => {
               marketCode: "US",
               type: "BUY",
               quantity: 1,
-              unitPrice: 200,
+              unitPrice,
+              brokerGrossAmount,
               priceCurrency: "USD",
               tradeDate: "2026-01-02",
               bookingSequence: 2,

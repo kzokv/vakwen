@@ -5665,7 +5665,7 @@ describePostgres("postgres migrations", () => {
     const invite = await persistence.createShareCoupledInvite({
       ownerUserId: "owner-kzo210",
       email: "grantee-kzo210@example.com",
-      expiresAt: "2026-12-31T00:00:00.000Z",
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
       issuedByUserId: "owner-kzo210",
     });
 

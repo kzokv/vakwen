@@ -117,7 +117,7 @@ test.describe("sharing delegated capabilities", () => {
     const reviewResponse = page.waitForResponse((response) =>
       response.request().method() === "GET"
       && response.url().includes("/portfolio/dividends/review"));
-    await dividendReview.actions.navigateToReview();
+    await dividendReview.actions.navigateToReviewForYear(2026);
     await appShell.assert.mxAssertEqual((await reviewResponse).status(), 200, "delegated review data loads");
     await dividendReview.actions.clickRow(posted.dividendLedgerEntryId);
     await page.getByText("You can review this dividend, but dividend write permission is required to make changes.").waitFor();
@@ -135,7 +135,7 @@ test.describe("sharing delegated capabilities", () => {
     await updateActiveShareCapabilities(shareId, testUser.userId, ["portfolio:mcp_read", "dividend:write"]);
     await page.reload({ waitUntil: "domcontentloaded" });
     await appShell.assert.appIsReady();
-    await dividendReview.actions.navigateToReview();
+    await dividendReview.actions.navigateToReviewForYear(2026);
     await dividendReview.actions.clickRow(posted.dividendLedgerEntryId);
     await page.getByTestId("dividend-received-cash").fill("109");
     const saveResponse = page.waitForResponse((response) =>

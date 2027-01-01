@@ -639,6 +639,7 @@ describe("mcp name-first delegation", () => {
         unitPrice: 100,
         priceCurrency: "TWD",
         tradeDate: "2026-02-03",
+        purchaseMethod: "ONE_TIME", settlementDate: "2026-02-05", note: "Old note",
       },
       {
         rowNumber: 2,
@@ -696,15 +697,26 @@ describe("mcp name-first delegation", () => {
     const updatePreview = await callMcpTool(headers, sessionId, "update_transaction_draft_rows_by_name", {
       portfolio,
       batchLabel,
-      rows: [{ rowNumber: 1, patch: { unitPrice: 102 } }],
+      rows: [{ rowNumber: 1, patch: { unitPrice: 102, purchaseMethod: "RECURRING", settlementDate: null, note: null } }],
     });
     const updatePreviewBody = parseMcpJson<{
       result: { structuredContent: { confirmationSummary: string; confirmationDigest: string } };
     }>(updatePreview.body);
+    expect(updatePreviewBody.result.structuredContent).toMatchObject({
+      rows: [{ rowNumber: 1, purchaseMethod: "RECURRING", settlementDate: null, note: null }],
+    });
+    const changed = await callMcpTool(headers, sessionId, "update_transaction_draft_rows_by_name", {
+      portfolio,
+      batchLabel,
+      rows: [{ rowNumber: 1, patch: { unitPrice: 102, purchaseMethod: "ONE_TIME", settlementDate: null, note: null } }],
+      confirmationSummary: updatePreviewBody.result.structuredContent.confirmationSummary,
+      confirmationDigest: updatePreviewBody.result.structuredContent.confirmationDigest,
+    });
+    expect(changed.body).toContain("confirmationSummary or confirmationDigest is stale");
     const updated = await callMcpTool(headers, sessionId, "update_transaction_draft_rows_by_name", {
       portfolio,
       batchLabel,
-      rows: [{ rowNumber: 1, patch: { unitPrice: 102 } }],
+      rows: [{ rowNumber: 1, patch: { unitPrice: 102, purchaseMethod: "RECURRING", settlementDate: null, note: null } }],
       confirmationSummary: updatePreviewBody.result.structuredContent.confirmationSummary,
       confirmationDigest: updatePreviewBody.result.structuredContent.confirmationDigest,
     });
@@ -991,6 +1003,9 @@ describe("mcp name-first delegation", () => {
         unitPrice: 100,
         priceCurrency: "TWD",
         tradeDate: "2026-01-05",
+        settlementDate: "2026-01-07",
+        purchaseMethod: "ONE_TIME",
+        note: "January allocation",
       },
     ];
 
@@ -1011,7 +1026,7 @@ describe("mcp name-first delegation", () => {
     }>(preflight.body);
     expect(preflightBody.result.structuredContent.rows[0]).toMatchObject({
       rowNumber: 1,
-      normalized: { accountName },
+      normalized: { accountName, settlementDate: "2026-01-07", purchaseMethod: "ONE_TIME", note: "January allocation" },
     });
     expect(JSON.stringify(preflightBody.result.structuredContent)).not.toContain("accountId");
 
@@ -1070,7 +1085,9 @@ describe("mcp name-first delegation", () => {
         _meta?: { batchId?: string; rowIds?: string[] };
       };
     }>(preview.body);
-    expect(previewBody.result.structuredContent.preview.rows[0]).toMatchObject({ rowNumber: 1, accountName });
+    expect(previewBody.result.structuredContent.preview.rows[0]).toMatchObject({
+      rowNumber: 1, accountName, settlementDate: "2026-01-07", purchaseMethod: "ONE_TIME", note: "January allocation",
+    });
     expect(previewBody.result.structuredContent.confirmationDigest).toMatch(/^[a-f0-9]{64}$/);
     const visibleJson = JSON.stringify(previewBody.result.structuredContent);
     expect(visibleJson).not.toContain("batchId");

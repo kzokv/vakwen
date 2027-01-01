@@ -1,5 +1,5 @@
 import { compareAccountingTimestamps } from "./accountingTimestamp.js";
-import { allocateSellLots, applyBuyToLots, roundToDecimal, type Lot } from "@vakwen/domain";
+import { allocateSellLots, applyBuyToLots, purchaseLotAmounts, roundToDecimal, type Lot } from "@vakwen/domain";
 import type { RealizedPnlBreakdownDto, RealizedPnlBreakdownUnavailableReason } from "@vakwen/shared-types";
 import type { AccountingStore, PositionAction, Transaction } from "../types/store.js";
 
@@ -101,7 +101,7 @@ function applyHistoricalTrade(
         accountId: trade.accountId,
         ticker: trade.ticker,
         openQuantity: trade.quantity,
-        totalCostAmount: roundToDecimal(trade.quantity * trade.unitPrice, 2) + trade.commissionAmount + trade.taxAmount,
+        ...purchaseLotAmounts(trade),
         costCurrency: trade.priceCurrency,
         openedAt: trade.tradeDate,
         openedSequence: trade.bookingSequence,
@@ -125,7 +125,7 @@ function replayTargetSell(accounting: AccountingStore, lots: Lot[], trade: Trans
   const preSaleOpenQuantity = openLots.reduce((sum, lot) => sum + lot.openQuantity, 0);
   const preSaleOpenCostAmount = roundToDecimal(
     openLots.reduce((sum, lot) => sum + lot.totalCostAmount, 0),
-    2,
+    4,
   );
 
   try {

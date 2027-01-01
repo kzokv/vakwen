@@ -1,4 +1,4 @@
-import type { CurrencyCode, MarketCode } from "@vakwen/shared-types";
+import type { CurrencyCode, MarketCode, PurchaseMethod } from "@vakwen/shared-types";
 
 export interface Holding {
   accountId: string;
@@ -18,8 +18,12 @@ export interface TransactionInput {
   marketCode: MarketCode | null;
   quantity: number;
   unitPrice: number;
+  brokerGrossAmount?: number;
   priceCurrency: CurrencyCode;
   tradeDate: string;
+  settlementDate?: string;
+  purchaseMethod?: PurchaseMethod;
+  note?: string;
   commissionAmount?: number;
   taxAmount?: number;
   type: "BUY" | "SELL";

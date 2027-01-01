@@ -3,7 +3,7 @@ import { heapTelemetry } from "./heapTelemetry.js";
 import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import { applyCapitalReductionReplay, evaluateCapitalReduction, replayActionSource, replayTradeSource, type CapitalReductionReplayResult } from "./capitalReductionReplay.js";
 import { calculateCashCapitalReduction } from "@vakwen/domain";
-import { applyBuyToLots, allocateSellLots, roundToDecimal } from "@vakwen/domain";
+import { applyBuyToLots, allocateSellLots, resolvePurchaseAmounts, purchaseLotAmounts, roundToDecimal } from "@vakwen/domain";
 import type { Lot, MarketCode } from "@vakwen/domain";
 import { currencyFor, MARKET_CODES, type MarketCode as SharedMarketCode } from "@vakwen/shared-types";
 import type { Persistence } from "../persistence/types.js";
@@ -98,7 +98,7 @@ function inferScopeMarketCode(
   return marketCode;
 }
 
-export type ReplayLotTradeInput = Pick<BookedTradeEvent, "id" | "accountId" | "ticker" | "type" | "quantity" | "unitPrice" | "tradeDate" | "tradeTimestamp" | "bookingSequence" | "commissionAmount" | "taxAmount" | "priceCurrency" | "bookedAt" | "reversalOfTradeEventId">;
+export type ReplayLotTradeInput = Pick<BookedTradeEvent, "id" | "accountId" | "ticker" | "type" | "quantity" | "unitPrice" | "brokerGrossAmount" | "tradeDate" | "tradeTimestamp" | "bookingSequence" | "commissionAmount" | "taxAmount" | "priceCurrency" | "bookedAt" | "reversalOfTradeEventId">;
 
 export interface ReplayBoundary {
   tradeDate: string;
@@ -173,7 +173,7 @@ export async function replayPositionHistory(
         accountId: trade.accountId,
         ticker: trade.ticker,
         openQuantity: trade.quantity,
-        totalCostAmount: roundToDecimal(trade.unitPrice * trade.quantity, 2) + trade.commissionAmount + trade.taxAmount,
+        ...purchaseLotAmounts(trade),
         costCurrency: trade.priceCurrency,
         openedAt: trade.tradeDate,
         openedSequence: trade.bookingSequence ?? 1,
@@ -227,7 +227,7 @@ export async function replayPositionHistory(
     const grossTradeValue = roundToDecimal(trade.quantity * trade.unitPrice, 2);
     const settlementAmount =
       trade.type === "BUY"
-        ? -(grossTradeValue + trade.commissionAmount + trade.taxAmount)
+        ? -resolvePurchaseAmounts(trade).bookedCostAmount
         : grossTradeValue - trade.commissionAmount - trade.taxAmount;
 
     // Skip zero-amount entries (CHECK constraint: amount <> 0)
@@ -344,7 +344,7 @@ export function previewCapitalReductionReplay(store: Pick<import("../types/store
       } else lots=applyPositionActionToLots(lots,entry.action);
     } else {
       const trade=entry.trade; prefix.push(replayTradeSource(trade));
-      if (trade.type==="BUY") lots=applyBuyToLots(lots,{id:`lot-${trade.id}`,accountId,ticker,openQuantity:trade.quantity,totalCostAmount:roundToDecimal(trade.unitPrice*trade.quantity,2)+trade.commissionAmount+trade.taxAmount,costCurrency:trade.priceCurrency,openedAt:trade.tradeDate,openedSequence:trade.bookingSequence ?? 1}).updatedLots;
+      if (trade.type==="BUY") lots=applyBuyToLots(lots,{id:`lot-${trade.id}`,accountId,ticker,openQuantity:trade.quantity,...purchaseLotAmounts(trade),costCurrency:trade.priceCurrency,openedAt:trade.tradeDate,openedSequence:trade.bookingSequence ?? 1}).updatedLots;
       else {
         const sale=allocateSellLots(lots.filter(lot => lot.openQuantity>0),trade.quantity);
         lots=lots.map(lot => sale.updatedLots.find(updated => updated.id===lot.id) ?? lot);
@@ -464,7 +464,7 @@ export function deriveEligibleQuantityFromReplayStream(
         accountId: trade.accountId,
         ticker: trade.ticker,
         openQuantity: trade.quantity,
-        totalCostAmount: roundToDecimal(trade.unitPrice * trade.quantity, 2) + trade.commissionAmount + trade.taxAmount,
+        ...purchaseLotAmounts(trade),
         costCurrency: trade.priceCurrency,
         openedAt: trade.tradeDate,
         openedSequence: trade.bookingSequence ?? 1,
@@ -547,10 +547,7 @@ export function buildReplayLotsBeforeBoundary(
         accountId: entry.trade.accountId,
         ticker: entry.trade.ticker,
         openQuantity: entry.trade.quantity,
-        totalCostAmount:
-          roundToDecimal(entry.trade.unitPrice * entry.trade.quantity, 2)
-          + entry.trade.commissionAmount
-          + entry.trade.taxAmount,
+        ...purchaseLotAmounts(entry.trade),
         costCurrency: entry.trade.priceCurrency,
         openedAt: entry.trade.tradeDate,
         openedSequence: entry.trade.bookingSequence ?? 1,

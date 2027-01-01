@@ -40,6 +40,19 @@ function addTrade(
 }
 
 describe("recompute preview", () => {
+  it("broker gross: recalculate fees → use reported trade value", () => {
+    const store = createStore();
+    const trade = addTrade(store, "calculated", "CALCULATED", 7);
+    trade.unitPrice = 2000.05;
+    trade.brokerGrossAmount = 20000;
+    store.feeProfiles[0]!.boardCommissionRate = 2;
+    store.feeProfiles[0]!.commissionRoundingMode = "CEIL";
+    const job = previewRecompute(store, {
+      userId: store.userId, useFallbackBindings: true, mode: "RECALCULATE_CALCULATED",
+    });
+    expect(job.items[0].nextCommissionAmount).toBe(40);
+  });
+
   it("defaults to keeping recorded commission and tax", () => {
     const store = createStore();
     addTrade(store, "calculated", "CALCULATED", 7, 3);

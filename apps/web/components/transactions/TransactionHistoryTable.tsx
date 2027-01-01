@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { HistoryTradeContext } from "../transactions/TradeContext";
 import type { LocaleCode, TransactionHistoryItemDto } from "@vakwen/shared-types";
 import type { AppDictionary } from "../../lib/i18n";
 import { cn, formatCurrencyAmount, formatDateLabel, formatNumber } from "../../lib/utils";
@@ -57,6 +58,7 @@ export function TransactionHistoryTable({
                 {formatDateLabel(item.tradeDate, locale)}
                 {isFull ? ` · ${item.marketCode}` : ""}
               </p>
+              <HistoryTradeContext item={item} locale={locale} />
             </div>
             <TypePill type={item.type} />
           </div>
@@ -64,9 +66,9 @@ export function TransactionHistoryTable({
             <HistoryDetail label={dict.holdings.accountTerm} value={transactionAccountDisplayName(item)} />
             <HistoryDetail label={dict.transactions.quantityTerm} value={formatNumber(item.quantity, locale)} />
             <HistoryDetail label={dict.transactions.unitPriceTerm} value={formatCurrencyAmount(item.unitPrice, item.priceCurrency, locale)} />
-            <HistoryDetail label={dict.tickerHistory.commissionLabel} value={formatCurrencyAmount(item.commissionAmount, item.priceCurrency, locale)} />
+            <HistoryDetail label={dict.tickerHistory.commissionLabel} value={formatCurrencyAmount(item.commissionAmount, item.priceCurrency, locale, 4)} />
             {isFull ? (
-              <HistoryDetail label={dict.tickerHistory.taxLabel} value={formatCurrencyAmount(item.taxAmount, item.priceCurrency, locale)} />
+              <HistoryDetail label={dict.tickerHistory.taxLabel} value={formatCurrencyAmount(item.taxAmount, item.priceCurrency, locale, 4)} />
             ) : null}
             <HistoryDetail
               label={dict.tickerHistory.realizedPnlLabel}
@@ -117,7 +119,7 @@ function buildCompactColumns(
     {
       key: "tradeDate",
       header: dict.tickerHistory.tradeDateLabel,
-      render: (item) => <span className="text-muted-foreground">{formatDateLabel(item.tradeDate, locale)}</span>,
+      render: (item) => <div>{formatDateLabel(item.tradeDate, locale)}<HistoryTradeContext item={item} locale={locale} /></div>,
     },
     {
       key: "quantity",
@@ -160,7 +162,7 @@ function buildFullColumns(
     {
       key: "tradeDate",
       header: <SortButton active={sortBy === "tradeDate"} field="tradeDate" label={dict.tickerHistory.tradeDateLabel} onSort={onSort} sortOrder={sortOrder} />,
-      render: (item) => <span className="text-muted-foreground">{formatDateLabel(item.tradeDate, locale)}</span>,
+      render: (item) => <div>{formatDateLabel(item.tradeDate, locale)}<HistoryTradeContext item={item} locale={locale} /></div>,
     },
     {
       key: "ticker",
@@ -197,13 +199,13 @@ function buildFullColumns(
     {
       key: "commission",
       header: dict.tickerHistory.commissionLabel,
-      render: (item) => <span className="text-right">{formatCurrencyAmount(item.commissionAmount, item.priceCurrency, locale)}</span>,
+      render: (item) => <span className="text-right">{formatCurrencyAmount(item.commissionAmount, item.priceCurrency, locale, 4)}</span>,
       cellClassName: "text-right",
     },
     {
       key: "tax",
       header: dict.tickerHistory.taxLabel,
-      render: (item) => <span className="text-right">{formatCurrencyAmount(item.taxAmount, item.priceCurrency, locale)}</span>,
+      render: (item) => <span className="text-right">{formatCurrencyAmount(item.taxAmount, item.priceCurrency, locale, 4)}</span>,
       cellClassName: "text-right",
     },
     {

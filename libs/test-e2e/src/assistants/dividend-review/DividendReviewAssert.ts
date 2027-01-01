@@ -396,14 +396,12 @@ export class DividendReviewAssert extends BaseAssert {
 
   @Step()
   async chartHasAreaSeries(): Promise<void> {
-    const count = await this.el.chartsAreaPaths.count();
-    expect(count).toBeGreaterThan(0);
+    await expect(this.el.chartsAreaPaths.first()).toBeAttached();
   }
 
   @Step()
   async chartHasBarSeries(): Promise<void> {
-    const count = await this.el.chartsBars.count();
-    expect(count).toBeGreaterThan(0);
+    await expect(this.el.chartsBars.first()).toBeAttached();
   }
 
   @Step()

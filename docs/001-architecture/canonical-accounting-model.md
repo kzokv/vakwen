@@ -115,6 +115,8 @@ Examples:
 
 - fee profile is reference or configuration data
 - booked commission on a posted trade is a booked fact
+- a purchase uses the broker gross when supplied, otherwise quantity times unit price rounded to two decimals. Add commission and tax once. Keep the original quantity and unit price for comparison and replay. Without a broker gross, retain the historical cent-based lot allocation. With a broker gross, allocate up to four decimal places. Cash debits preserve booked precision in both cases
+- a transaction note, purchase method and settlement date provide context. Trade date still determines recognition and settlement date creates no additional cash movement
 - declared dividend schedule is reference data
 - received dividend cash for one account is a booked fact
 

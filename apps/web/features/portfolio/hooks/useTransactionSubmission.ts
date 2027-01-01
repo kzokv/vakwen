@@ -110,6 +110,8 @@ export function useTransactionSubmission({
       : null;
     const lookupKeyChanged = lookupKey !== previousLookupKeyRef.current;
     previousLookupKeyRef.current = lookupKey;
+    // Never combine a revised gross with a fee from the previous inputs.
+    setFeeEstimate(null);
 
     const controller = new AbortController();
     const timeoutId = window.setTimeout(async () => {
@@ -206,6 +208,7 @@ export function useTransactionSubmission({
             marketCode: draftTransaction.marketCode,
             quantity: draftTransaction.quantity,
             unitPrice: draftTransaction.unitPrice,
+            brokerGrossAmount: draftTransaction.brokerGrossAmount,
             type: draftTransaction.type,
             isDayTrade: draftTransaction.isDayTrade,
             accountId: draftTransaction.accountId,
@@ -230,6 +233,7 @@ export function useTransactionSubmission({
     applyAutoUnitPrice,
     draftTransaction.accountId,
     draftTransaction.isDayTrade,
+    draftTransaction.brokerGrossAmount,
     draftTransaction.marketCode,
     draftTransaction.quantity,
     draftTransaction.ticker,

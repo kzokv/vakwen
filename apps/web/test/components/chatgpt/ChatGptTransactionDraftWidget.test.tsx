@@ -196,6 +196,16 @@ describe("ChatGptTransactionDraftWidget", () => {
     expect(document.body.textContent).toContain("Typed confirmation required before posting.");
   });
 
+  it("draft review: show purchase method, note and settlement beside the trade date", async () => {
+    const initial = buildMockTransactionDraftWidgetData();
+    Object.assign(initial.rows[0], { purchaseMethod: "RECURRING", settlementDate: "2026-01-08", note: "First lot" });
+    await act(async () => root.render(<ChatGptTransactionDraftWidget fallbackData={initial} />));
+    await flushEffects();
+    for (const text of ["Recurring", "First lot", "2026-01-08"]) {
+      expect(document.body.textContent).toContain(text);
+    }
+  });
+
   it("omits blank edit fields from MCP row update patches", async () => {
     const initial = buildMockTransactionDraftWidgetData();
     const callTool = vi.fn().mockResolvedValue({ structuredContent: initial, _meta: { widget: initial } });

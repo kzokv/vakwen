@@ -2361,7 +2361,14 @@ export interface UnrealizedPnlAnalysisDto {
   deepLink: string;
 }
 
+export type PurchaseMethod = "ONE_TIME" | "RECURRING" | "UNKNOWN";
+
 export interface TransactionHistoryItemDto {
+  purchaseMethod?: PurchaseMethod;
+  settlementDate?: string;
+  note?: string;
+  brokerGrossAmount?: number;
+  calculatedGrossAmount?: number;
   id: string;
   accountId: string;
   accountName: string;
@@ -3793,6 +3800,8 @@ export interface TransactionDraftBatchDto {
 }
 
 export interface TransactionDraftRowDto {
+  settlementDate?: string | null;
+  purchaseMethod?: PurchaseMethod | null;
   id: string;
   batchId: string;
   rowNumber: number;
@@ -3907,6 +3916,9 @@ export interface ChatGptAccountManagerWidgetDto {
 }
 
 export interface McpTransactionDraftPostingPreviewRowDto {
+  settlementDate?: string | null;
+  purchaseMethod?: PurchaseMethod | null;
+  note?: string | null;
   rowId: string;
   rowNumber: number;
   accountId: string;

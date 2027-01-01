@@ -13,6 +13,59 @@ describe("transaction history route", () => {
     if (app) await app.close();
   });
 
+  it("direct purchase: post → retain note, method and settlement date in history", async () => {
+    const context = { note: "January order", purchaseMethod: "RECURRING", settlementDate: "2026-01-08" };
+    const result = await app.inject({
+      method: "POST", url: "/portfolio/transactions",
+      headers: { "idempotency-key": "history-context" },
+      payload: { ...transactionPayload({ tradeDate: "2026-01-06" }), ...context },
+    });
+    expect(result.statusCode).toBe(200);
+    const history = await app.inject({ method: "GET", url: "/transactions/history?purchaseMethod=RECURRING" });
+    expect(history.json().items).toMatchObject([{ tradeDate: "2026-01-06", ...context }]);
+    const other = await app.inject({ method: "GET", url: "/transactions/history?purchaseMethod=UNKNOWN" });
+    expect(other.json().total).toBe(0);
+  });
+
+  it("broker gross: preview → retain original price and booked cost in history", async () => {
+    const payload = { ...transactionPayload({ quantity: 37, unitPrice: 27.05, commissionAmount: 1, taxAmount: 0 }), brokerGrossAmount: 1000 };
+    const preview = await app.inject({ method: "POST", url: "/portfolio/transactions/preview", payload });
+    expect(preview.json()).toMatchObject({
+      calculatedGrossAmount: 1000.85, effectiveGrossAmount: 1000, grossMismatch: true, bookedCostAmount: 1001,
+    });
+    const posted = await app.inject({
+      method: "POST", url: "/portfolio/transactions", payload,
+      headers: { "idempotency-key": "broker-control" },
+    });
+    expect(posted.statusCode).toBe(200);
+    const history = await app.inject({ method: "GET", url: "/transactions/history" });
+    expect(history.json().items).toMatchObject([{
+      brokerGrossAmount: 1000, grossTradeValueAmount: 1000, unitPrice: 27.05, bookedCostAmount: 1001, settlementAmount: 1001,
+    }]);
+  });
+
+  it.each([
+    { brokerGrossAmount: 0 },
+    { brokerGrossAmount: 0.00001 },
+    { type: "SELL", brokerGrossAmount: 1000 },
+    { type: "SELL", purchaseMethod: "RECURRING" },
+    { settlementDate: "2026-02-30" },
+  ])("invalid purchase context: %j → reject before posting", async fields => {
+    const result = await app.inject({
+      method: "POST", url: "/portfolio/transactions",
+      headers: { "idempotency-key": "invalid-context" },
+      payload: { ...transactionPayload({}), ...fields },
+    });
+    expect(result.statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/transactions/history" })).json().total).toBe(0);
+  });
+
+  it.each(["estimate", "preview"])("broker gross: suggested fee exceeds supported cost → %s returns 400", async route => {
+    const payload = { ...transactionPayload({}), brokerGrossAmount: 900719925474, commissionAmount: undefined };
+    const result = await app.inject({ method: "POST", url: `/portfolio/transactions/${route}`, payload });
+    expect(result.statusCode).toBe(400);
+  });
+
   it("normalizes realized filters to sells and returns realized aggregates", async () => {
     await app.inject({
       method: "POST",

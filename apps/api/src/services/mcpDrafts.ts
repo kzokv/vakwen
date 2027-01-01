@@ -13,6 +13,7 @@ import {
   type AiTransactionDraftEventType,
   type ChatGptTransactionDraftWidgetAuditItemDto,
   type ChatGptTransactionDraftWidgetDto,
+  type PurchaseMethod,
   type MarketCode,
   type McpPostTransactionDraftRowsInputDto,
   type McpPostTransactionDraftRowsResultDto,
@@ -59,6 +60,8 @@ export interface DraftCandidateInput {
   unitPrice?: number | null;
   priceCurrency?: string | null;
   tradeDate?: string | null;
+  purchaseMethod?: PurchaseMethod | null;
+  settlementDate?: string | null;
   tradeTimestamp?: string | null;
   bookingSequence?: number | null;
   isDayTrade?: boolean | null;
@@ -92,6 +95,8 @@ interface PreflightRowResult {
     unitPrice: number | null;
     priceCurrency: string | null;
     tradeDate: string | null;
+    purchaseMethod: PurchaseMethod | null;
+    settlementDate: string | null;
     tradeTimestamp: string | null;
     bookingSequence: number | null;
     isDayTrade: boolean | null;
@@ -301,6 +306,8 @@ async function runPreflight(
           unitPrice: candidate.unitPrice ?? null,
           priceCurrency: candidate.priceCurrency?.trim().toUpperCase() ?? null,
           tradeDate: candidate.tradeDate ?? null,
+          purchaseMethod: candidate.purchaseMethod ?? null,
+          settlementDate: candidate.settlementDate ?? null,
           tradeTimestamp: candidate.tradeTimestamp ?? null,
           bookingSequence: candidate.bookingSequence ?? null,
           isDayTrade: candidate.isDayTrade ?? null,
@@ -362,6 +369,9 @@ async function runPreflight(
       }
     }
 
+    if (candidate.purchaseMethod && candidate.type !== "BUY") {
+      issues.push({ code: "purchase_method_requires_buy", message: "Purchase method requires a buy" });
+    }
     if (!candidate.type) issues.push({ code: "missing_type", message: "type is required" });
     if (!ticker) issues.push({ code: "missing_ticker", message: "ticker is required" });
     if (!candidate.quantity) issues.push({ code: "missing_quantity", message: "quantity is required" });
@@ -419,6 +429,8 @@ async function runPreflight(
         unitPrice: candidate.unitPrice ?? null,
         priceCurrency,
         tradeDate: candidate.tradeDate ?? null,
+        purchaseMethod: candidate.purchaseMethod ?? null,
+        settlementDate: candidate.settlementDate ?? null,
         tradeTimestamp: candidate.tradeTimestamp ?? null,
         bookingSequence: candidate.bookingSequence ?? null,
         isDayTrade: candidate.isDayTrade ?? false,
@@ -599,6 +611,8 @@ export async function getTransactionDraftTemplate() {
     optionalFields: [
       "marketCode",
       "priceCurrency",
+      "purchaseMethod",
+      "settlementDate",
       "tradeTimestamp",
       "bookingSequence",
       "isDayTrade",
@@ -714,6 +728,8 @@ export async function createTransactionDraftBatch(
     unitPrice: row.normalized.unitPrice,
     priceCurrency: row.normalized.priceCurrency,
     tradeDate: row.normalized.tradeDate,
+    purchaseMethod: row.normalized.purchaseMethod ?? null,
+    settlementDate: row.normalized.settlementDate ?? null,
     tradeTimestamp: row.normalized.tradeTimestamp,
     bookingSequence: row.normalized.bookingSequence,
     isDayTrade: row.normalized.isDayTrade,
@@ -873,6 +889,8 @@ function toTransactionDraftRowDto(
     unitPrice: row.unitPrice,
     priceCurrency: row.priceCurrency,
     tradeDate: row.tradeDate,
+    purchaseMethod: row.purchaseMethod ?? null,
+    settlementDate: row.settlementDate ?? null,
     tradeTimestamp: row.tradeTimestamp,
     bookingSequence: row.bookingSequence,
     isDayTrade: row.isDayTrade,
@@ -1051,6 +1069,9 @@ function buildPostingPreview(
       unitPrice: row.unitPrice,
       priceCurrency: row.priceCurrency,
       tradeDate: row.tradeDate,
+      purchaseMethod: row.purchaseMethod ?? null,
+      settlementDate: row.settlementDate ?? null,
+      note: row.note,
       grossValueAmount: tradeValueAmount,
       commissionAmount,
       taxAmount,
@@ -1157,7 +1178,26 @@ async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTr
     const scopes = new Map<string, { accountId: string; ticker: string; marketCode: MarketCode; snapshotFromDate: string }>();
     const ids=selectedRows.map(reservedDraftTradeId);
     for (const row of [...selectedRows].sort((a,b)=>a.rowNumber-b.rowNumber || a.id.localeCompare(b.id))) {
-      const trade=buildTransactionRecord(draft,owner,{id:reservedDraftTradeId(row),accountId:row.accountId!,ticker:row.ticker!,marketCode:row.marketCode as MarketCode,quantity:row.quantity!,unitPrice:row.unitPrice!,priceCurrency:row.priceCurrency!,tradeDate:row.tradeDate!,tradeTimestamp:draftTimestampForBooking(row),bookingSequence:row.bookingSequence ?? undefined,commissionAmount:row.commissionAmount ?? undefined,taxAmount:row.taxAmount ?? undefined,feesSource:effectiveDraftFeesSource(row) as "CALCULATED"|"MANUAL"|"SOURCE_PROVIDED",type:row.tradeType!,isDayTrade:row.isDayTrade ?? false});
+      const trade = buildTransactionRecord(draft, owner, {
+        id: reservedDraftTradeId(row),
+        accountId: row.accountId!,
+        ticker: row.ticker!,
+        marketCode: row.marketCode as MarketCode,
+        quantity: row.quantity!,
+        unitPrice: row.unitPrice!,
+        priceCurrency: row.priceCurrency!,
+        tradeDate: row.tradeDate!,
+        settlementDate: row.settlementDate ?? undefined,
+        purchaseMethod: row.purchaseMethod ?? undefined,
+        note: row.note ?? undefined,
+        tradeTimestamp: draftTimestampForBooking(row),
+        bookingSequence: row.bookingSequence ?? undefined,
+        commissionAmount: row.commissionAmount ?? undefined,
+        taxAmount: row.taxAmount ?? undefined,
+        feesSource: effectiveDraftFeesSource(row) as "CALCULATED" | "MANUAL" | "SOURCE_PROVIDED",
+        type: row.tradeType!,
+        isDayTrade: row.isDayTrade ?? false,
+      });
       trade.bookedAt=normalizeExecutableAccountingTimestamp(row.createdAt);
       appendTradeEvent(draft,trade);
       const key = JSON.stringify([trade.accountId, trade.ticker, trade.marketCode]);
@@ -1629,6 +1669,8 @@ function mapDraftRowsToCandidates(rows: AiTransactionDraftRowRecord[]): DraftCan
     unitPrice: row.unitPrice ?? undefined,
     priceCurrency: row.priceCurrency ?? undefined,
     tradeDate: row.tradeDate ?? undefined,
+    purchaseMethod: row.purchaseMethod ?? null,
+    settlementDate: row.settlementDate ?? null,
     tradeTimestamp: draftTimestampForBooking(row),
     bookingSequence: row.bookingSequence ?? undefined,
     isDayTrade: row.isDayTrade ?? undefined,
@@ -1717,6 +1759,8 @@ export async function updateTransactionDraftRows(
       unitPrice: next.normalized.unitPrice,
       priceCurrency: next.normalized.priceCurrency,
       tradeDate: next.normalized.tradeDate,
+      purchaseMethod: next.normalized.purchaseMethod ?? null,
+      settlementDate: next.normalized.settlementDate ?? null,
       tradeTimestamp: next.normalized.tradeTimestamp,
       bookingSequence: next.normalized.bookingSequence,
       isDayTrade: next.normalized.isDayTrade,
@@ -1861,6 +1905,8 @@ export async function reincludeTransactionDraftRows(
       unitPrice: next.normalized.unitPrice,
       priceCurrency: next.normalized.priceCurrency,
       tradeDate: next.normalized.tradeDate,
+      purchaseMethod: next.normalized.purchaseMethod ?? null,
+      settlementDate: next.normalized.settlementDate ?? null,
       tradeTimestamp: next.normalized.tradeTimestamp,
       bookingSequence: next.normalized.bookingSequence,
       isDayTrade: next.normalized.isDayTrade,

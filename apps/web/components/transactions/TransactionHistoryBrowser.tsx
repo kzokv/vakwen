@@ -1,5 +1,6 @@
 "use client";
 
+import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import Link from "next/link";
 import { MARKET_CODES, type LocaleCode, type MarketCode, type TransactionAccountOptionDto, type TransactionHistoryPageDto } from "@vakwen/shared-types";
 import type { AppDictionary } from "../../lib/i18n";
@@ -44,7 +45,8 @@ export function TransactionHistoryBrowser({
   const supportedMarkets = availableMarkets && availableMarkets.length > 0
     ? MARKET_CODES.filter((marketCode) => availableMarkets.includes(marketCode))
     : MARKET_CODES;
-  const chips = buildActiveFilterChips(dict, state, accountOptions);
+  const copy = tradeCopy(locale);
+  const chips = buildActiveFilterChips(dict, state, accountOptions, locale);
   const pageStart = data.total === 0 ? 0 : state.offset + 1;
   const pageEnd = Math.min(state.offset + data.items.length, data.total);
   const hasPrevPage = state.offset > 0;
@@ -87,6 +89,19 @@ export function TransactionHistoryBrowser({
               <option value="ALL">{dict.transactions.filterAllTypes}</option>
               <option value="BUY">{dict.transactions.typeBuy}</option>
               <option value="SELL">{dict.transactions.typeSell}</option>
+            </select>
+          </label>
+          <label className="grid gap-1 text-sm text-muted-foreground">
+            <span>{copy.method}</span>
+            <select
+              className="rounded-lg border border-border bg-background px-3 py-2 text-foreground"
+              disabled={state.type === "SELL"}
+              value={state.purchaseMethod ?? ""}
+              data-testid="transaction-history-method-filter"
+              onChange={(event) => onChange({ purchaseMethod: (event.target.value || undefined) as TransactionHistoryRouteState["purchaseMethod"] }, { resetOffset: true })}
+            >
+              <option value="">{copy.allMethods}</option>
+              {Object.entries(copy.methods).map(([method, label]) => <option key={method} value={method}>{label}</option>)}
             </select>
           </label>
           <label className="grid gap-1 text-sm text-muted-foreground">
@@ -292,12 +307,17 @@ function buildActiveFilterChips(
   dict: AppDictionary,
   state: TransactionHistoryRouteState,
   accountOptions: TransactionAccountOptionDto[],
+  locale: LocaleCode,
 ) {
   const chips: Array<{ key: string; label: string; reset: Partial<TransactionHistoryRouteState> }> = [];
   const isRealizedPnlDerivedSellType = state.pnl === "realized" && state.type === "SELL";
 
   if (state.type !== DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.type && !isRealizedPnlDerivedSellType) {
     chips.push({ key: "type", label: `${dict.transactions.typeTerm}: ${state.type}`, reset: { type: DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.type } });
+  }
+  if (state.purchaseMethod) {
+    const copy = tradeCopy(locale);
+    chips.push({ key: "purchaseMethod", label: copy.methods[state.purchaseMethod], reset: { purchaseMethod: undefined } });
   }
   if (state.pnl !== DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.pnl) {
     chips.push({

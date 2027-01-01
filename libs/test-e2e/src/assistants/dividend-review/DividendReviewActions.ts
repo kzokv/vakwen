@@ -20,6 +20,12 @@ export class DividendReviewActions extends AppBaseActions {
   }
 
   @Step()
+  async navigateToReviewForYear(year: number, filters = ""): Promise<void> {
+    const range = `preset=custom&fromPaymentDate=${year}-01-01&toPaymentDate=${year}-12-31`;
+    await this.navigateToReviewWithParams(filters ? `${range}&${filters}` : range);
+  }
+
+  @Step()
   async navigateToReviewWithParams(params: string): Promise<void> {
     // Phase 5a — caller-supplied params are merged with view=ledger.
     const prefix = params.includes("view=") ? "" : "view=ledger&";

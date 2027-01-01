@@ -85,7 +85,7 @@ test("[stock-dividend]: post-sell correction → adjusted review row renders on 
     throw new Error(`expected receivedStockQuantity 12, received ${correction.dividendLedgerEntry?.receivedStockQuantity ?? "missing"}`);
   }
 
-  await dividendReview.actions.navigateToReviewWithParams("status=needs-review");
+  await dividendReview.actions.navigateToReviewForYear(2026, "status=needs-review");
   await dividendReview.assert.pageLoaded();
   await dividendReview.assert.rowContainsText(String(adjustedLedgerEntryId), stockTicker);
   await dividendReview.assert.rowContainsText(String(adjustedLedgerEntryId), "12");
@@ -93,7 +93,7 @@ test("[stock-dividend]: post-sell correction → adjusted review row renders on 
   await dashboard.assert.mxAssertTruthy(await viewportFits(page), "desktop dividend review viewport fit");
 
   await page.setViewportSize({ width: 390, height: 1000 });
-  await dividendReview.actions.navigateToReviewWithParams("status=needs-review");
+  await dividendReview.actions.navigateToReviewForYear(2026, "status=needs-review");
   await dividendReview.assert.pageLoaded();
   await dividendReview.assert.rowContainsText(String(adjustedLedgerEntryId), /Stock rec\.\s*12|配股.*12|12/);
   await dashboard.assert.mxAssertTruthy(await viewportFits(page), "mobile dividend review viewport fit");
@@ -140,7 +140,7 @@ test("[stock-dividend-drawer]: pre-sell amendment → stock quantity saves throu
     sourceLines: [],
   });
 
-  await dividendReview.actions.navigateToReviewWithParams("status=needs-review");
+  await dividendReview.actions.navigateToReviewForYear(2026, "status=needs-review");
   await dividendReview.assert.pageLoaded();
   await dividendReview.assert.rowContainsText(posted.dividendLedgerEntryId, "10");
 

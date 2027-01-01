@@ -29,3 +29,10 @@ describe("transactionHistoryRouteState", () => {
     expect(transactionHistoryRouteStateToSearchParams(state).toString()).toBe("marketCode=US&ticker=MSFT");
   });
 });
+
+it("purchase method: reopen filtered history → retain recurring, ignore invalid or sale-only filters", () => {
+  const state = parseTransactionHistoryRouteState({ purchaseMethod: "RECURRING" });
+  expect(transactionHistoryRouteStateToSearchParams(state).get("purchaseMethod")).toBe("RECURRING");
+  expect(parseTransactionHistoryRouteState({ purchaseMethod: "points" }).purchaseMethod).toBeUndefined();
+  expect(parseTransactionHistoryRouteState({ purchaseMethod: "UNKNOWN", type: "SELL" }).purchaseMethod).toBeUndefined();
+});
