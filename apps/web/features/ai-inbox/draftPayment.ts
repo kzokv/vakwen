@@ -1,7 +1,7 @@
 import type { DraftPurchaseInput, LocaleCode, McpTransactionDraftPostingPreviewDto as Preview } from "@vakwen/shared-types";
 import type { DraftRowPatch } from "./service";
-import type { TransactionDraftRowDto } from "@vakwen/shared-types";
-import { tradeCopy } from "../portfolio/tradeCopy";
+import { MARKET_CODES, PURCHASE_METHODS, type TransactionDraftRowDto } from "@vakwen/shared-types";
+import { draftBlocker, tradeCopy } from "../portfolio/tradeCopy";
 
 export function requiresPaymentReview(row: DraftPurchaseInput) {
   return row.pointsFunding != null || row.brokerGrossAmount != null || ("funding" in row && row.funding === "CASH_ONLY");
@@ -36,6 +36,7 @@ export function paymentIssue(value: unknown, locale: LocaleCode) {
     }
     return copy.evidence + " · " + copy.pointsError;
   }
+  if (value && typeof value === "object" && "code" in value) return draftBlocker(locale, value.code);
   if (value === "account_inferred") return copy.inferredAccount;
   if (value === "market_inferred") return copy.inferredMarket;
   if (value === "currency_inferred") return copy.inferredCurrency;
@@ -76,7 +77,8 @@ export function draftIssues(row: TransactionDraftRowDto, locale: LocaleCode, fal
 
 type DraftEdit = Partial<Record<Exclude<keyof DraftRowPatch, keyof DraftPurchaseInput>, string>> & { payment: DraftPurchaseInput };
 
-export function buildDraftPatch(edit: DraftEdit, row: TransactionDraftRowDto): DraftRowPatch {
+export function buildDraftPatch(edit: DraftEdit, row: TransactionDraftRowDto): DraftRowPatch | null {
+  if (invalidDraftPayment(edit.payment)) return null;
   const patch: DraftRowPatch = {};
   const isBuy = (edit.type ?? row.type) === "BUY";
   const payment = isBuy ? edit.payment : { brokerGrossAmount: null, pointsFunding: null };
@@ -88,7 +90,7 @@ export function buildDraftPatch(edit: DraftEdit, row: TransactionDraftRowDto): D
   }
   for (const key of ["accountName", "ticker", "priceCurrency", "tradeDate", "settlementDate", "tradeTimestamp", "note", "sourceSnippet"] as const) {
     if (edit[key] === undefined) continue;
-    const original = key === "accountName" ? row.accountName ?? row.accountNameInput : row[key];
+    const original = key === "accountName" ? row.accountNameInput ?? row.accountName : row[key];
     const text = edit[key].trim();
     const value = (key === "ticker" || key === "priceCurrency" ? text.toUpperCase() : text) || null;
     if (value !== (original?.trim() || null)) patch[key] = value;
@@ -96,7 +98,7 @@ export function buildDraftPatch(edit: DraftEdit, row: TransactionDraftRowDto): D
   for (const key of ["quantity", "unitPrice", "commissionAmount", "taxAmount", "bookingSequence"] as const) {
     if (edit[key] === undefined) continue;
     const value = edit[key].trim() ? Number(edit[key]) : null;
-    if (value !== null && !Number.isFinite(value)) throw new RangeError("Invalid number");
+    if (value !== null && !Number.isFinite(value)) return null;
     if (value !== (row[key] ?? null)) patch[key] = value;
   }
   if (edit.type !== undefined && edit.type !== (row.type ?? "")) {
@@ -104,11 +106,12 @@ export function buildDraftPatch(edit: DraftEdit, row: TransactionDraftRowDto): D
   }
   const market = edit.marketCode;
   if (market !== undefined && market !== (row.marketCode ?? "")) {
-    patch.marketCode = market === "TW" || market === "US" || market === "AU" ? market : null;
+    patch.marketCode = MARKET_CODES.find(code => code === market.trim().toUpperCase()) ?? null;
+    if (market.trim() && !patch.marketCode) return null;
   }
   if (edit.purchaseMethod !== undefined) {
     const method = isBuy ? edit.purchaseMethod || null : null;
-    if (method !== (row.purchaseMethod ?? null)) patch.purchaseMethod = method as DraftRowPatch["purchaseMethod"];
+    if (method !== (row.purchaseMethod ?? null)) patch.purchaseMethod = PURCHASE_METHODS.find(code => code === method) ?? null;
   }
   if (edit.isDayTrade !== undefined) {
     const dayTrade = edit.isDayTrade === "" ? null : edit.isDayTrade === "true";

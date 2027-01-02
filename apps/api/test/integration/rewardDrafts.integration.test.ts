@@ -103,3 +103,37 @@ it("source fees: resubmit same charges with a payment edit → preserve source u
     .toMatchObject({ feesSource: "SOURCE_PROVIDED" });
   expect(await update({ commissionAmount: null, taxAmount: null })).toMatchObject({ feesSource: "CALCULATED" });
 });
+
+it("draft preflight: reject currency and market conflicts → exclude invalid quantities from subsequent sales", async () => {
+  const sale = { ...buy, pointsFunding: undefined, brokerGrossAmount: undefined, type: "SELL" as const };
+  const result = await preflightTransactionDraftCandidates(deps(), { candidates: [
+    { ...buy, marketCode: "US", ticker: "AAPL" },
+    { ...buy, priceCurrency: "USD", rowNumber: 2 },
+    { ...sale, priceCurrency: "USD", rowNumber: 3 },
+    { ...sale, rowNumber: 4 },
+    { ...buy, rowNumber: 5 },
+  ] });
+  expect(result.rows.map(row => row.issues.map(issue => issue.code))).toEqual([
+    expect.arrayContaining(["trade_market_mismatch"]), ["currency_mismatch"], ["currency_mismatch"], ["negative_inventory"], [],
+  ]);
+});
+
+it("named account change: collide with an unedited row → show blocker in approval preview", async () => {
+  await createTransactionDraftBatch(deps(), { sourceLabel: batchLabel, candidates: [buy, { ...buy, rowNumber: 2, accountName: "Second" }] });
+  const preview = await updateTransactionDraftRowsByName(deps(), {
+    batchLabel, rows: [{ rowNumber: 2, patch: { accountName: "Main" } }],
+  });
+  expect(preview).toMatchObject({ rows: [{ state: "invalid", issues: [{ code: "ambiguous_same_day_order" }] }] });
+});
+
+it("ready named purchase: duplicate account name after review → reject both preview and stale posting", async () => {
+  await createTransactionDraftBatch(deps(), { sourceLabel: batchLabel, candidates: [buy] });
+  const approval = await getTransactionDraftPostingPreviewByName(deps(), { batchLabel });
+  const store = await app.persistence.loadStore("user-1");
+  store.accounts[1]!.name = "Main";
+  await app.persistence.saveStore(store);
+  await expect(getTransactionDraftPostingPreviewByName(deps(), { batchLabel })).rejects.toMatchObject({ code: "mcp_draft_preview_blocked" });
+  await expect(postTransactionDraftRowsByName(deps(), { batchLabel, confirmationSummary: approval.confirmationSummary,
+    confirmationDigest: approval.confirmationDigest, idempotencyKey: "ambiguous-destination" }))
+    .rejects.toMatchObject({ code: "mcp_draft_preview_blocked" });
+});

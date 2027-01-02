@@ -136,8 +136,9 @@ function replayTargetSell(accounting: AccountingStore, lots: Lot[], trade: Trans
   try {
     const allocation = allocateSellLots(openLots, trade.quantity);
     const grossProceedsAmount = roundToDecimal(trade.quantity * trade.unitPrice, 2);
-    const netProceedsAmount = roundToDecimal(grossProceedsAmount - trade.commissionAmount - trade.taxAmount, 4);
-    const realizedPnlAmount = roundToDecimal(grossProceedsAmount - trade.commissionAmount - trade.taxAmount - allocation.allocatedCostAmount, 2);
+    const proceeds = grossProceedsAmount - trade.commissionAmount - trade.taxAmount;
+    const netProceedsAmount = roundToDecimal(proceeds, 4);
+    const realizedPnlAmount = roundToDecimal(proceeds - allocation.allocatedCostAmount, 2);
     const exactAverageCostPerShare = preSaleOpenQuantity === 0 ? 0 : preSaleOpenCostAmount / preSaleOpenQuantity;
     const persistedAllocation = persistedAllocationForSell(accounting, trade);
     if (persistedAllocation) {

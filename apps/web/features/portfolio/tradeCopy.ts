@@ -80,3 +80,21 @@ export function fundingMessage(locale: LocaleCode, code: unknown, fallback: stri
     default: return "無法完成付款更正，請核對交易及付款資料後再試。";
   }
 }
+
+export function draftBlocker(locale: LocaleCode, code: unknown) {
+  if (locale === "zh-TW") {
+    switch (code) {
+      case "account_mismatch": return "帳戶名稱與選取的帳戶不符，請重新選擇。";
+      case "ambiguous_account": return "有多個同名帳戶，請指定唯一的帳戶。";
+      case "missing_account":
+      case "inactive_or_missing_account": return "請選擇可用的帳戶。";
+      case "trade_market_mismatch": return "請選擇與交易市場相符的帳戶。";
+      case "invalid_unit_price": return "單價必須大於零，且最多兩位小數。";
+      case "currency_mismatch": return "交易幣別須與帳戶及手續費幣別一致。";
+      case "negative_inventory": return "此筆賣出的持股數量不足。";
+      case "ambiguous_same_day_order":
+      case "same_day_collision": return "請填寫交易時間或入帳順序，以區分同日交易。";
+    }
+  }
+  return undefined;
+}

@@ -2,7 +2,7 @@
 
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
 import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
-import { buildDraftPatch, draftPayment, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues, invalidDraftPayment } from "../../features/ai-inbox/draftPayment";
+import { buildDraftPatch, draftPayment, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues } from "../../features/ai-inbox/draftPayment";
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, CheckCircle2, Pencil, RefreshCw, Trash2, XCircle } from "lucide-react";
@@ -125,7 +125,7 @@ function rowAccountLabel(row: DraftRow): string {
 function toEditDraft(row: DraftRow): EditDraft {
   return {
     accountId: "",
-    accountName: row.accountName ?? row.accountNameInput ?? "",
+    accountName: row.accountNameInput ?? row.accountName ?? "",
     type: row.type ?? "",
     ticker: row.ticker ?? "",
     marketCode: row.marketCode ?? "",
@@ -702,8 +702,9 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                     <Button
                       disabled={isMutating || !canEditDrafts}
                       onClick={() => {
-                        if (invalidDraftPayment(editDraft.payment)) { setError(tradeCopy(locale).invalidAmounts); return; }
-                        void mutate(() => updateDraftRow(detail.batch.id, activeEditRow.id, activeEditRow.version, buildDraftPatch(editDraft, activeEditRow)), copy.rowSaved);
+                        const patch = buildDraftPatch(editDraft, activeEditRow);
+                        if (!patch) { setError(tradeCopy(locale).invalidAmounts); return; }
+                        void mutate(() => updateDraftRow(detail.batch.id, activeEditRow.id, activeEditRow.version, patch), copy.rowSaved);
                       }}
                     >
                       {copy.saveRow}

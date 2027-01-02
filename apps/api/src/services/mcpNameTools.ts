@@ -867,7 +867,7 @@ async function previewDraftRowMutation(
   const payments = new Map<number, object>();
   if (input.rows) {
     const patchByRowNumber = new Map(input.rows.map((row) => [row.rowNumber, row.patch]));
-    const candidates = mapDraftRowsToCandidates(resolvedRows.rows).map(candidate =>
+    const candidates = mapDraftRowsToCandidates(aggregate.rows).map(candidate =>
       applyDraftEdit(candidate, patchByRowNumber.get(candidate.rowNumber) ?? {}));
     const checked = await preflightTransactionDraftCandidates(deps, { candidates });
     const byNumber = new Map(checked.rows.map(row => [row.rowNumber, row]));

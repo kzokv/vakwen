@@ -54,7 +54,7 @@ export interface DraftRowPatch extends DraftPurchaseInput {
   accountName?: string | null;
   type?: "BUY" | "SELL" | null;
   ticker?: string | null;
-  marketCode?: "TW" | "US" | "AU" | null;
+  marketCode?: DraftRow["marketCode"];
   quantity?: number | null;
   unitPrice?: number | null;
   priceCurrency?: string | null;

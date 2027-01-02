@@ -2,7 +2,7 @@
 
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
 import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
-import { buildDraftPatch, draftPayment, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues, invalidDraftPayment } from "../../features/ai-inbox/draftPayment";
+import { buildDraftPatch, draftPayment, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues } from "../../features/ai-inbox/draftPayment";
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { TradeContext } from "../transactions/TradeContext";
 import { TradeDateAndMethod } from "../transactions/TradeDateAndMethod";
@@ -91,7 +91,7 @@ const EMPTY_EDIT_DRAFT: EditDraft = {
 
 function toEditDraft(row: TransactionDraftRowDto): EditDraft {
   return {
-    accountName: row.accountName ?? row.accountNameInput ?? "",
+    accountName: row.accountNameInput ?? row.accountName ?? "",
     commissionAmount: row.commissionAmount === null ? "" : String(row.commissionAmount),
     marketCode: row.marketCode ?? "",
     note: row.note ?? "",
@@ -421,7 +421,8 @@ export function ChatGptTransactionDraftWidget({
 
   async function saveEdit() {
     if (!data || !activeEditRow) return;
-    if (invalidDraftPayment(editDraft.payment)) { setError(tradeCopy(resolvedLocale).invalidAmounts); return; }
+    const patch = buildDraftPatch(editDraft, activeEditRow);
+    if (!patch) { setError(tradeCopy(resolvedLocale).invalidAmounts); return; }
     await callTool(
       data.tools.updateRow,
       {
@@ -429,7 +430,7 @@ export function ChatGptTransactionDraftWidget({
         rows: [{
           rowId: activeEditRow.id,
           expectedVersion: activeEditRow.version,
-          patch: buildDraftPatch(editDraft, activeEditRow),
+          patch,
         }],
       },
       copy.rowSaved,

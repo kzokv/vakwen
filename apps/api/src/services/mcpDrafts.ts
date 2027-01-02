@@ -360,9 +360,9 @@ async function runPreflight(
       draftTimestampPayload({ ...candidate.sourceMetadata }, candidate.tradeDate, candidate.tradeTimestamp), candidate,
     );
 
-    if (!accountId && accountNameInput) {
+    if (accountNameInput) {
       const matches = accountsByName.get(accountNameInput.toLowerCase()) ?? [];
-      if (matches.length === 1) {
+      if (matches.length === 1 && !accountId) {
         accountId = matches[0]!.id;
         warnings.push(draftWarnings.account_inferred);
       } else if (matches.length > 1) {
@@ -382,6 +382,9 @@ async function runPreflight(
 
     if (account) {
       const inferredMarket = marketCodeFor(account.defaultCurrency);
+      if (marketCode && marketCode !== inferredMarket) {
+        issues.push({ code: "trade_market_mismatch", message: "Select an account matching the trade market" });
+      }
       const inferredCurrency = currencyFor(inferredMarket);
       if (!marketCode) {
         marketCode = inferredMarket;
@@ -441,15 +444,16 @@ async function runPreflight(
     }
 
     let payment: ReturnType<typeof reviewDraftPurchase> | undefined;
-    if (candidate.type === "BUY" || candidate.pointsFunding || candidate.brokerGrossAmount != null) {
-      if (candidate.type !== "BUY") {
-        issues.push({ code: "purchase_requires_buy", message: "Funding and broker gross require a purchase" });
-      } else if (account && ticker && priceCurrency && candidate.quantity && candidate.unitPrice) {
-        const profile = feeProfileForPreview(store, account, ticker);
-        if (!profile) issues.push({ code: "missing_fee_profile", message: "Select a fee profile" });
-        else if (profile.commissionCurrency !== priceCurrency || account.defaultCurrency !== priceCurrency) {
-          issues.push({ code: "currency_mismatch", message: "Trade currency must match the account and fee profile" });
-        } else try {
+    if (candidate.type !== "BUY" && (candidate.pointsFunding || candidate.brokerGrossAmount != null)) {
+      issues.push({ code: "purchase_requires_buy", message: "Funding and broker gross require a purchase" });
+    }
+    if (account && ticker && priceCurrency && candidate.type) {
+      const profile = feeProfileForPreview(store, account, ticker);
+      if (!profile) issues.push({ code: "missing_fee_profile", message: "Select a fee profile" });
+      else if (profile.commissionCurrency !== priceCurrency || account.defaultCurrency !== priceCurrency) {
+        issues.push({ code: "currency_mismatch", message: "Trade currency must match the account and fee profile" });
+      } else if (candidate.type === "BUY" && candidate.quantity && candidate.unitPrice) {
+        try {
           payment = reviewDraftPurchase({ ...candidate, quantity: candidate.quantity, unitPrice: candidate.unitPrice },
             account.id, priceCurrency, profile);
           if (payment.grossMismatch) warnings.push(draftWarnings.gross_mismatch);
@@ -518,9 +522,10 @@ async function runPreflight(
     ].join("|"));
   }
 
-  const pendingByDateKey = new Map<string, number>();
+  const pendingByDateKey = new Set<string>();
   const runningInventory = new Map<string, number>();
   for (const row of baseRows) {
+    if (row.blocking) continue;
     if (row.normalized.accountId && row.normalized.ticker) {
       const inventoryKey = `${row.normalized.accountId}:${row.normalized.ticker}`;
       if (!runningInventory.has(inventoryKey)) {
@@ -566,9 +571,7 @@ async function runPreflight(
       row.issues.push({ code: "same_day_collision", message: "Same-day trades require tradeTimestamp or bookingSequence when posted trades already exist" });
       continue;
     }
-    pendingByDateKey.set(dateKey, (pendingByDateKey.get(dateKey) ?? 0) + 1);
-
-    if (!row.normalized.tradeTimestamp && !row.normalized.bookingSequence && pendingByDateKey.get(dateKey)! > 1) {
+    if (!row.normalized.tradeTimestamp && !row.normalized.bookingSequence && pendingByDateKey.has(dateKey)) {
       row.state = "invalid";
       row.blocking = true;
       row.issues.push({ code: "ambiguous_same_day_order", message: "Same-day trades require tradeTimestamp or bookingSequence to avoid ambiguous ordering" });
@@ -591,6 +594,7 @@ async function runPreflight(
       runningInventory.set(inventoryKey, available + row.normalized.quantity);
     }
 
+    pendingByDateKey.add(dateKey);
     row.warnings = cloneWarnings(row.warnings);
   }
 
@@ -1095,14 +1099,16 @@ function buildPostingPreview(
     if (!account || !row.accountId || !row.tradeType || !row.marketCode || row.quantity === null || row.unitPrice === null || !row.priceCurrency || !row.ticker || !row.tradeDate) {
       throw routeError(409, "mcp_draft_preview_blocked", `Draft row ${row.id} is missing required posting fields`);
     }
-    if (row.accountNameInput?.trim() && row.accountNameInput.trim().toLowerCase() !== account.name.trim().toLowerCase()) {
+    const selector = row.accountNameInput?.trim().toLowerCase();
+    if (selector && (selector !== account.name.trim().toLowerCase() ||
+        store.accounts.some(other => other.id !== account.id && other.name.trim().toLowerCase() === selector))) {
       throw routeError(409, "mcp_draft_preview_blocked", "Reselect the account before posting this draft");
     }
     const profile = feeProfileForPreview(store, account, row.ticker);
     if (!profile) {
       throw routeError(409, "mcp_draft_preview_missing_fee_profile", `Draft row ${row.id} references a missing fee profile`);
     }
-    if (row.priceCurrency !== profile.commissionCurrency || row.priceCurrency !== account.defaultCurrency ||
+    if (row.marketCode !== marketCodeFor(account.defaultCurrency) || row.priceCurrency !== profile.commissionCurrency || row.priceCurrency !== account.defaultCurrency ||
         !isBookableUnitPrice(row.unitPrice) || !Number.isSafeInteger(row.quantity)) {
       throw routeError(409, "mcp_draft_preview_blocked", "Review currency, quantity and price before posting");
     }
