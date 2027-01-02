@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { compareConfirmedFunding, resolvePurchaseAmounts, purchaseLotAmounts } from "./index.js";
+import { isBookableUnitPrice, compareConfirmedFunding, resolvePurchaseAmounts, purchaseLotAmounts } from "./index.js";
 
 const cash = { quantity: 37, unitPrice: 27.05, commissionAmount: 1, taxAmount: 0 };
 
@@ -30,6 +30,11 @@ it("legacy purchase: fractional fees → retain exact debit and existing cent-ba
   expect(resolvePurchaseAmounts(trade).bookedCostAmount).toBe(1010.5555);
   expect(purchaseLotAmounts(trade)).toEqual({ totalCostAmount: 1010.5555 });
   expect(purchaseLotAmounts({ ...trade, brokerGrossAmount: 1000 })).toEqual({ totalCostAmount: 1010.5555, preserveSubcentCost: true });
+});
+
+it("new trade: preserve two-decimal price precision → reject sub-cent prices", () => {
+  expect(isBookableUnitPrice(10.004)).toBe(false);
+  expect(isBookableUnitPrice(27.05)).toBe(true);
 });
 
 it("purchase: invalid source quantity or price → reject even with broker gross", () => {

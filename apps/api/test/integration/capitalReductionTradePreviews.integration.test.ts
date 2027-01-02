@@ -42,6 +42,23 @@ describe("capital reduction ordinary and legacy AI trade review binding", () => 
   async function post(channel: Channel, extra: Record<string, unknown> = {}, change: Partial<typeof earlierBuy> = {}, key = "synthetic-proof-post") {
     return app.inject({ method: "POST", url: channel === "ordinary" ? "/portfolio/transactions" : "/ai/transactions/confirm", headers: { "idempotency-key": key }, payload: { ...body(channel, change), ...extra } });
   }
+  it("legacy AI preview: supplied commission differs → show policy comparison", async () => {
+    const payload = body("legacy AI") as { accountId: string; proposals: object[] };
+    const response = await app.inject({ method: "POST", url: "/ai/transactions/preview",
+      payload: { ...payload, proposals: [{ ...payload.proposals[0], commissionAmount: 1, taxAmount: 0 }] } });
+    expect(response.json()).toMatchObject({ rows: [{ commissionAmount: 1, calculatedCommissionAmount: 0, commissionMismatch: true }] });
+  });
+
+  it("sale after two reductions: history → match the retained cost and proceeds", async () => {
+    const result = await app.inject({ method: "POST", url: "/portfolio/transactions",
+      headers: { "idempotency-key": "after-reductions" },
+      payload: { ...earlierBuy, type: "SELL", unitPrice: 600, tradeDate: "2026-04-01" } });
+    expect(result.statusCode, result.body).toBe(200);
+    const history = (await app.inject({ method: "GET", url: "/transactions/history?type=SELL" })).json();
+    expect(history.items[0].realizedPnlBreakdown).toMatchObject({ status: "available",
+      preSaleOpenQuantity: 1, realizedPnlAmount: history.items[0].realizedPnlAmount });
+  });
+
   it("legacy AI preview: resolve account and validate bindings → no full-store read", async () => {
     const load = vi.spyOn(app.persistence, "loadStore");
     await preview("legacy AI");

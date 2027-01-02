@@ -7,7 +7,7 @@ import type { LocaleCode, PostedTransactionMutationPreviewDto, PostedTransaction
 import { CapitalReductionDependentChanges } from "../../features/capital-reduction/CapitalReductionDependentChanges";
 import { confirmPostedTransactionMutation, previewPostedTransactionUpdateBatch } from "../../features/portfolio/services/transactionMutationService";
 import { editableFunding, fundingUpdate, mutationProof } from "../../features/portfolio/fundingAmendmentMapper";
-import { tradeCopy } from "../../features/portfolio/tradeCopy";
+import { fundingMessage, tradeCopy } from "../../features/portfolio/tradeCopy";
 import { formatCurrencyAmount, resolveErrorMessage } from "../../lib/utils";
 import { newRedemption, RedemptionFields } from "../portfolio/RedemptionFields";
 import { Button } from "../ui/Button";
@@ -29,6 +29,11 @@ export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  function showError(cause: unknown) {
+    const code = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
+    setError(cause instanceof RangeError ? copy.pointsError : fundingMessage(locale, code, resolveErrorMessage(cause)));
+  }
+
   async function review() {
     setBusy(true);
     setError("");
@@ -36,7 +41,7 @@ export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
       const next = await previewPostedTransactionUpdateBatch(reason.trim(), [fundingUpdate(item, funding, Number(commission))]);
       setPreview(next);
     } catch (cause) {
-      setError(cause instanceof RangeError ? copy.pointsError : resolveErrorMessage(cause));
+      showError(cause);
     } finally {
       setBusy(false);
     }
@@ -51,7 +56,7 @@ export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
       setRun(result);
       onPosted();
     } catch (cause) {
-      setError(resolveErrorMessage(cause));
+      showError(cause);
     } finally {
       setBusy(false);
     }
@@ -61,7 +66,7 @@ export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
     {copy.done} · {(run.rebuildStatus === "partially_failed" || run.rebuildStatus === "failed") && copy.incomplete}  {run.deepLinks.runPath && <Link className="underline" href={run.deepLinks.runPath}>{copy.progress}</Link>}
   </p>;
   const row = preview?.page.items[0];
-  const money = (value: number) => formatCurrencyAmount(value, item.priceCurrency, locale, 4);
+  const money = (value: number | null) => value === null ? "—" : formatCurrencyAmount(value, item.priceCurrency, locale, 4);
   return <div className="mt-4 space-y-3 border-t pt-4 text-sm">
     <h3 className="font-semibold">{copy.amend} · {item.accountName}</h3>
     {preview ? <>
@@ -82,7 +87,10 @@ export function FundingAmendment({ item, locale, feeLabel, onPosted }: {
       <p>{copy.dividends} · {preview.summary.reopenedDividendCount} / {preview.summary.deletedDividendCount}</p>
       <p>{copy.replay} · {preview.scopes[0]?.earliestReplayDate}</p>
       <CapitalReductionDependentChanges changes={preview.dependentCapitalReductions} locale={locale} />
-      {[...preview.blockers, ...preview.warnings].map(message => <p role="alert" key={message}>{message}</p>)}
+      {preview.blockers.map(message => <p role="alert" key={message}>
+        {fundingMessage(locale, preview.errors.find(error => error.message === message)?.code, message)}
+      </p>)}
+      {preview.warnings.map(message => <p role="alert" key={message}>{fundingMessage(locale, "dividend_reentry", message)}</p>)}
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" data-testid="edit-amendment" disabled={busy}
           onClick={() => { setPreview(undefined); setError(""); }}>{copy.edit}</Button>

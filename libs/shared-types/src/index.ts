@@ -2361,7 +2361,8 @@ export interface UnrealizedPnlAnalysisDto {
   deepLink: string;
 }
 
-export type PurchaseMethod = "ONE_TIME" | "RECURRING" | "UNKNOWN";
+export const PURCHASE_METHODS = ["ONE_TIME", "RECURRING", "UNKNOWN"] as const;
+export type PurchaseMethod = typeof PURCHASE_METHODS[number];
 
 export const PURCHASE_FUNDING_FILTERS = ["CASH_ONLY", "POINTS_ONLY", "SPLIT", "WITH_CASH", "WITH_POINTS"] as const;
 export type PurchaseFundingFilter = typeof PURCHASE_FUNDING_FILTERS[number];
@@ -3695,6 +3696,25 @@ export interface PostedTransactionMutationImpactSummaryDto {
   deletedDividendCount: number;
 }
 
+export interface MutationCurrencyImpactDto {
+  accountId: string;
+  accountName: string;
+  currency: CurrencyCode;
+  costBasisDelta: number;
+  cashDelta: number;
+  pointsDelta: number;
+  realizedPnlDelta: number;
+}
+
+/** Older stored previews may lack groups. Cross-currency totals are unavailable without conversion. */
+export interface MutationBatchSummaryDto extends Pick<PostedTransactionMutationImpactSummaryDto,
+  "quantityDelta" | "reopenedDividendCount" | "deletedDividendCount"> {
+  costBasisDelta: number | null;
+  cashDelta: number | null;
+  realizedPnlDelta: number | null;
+  byAccountCurrency?: MutationCurrencyImpactDto[];
+}
+
 export interface PostedTransactionMutationScopeDto {
   accountId: string;
   accountName: string;
@@ -3756,7 +3776,7 @@ export interface PostedTransactionMutationPreviewDto {
   warnings: string[];
   blockers: string[];
   errors: PostedTransactionMutationErrorDto[];
-  summary: PostedTransactionMutationImpactSummaryDto;
+  summary: MutationBatchSummaryDto;
   page: PostedTransactionMutationPreviewPageDto;
   deepLinks: PostedTransactionMutationDeepLinksDto;
 }
@@ -3794,7 +3814,7 @@ export interface PostedTransactionMutationRunDto {
   warnings: string[];
   blockers: string[];
   errors: PostedTransactionMutationErrorDto[];
-  summary: PostedTransactionMutationImpactSummaryDto;
+  summary: MutationBatchSummaryDto;
   affectedAccountIds: string[];
   affectedTickers: Array<{ ticker: string; marketCode: MarketCode }>;
   scopes: PostedTransactionMutationScopeDto[];
@@ -3848,6 +3868,8 @@ export interface DraftPurchaseInput {
   pointsFunding?: Partial<Omit<import("@vakwen/domain").PointsFunding, "cashDerived">> | null;
 }
 
+export type DraftWarningCode = "account_inferred" | "market_inferred" | "currency_inferred" | "gross_mismatch" | "fee_override" | "other";
+
 export interface TransactionDraftRowDto extends DraftPurchaseInput {
   settlementDate?: string | null;
   purchaseMethod?: PurchaseMethod | null;
@@ -3879,6 +3901,7 @@ export interface TransactionDraftRowDto extends DraftPurchaseInput {
   sourceSnippet: string | null;
   preflightIssues: unknown[];
   warnings: unknown[];
+  warningCodes?: DraftWarningCode[];
   confirmedTradeEventId: string | null;
   confirmedAt: string | null;
   deletedPostedTransaction?: {
@@ -3992,6 +4015,7 @@ export interface McpTransactionDraftPostingPreviewRowDto extends DraftPurchaseIn
   calculatedTaxAmount: number;
   feesSource: "CALCULATED" | "MANUAL" | "SOURCE_PROVIDED";
   netCashImpactAmount: number;
+  warningCodes?: DraftWarningCode[];
   warnings: string[];
   suggestions: string[];
   sourceSnippet: string | null;

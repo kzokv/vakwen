@@ -160,7 +160,7 @@ export function DeleteConfirmationDialog({
                   {dict.mutations.deleteImpactDetail
                     .replace(
                       "{cashDelta}",
-                      formatCurrencyAmount(preview.summary.cashDelta, transaction.priceCurrency, locale),
+                      preview.summary.cashDelta === null ? "—" : formatCurrencyAmount(preview.summary.cashDelta, transaction.priceCurrency, locale, 4),
                     )
                     .replace("{quantityDelta}", formatNumber(preview.summary.quantityDelta, locale))}
                 </p>

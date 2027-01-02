@@ -135,7 +135,7 @@ describePostgres("currency_wallet_snapshots — end-to-end + schema regressions"
     const accountId = accResult.rows[0].id;
 
     await seedCash({ id: "kzo165-cl-1", userId, accountId, entryDate: "2025-01-02", amount: 10000, currency: "TWD" });
-    await seedCash({ id: "kzo165-cl-2", userId, accountId, entryDate: "2025-01-05", amount: -3000, currency: "TWD" });
+    await seedCash({ id: "kzo165-cl-2", userId, accountId, entryDate: "2025-01-05", amount: -3000.0125, currency: "TWD" });
 
     const result = await generateCurrencyWalletSnapshots(userId, persistence!);
     expect(result.totalRows).toBe(2);
@@ -152,7 +152,7 @@ describePostgres("currency_wallet_snapshots — end-to-end + schema regressions"
     expect(Number(rows.rows[0].balance_native)).toBe(10000);
     expect(rows.rows[0].currency.trim()).toBe("TWD");
     expect(rows.rows[1].date).toBe("2025-01-05");
-    expect(Number(rows.rows[1].balance_native)).toBe(7000);
+    expect(Number(rows.rows[1].balance_native)).toBe(6999.9875);
   });
 
   it("USD wallet rows carry wacFxToUsd=1.0, realizedFxPnlLifetime=0, providerSource='frankfurter' (D10)", async () => {

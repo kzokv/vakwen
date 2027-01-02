@@ -1,12 +1,14 @@
 import type { DraftPurchaseInput, LocaleCode, McpTransactionDraftPostingPreviewDto as Preview } from "@vakwen/shared-types";
+import type { DraftRowPatch } from "./service";
+import type { TransactionDraftRowDto } from "@vakwen/shared-types";
 import { tradeCopy } from "../portfolio/tradeCopy";
 
-export function hasPayment(row: DraftPurchaseInput) {
+export function requiresPaymentReview(row: DraftPurchaseInput) {
   return row.pointsFunding != null || row.brokerGrossAmount != null || ("funding" in row && row.funding === "CASH_ONLY");
 }
 
 export function requiresReview(preview: Preview) {
-  return !!preview.dependentCapitalReductions?.length || preview.rows.some(hasPayment);
+  return !!preview.dependentCapitalReductions?.length || preview.rows.some(requiresPaymentReview);
 }
 
 export function matchesDraftPreview(preview: Preview, batch: { id: string; version: number },
@@ -21,7 +23,7 @@ export function matchesDraftPreview(preview: Preview, batch: { id: string; versi
     return ids.has(item.id) && !!row &&
       (item.brokerGrossAmount == null || row.brokerGrossAmount === item.brokerGrossAmount) &&
       (!item.pointsFunding || !!row.pointsFunding) &&
-      (!hasPayment(row) || (row.bookedCostAmount != null && row.netCashImpactAmount != null &&
+      (!requiresPaymentReview(row) || (row.bookedCostAmount != null && row.netCashImpactAmount != null &&
         (!row.pointsFunding || row.pointsRedemptionAmount != null)));
   });
 }
@@ -34,10 +36,10 @@ export function paymentIssue(value: unknown, locale: LocaleCode) {
     }
     return copy.evidence + " · " + copy.pointsError;
   }
-  if (value === "account inferred from unique account name") return copy.inferredAccount;
-  if (value === "marketCode inferred from account") return copy.inferredMarket;
-  if (value === "priceCurrency inferred from account") return copy.inferredCurrency;
-  if (typeof value === "string" && value.startsWith("Broker gross differs")) return copy.grossWarning;
+  if (value === "account_inferred") return copy.inferredAccount;
+  if (value === "market_inferred") return copy.inferredMarket;
+  if (value === "currency_inferred") return copy.inferredCurrency;
+  if (value === "gross_mismatch") return copy.grossWarning;
   return undefined;
 }
 
@@ -57,7 +59,60 @@ export function invalidDraftPayment(input: DraftPurchaseInput) {
       ? invalidCount(line.count) : line.programs.some(detail => invalidCount(detail.count))));
 }
 
-export function reviewWarnings(warnings: string[], locale: LocaleCode) {
-  return warnings.filter(warning => !/^(Broker gross differs|Manual (commission|tax)|Commission was explicitly|Tax was explicitly)/.test(warning))
-    .map(warning => paymentIssue(warning, locale) ?? warning);
+export function reviewWarnings(row: Preview["rows"][number], locale: LocaleCode) {
+  return row.warnings.flatMap((warning, index) => {
+    const code = row.warningCodes?.[index];
+    if (code === "gross_mismatch" || code === "fee_override") return [];
+    return [paymentIssue(code, locale) ?? warning];
+  });
+}
+
+export function draftIssues(row: TransactionDraftRowDto, locale: LocaleCode, fallback: (value: unknown) => string) {
+  return [
+    ...row.preflightIssues.map(issue => paymentIssue(issue, locale) ?? fallback(issue)),
+    ...row.warnings.map((warning, index) => paymentIssue(row.warningCodes?.[index], locale) ?? fallback(warning)),
+  ];
+}
+
+type DraftEdit = Partial<Record<Exclude<keyof DraftRowPatch, keyof DraftPurchaseInput>, string>> & { payment: DraftPurchaseInput };
+
+export function buildDraftPatch(edit: DraftEdit, row: TransactionDraftRowDto): DraftRowPatch {
+  const patch: DraftRowPatch = {};
+  const isBuy = (edit.type ?? row.type) === "BUY";
+  const payment = isBuy ? edit.payment : { brokerGrossAmount: null, pointsFunding: null };
+  if ((payment.brokerGrossAmount ?? null) !== (row.brokerGrossAmount ?? null)) {
+    patch.brokerGrossAmount = payment.brokerGrossAmount ?? null;
+  }
+  if (JSON.stringify(payment.pointsFunding ?? null) !== JSON.stringify(row.pointsFunding ?? null)) {
+    patch.pointsFunding = payment.pointsFunding ?? null;
+  }
+  for (const key of ["accountName", "ticker", "priceCurrency", "tradeDate", "settlementDate", "tradeTimestamp", "note", "sourceSnippet"] as const) {
+    if (edit[key] === undefined) continue;
+    const original = key === "accountName" ? row.accountName ?? row.accountNameInput : row[key];
+    const text = edit[key].trim();
+    const value = (key === "ticker" || key === "priceCurrency" ? text.toUpperCase() : text) || null;
+    if (value !== (original?.trim() || null)) patch[key] = value;
+  }
+  for (const key of ["quantity", "unitPrice", "commissionAmount", "taxAmount", "bookingSequence"] as const) {
+    if (edit[key] === undefined) continue;
+    const value = edit[key].trim() ? Number(edit[key]) : null;
+    if (value !== null && !Number.isFinite(value)) throw new RangeError("Invalid number");
+    if (value !== (row[key] ?? null)) patch[key] = value;
+  }
+  if (edit.type !== undefined && edit.type !== (row.type ?? "")) {
+    patch.type = edit.type === "BUY" || edit.type === "SELL" ? edit.type : null;
+  }
+  const market = edit.marketCode;
+  if (market !== undefined && market !== (row.marketCode ?? "")) {
+    patch.marketCode = market === "TW" || market === "US" || market === "AU" ? market : null;
+  }
+  if (edit.purchaseMethod !== undefined) {
+    const method = isBuy ? edit.purchaseMethod || null : null;
+    if (method !== (row.purchaseMethod ?? null)) patch.purchaseMethod = method as DraftRowPatch["purchaseMethod"];
+  }
+  if (edit.isDayTrade !== undefined) {
+    const dayTrade = edit.isDayTrade === "" ? null : edit.isDayTrade === "true";
+    if (dayTrade !== row.isDayTrade) patch.isDayTrade = dayTrade;
+  }
+  return patch;
 }

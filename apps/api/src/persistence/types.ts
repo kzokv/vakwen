@@ -2517,14 +2517,7 @@ export interface PostedTransactionMutationPreviewRecord {
   confirmationDigest: string;
   fingerprint: string;
   batchLimit: number;
-  summary: {
-    quantityDelta: number;
-    costBasisDelta: number;
-    realizedPnlDelta: number;
-    cashDelta: number;
-    reopenedDividendCount: number;
-    deletedDividendCount: number;
-  };
+  summary: import("@vakwen/shared-types").MutationBatchSummaryDto;
   warnings: string[];
   blockers: string[];
   errors: PostedTransactionMutationErrorRecord[];
@@ -2623,7 +2616,6 @@ export interface CashLedgerEntryForBalance {
  * Reversal pairs are filtered out upstream by getCashLedgerEntriesForWalletReplay.
  */
 export interface CashLedgerEntryForWalletReplay {
-  pointsSettlement?: boolean;
   id: string;
   accountId: string;
   currency: string;

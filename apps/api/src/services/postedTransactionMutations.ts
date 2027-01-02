@@ -7,6 +7,7 @@ import type {
   PostedTransactionMutationDeleteItemDto,
   PostedTransactionMutationErrorDto,
   PostedTransactionMutationImpactSummaryDto,
+  MutationBatchSummaryDto, MutationCurrencyImpactDto,
   PostedTransactionMutationOperation,
   PostedTransactionMutationPreviewDto,
   PostedTransactionMutationPreviewItemDto,
@@ -328,6 +329,41 @@ function buildImpact(before: PostedTransactionMutationTransactionFactsDto | null
     reopenedDividendCount: 0,
     deletedDividendCount: before && !after ? 1 : 0,
   };
+}
+
+function summarizeMutation(items: PostedTransactionMutationPreviewItemDto[]): MutationBatchSummaryDto {
+  const groups = new Map<string, MutationCurrencyImpactDto>();
+  const countedScopes = new Set<string>();
+  let quantityDelta = 0, reopenedDividendCount = 0, deletedDividendCount = 0;
+  for (const { before, after, impacts } of items) {
+    const trade = before ?? after;
+    if (!trade) throw routeError(409, "missing_trade_facts", "Mutation lacks a trade");
+    const { accountId, accountName, priceCurrency: currency } = trade;
+    const key = JSON.stringify([accountId, currency]);
+    const group = groups.get(key) ?? {
+      accountId, accountName, currency, costBasisDelta: 0, realizedPnlDelta: 0, cashDelta: 0, pointsDelta: 0,
+    };
+    group.cashDelta = roundToDecimal(group.cashDelta + impacts.cashDelta, 4);
+    group.costBasisDelta = roundToDecimal(group.costBasisDelta + impacts.costBasisDelta, 4);
+    group.pointsDelta = roundToDecimal(group.pointsDelta + (after?.pointsRedemptionAmount ?? 0)
+      - (before?.pointsRedemptionAmount ?? 0), 4);
+    quantityDelta = roundToDecimal(quantityDelta + impacts.quantityDelta, 8);
+    // Every item in a replay scope carries that scope's combined P&L and dividend impact.
+    const scope = scopeKey(trade);
+    if (!countedScopes.has(scope)) {
+      countedScopes.add(scope);
+      group.realizedPnlDelta = roundToDecimal(group.realizedPnlDelta + impacts.realizedPnlDelta, 2);
+      reopenedDividendCount += impacts.reopenedDividendCount;
+      deletedDividendCount += impacts.deletedDividendCount;
+    }
+    groups.set(key, group);
+  }
+  const byAccountCurrency = [...groups.values()];
+  const singleCurrency = new Set(byAccountCurrency.map(row => row.currency)).size === 1;
+  const total = (field: "cashDelta" | "costBasisDelta" | "realizedPnlDelta") => singleCurrency
+    ? roundToDecimal(byAccountCurrency.reduce((sum, row) => sum + row[field], 0), 4) : null;
+  return { quantityDelta, reopenedDividendCount, deletedDividendCount, byAccountCurrency,
+    cashDelta: total("cashDelta"), costBasisDelta: total("costBasisDelta"), realizedPnlDelta: total("realizedPnlDelta") };
 }
 
 function scopeKey(scope: ScopeLike): string {
@@ -896,36 +932,7 @@ async function simulateMutation(
       ];
     }
   }
-  const itemSummary = previewItems.reduce<PostedTransactionMutationImpactSummaryDto>((acc, item) => ({
-    quantityDelta: roundToDecimal(acc.quantityDelta + item.impacts.quantityDelta, 8),
-    costBasisDelta: roundToDecimal(acc.costBasisDelta + item.impacts.costBasisDelta, 4),
-    realizedPnlDelta: acc.realizedPnlDelta,
-    cashDelta: roundToDecimal(acc.cashDelta + item.impacts.cashDelta, 4),
-    reopenedDividendCount: acc.reopenedDividendCount,
-    deletedDividendCount: acc.deletedDividendCount,
-  }), {
-    quantityDelta: 0,
-    costBasisDelta: 0,
-    realizedPnlDelta: 0,
-    cashDelta: 0,
-    reopenedDividendCount: 0,
-    deletedDividendCount: 0,
-  });
-  const scopeSummary = [...scopeImpacts.values()].reduce<Pick<PostedTransactionMutationImpactSummaryDto, "realizedPnlDelta" | "reopenedDividendCount" | "deletedDividendCount">>((acc, impact) => ({
-    realizedPnlDelta: roundToDecimal(acc.realizedPnlDelta + impact.realizedPnlDelta, 2),
-    reopenedDividendCount: acc.reopenedDividendCount + impact.reopenedDividendCount,
-    deletedDividendCount: acc.deletedDividendCount + impact.deletedDividendCount,
-  }), {
-    realizedPnlDelta: 0,
-    reopenedDividendCount: 0,
-    deletedDividendCount: 0,
-  });
-  const summary: PostedTransactionMutationImpactSummaryDto = {
-    ...itemSummary,
-    realizedPnlDelta: scopeSummary.realizedPnlDelta,
-    reopenedDividendCount: scopeSummary.reopenedDividendCount,
-    deletedDividendCount: scopeSummary.deletedDividendCount,
-  };
+  const summary = summarizeMutation(previewItems);
   const finalAccountRevisions = await readAccountRevisions(
     persistence,
     ownerUserId,

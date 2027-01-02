@@ -54,6 +54,13 @@ export async function verifyPointsRollout(app: App) {
   try {
     const { batch } = await createTransactionDraftBatch(deps, { candidates: [{ ...buy, rowNumber: 1, recordType: "trade",
       pointsFunding, purchaseMethod: "RECURRING", settlementDate: "2026-01-08", note: "Synthetic recurring order" }] });
+    const [saved] = await persistence.listAiTransactionDraftRows(batch.id);
+    for (const amount of [undefined, 1001.4]) {
+      const invalid = await app.inject({ method: "PATCH", url: "/ai/transaction-drafts/" + batch.id + "/rows/" + saved!.id,
+        payload: { expectedVersion: saved!.version, patch: { quantity: 100, unitPrice: 10.004, brokerGrossAmount: null,
+          pointsFunding: { ...pointsFunding, amount } } } });
+      expect(invalid.statusCode, invalid.body).toBe(400);
+    }
     const preview = await getTransactionDraftPostingPreview(deps, { batchId: batch.id });
     expect(preview.rows).toMatchObject([{ bookedCostAmount: 1001, netCashImpactAmount: 0, pointsRedemptionAmount: 1001 }]);
     const row = (await persistence.listAiTransactionDraftRows(batch.id))[0]!;

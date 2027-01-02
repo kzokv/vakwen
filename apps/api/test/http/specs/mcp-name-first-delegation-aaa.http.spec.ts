@@ -201,22 +201,19 @@ test.describe("MCP name-first delegation", () => {
     await sharesApi.assert.mxAssertEqual(accountCreate.account.name, accountName, "created account name");
     assertNoVisibleIds(accountCreate, "account create");
 
+    const candidates = [
+      { rowNumber: 1, recordType: "trade", accountName, type: "BUY", ticker: "2330", marketCode: "TW",
+        quantity: 1, unitPrice: 100, priceCurrency: "TWD", tradeDate: "2026-04-01",
+        brokerGrossAmount: 101, commissionAmount: 1, taxAmount: 0 },
+      { rowNumber: 2, recordType: "trade", accountName: "Main", type: "BUY", ticker: "2330", marketCode: "TW",
+        quantity: 37, unitPrice: 27.05, priceCurrency: "TWD", tradeDate: "2026-04-02",
+        brokerGrossAmount: 1000, commissionAmount: 1, taxAmount: 0,
+        pointsFunding: { evidence: "USER_INSTRUCTION", currency: "TWD", cashAmount: 0 } },
+    ];
     const preflightText = await callMcpTool(request, headers, sessionId, "preflight_transaction_draft_candidates_by_name", {
       portfolio: portfolioSelector,
       sourceLabel: "MCP AAA delegated draft",
-      candidates: [{
-        rowNumber: 1,
-        recordType: "trade",
-        accountName,
-        type: "BUY",
-        ticker: "2330",
-        marketCode: "TW",
-        quantity: 1,
-        unitPrice: 100,
-        priceCurrency: "TWD",
-        tradeDate: "2026-04-01",
-        brokerGrossAmount: 101, commissionAmount: 1, taxAmount: 0,
-      }],
+      candidates,
     });
     const preflight = mcpConfirmation(
       preflightText,
@@ -225,19 +222,7 @@ test.describe("MCP name-first delegation", () => {
     const createdBatchText = await callMcpTool(request, headers, sessionId, "create_transaction_draft_batch_by_name", {
       portfolio: portfolioSelector,
       sourceLabel: "MCP AAA delegated draft",
-      candidates: [{
-        rowNumber: 1,
-        recordType: "trade",
-        accountName,
-        type: "BUY",
-        ticker: "2330",
-        marketCode: "TW",
-        quantity: 1,
-        unitPrice: 100,
-        priceCurrency: "TWD",
-        tradeDate: "2026-04-01",
-        brokerGrossAmount: 101, commissionAmount: 1, taxAmount: 0,
-      }],
+      candidates,
       confirmationSummary: preflight.confirmationSummary,
       confirmationDigest: preflight.confirmationDigest,
     });
@@ -252,7 +237,7 @@ test.describe("MCP name-first delegation", () => {
     const postingPreviewText = await callMcpTool(request, headers, sessionId, "get_transaction_draft_posting_preview_by_name", {
       portfolio: portfolioSelector,
       batchLabel,
-      rowNumbers: [1],
+      rowNumbers: [1, 2],
     });
     const postingPreview = mcpStructuredContent<{
       preview: { rows: Array<{ rowNumber: number; accountName: string; netCashImpactAmount: number; bookedCostAmount: number }> };
@@ -262,12 +247,14 @@ test.describe("MCP name-first delegation", () => {
     await sharesApi.assert.mxAssertEqual(postingPreview.preview.rows[0]?.accountName, accountName, "posting account name");
     await sharesApi.assert.mxAssertEqual(postingPreview.preview.rows[0]?.netCashImpactAmount, -102, "broker cash impact");
     await sharesApi.assert.mxAssertEqual(postingPreview.preview.rows[0]?.bookedCostAmount, 102, "broker booked cost");
+    await sharesApi.assert.mxAssertEqual(postingPreview.preview.rows[1]?.netCashImpactAmount, 0, "funded cash impact");
+    await sharesApi.assert.mxAssertEqual(postingPreview.preview.rows[1]?.bookedCostAmount, 1001, "funded booked cost");
     assertNoVisibleIds(postingPreview, "posting preview");
 
     const postedText = await callMcpTool(request, headers, sessionId, "post_transaction_draft_rows_by_name", {
       portfolio: portfolioSelector,
       batchLabel,
-      rowNumbers: [1],
+      rowNumbers: [1, 2],
       idempotencyKey: "mcp-name-first-aaa-post",
       confirmationSummary: postingPreview.confirmationSummary,
       confirmationDigest: postingPreview.confirmationDigest,
@@ -277,7 +264,7 @@ test.describe("MCP name-first delegation", () => {
       "post_transaction_draft_rows_by_name",
     );
     await sharesApi.assert.mxAssertEqual(posted.outcome, "posted", "posting outcome");
-    await sharesApi.assert.mxAssertEqual(posted.createdTransactionCount, 1, "created transaction count");
+    await sharesApi.assert.mxAssertEqual(posted.createdTransactionCount, 2, "created transaction count");
     assertNoVisibleIds(posted, "posting result");
 
     const contributions = await callMcpTool(request, headers, sessionId, "get_points_contributions", {
@@ -285,6 +272,12 @@ test.describe("MCP name-first delegation", () => {
     });
     const report = mcpStructuredContent<{ total: number }>(contributions, "get_points_contributions");
     await sharesApi.assert.mxAssertEqual(report.total, 0, "cash purchases do not contribute points");
+
+    const funded = await callMcpTool(request, headers, sessionId, "get_points_contributions", {
+      portfolio: portfolioSelector, accountNames: ["Main"], ticker: "2330",
+    });
+    const rewards = mcpStructuredContent<{ totals: Array<{ amount: number }> }>(funded, "get_points_contributions");
+    await sharesApi.assert.mxAssertEqual(rewards.totals[0]?.amount, 1001, "external reward contribution");
 
     const recentText = await callMcpTool(request, headers, sessionId, "get_recent_transactions", {
       portfolio: portfolioSelector,

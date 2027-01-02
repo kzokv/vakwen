@@ -1,3 +1,4 @@
+import { routeError } from "../lib/routeError.js";
 import { resolvePurchaseAmounts } from "@vakwen/domain";
 import { currencyFor } from "@vakwen/shared-types";
 import type { AccountingStore } from "../types/store.js";
@@ -9,7 +10,7 @@ export function assertPointsSettlements(userId: string, { facts }: AccountingSto
   for (const entry of facts.cashLedgerEntries) {
     const trade = entry.relatedTradeEventId && purchases.get(entry.relatedTradeEventId);
     if (!trade) {
-      if (entry.amount === 0) throw new Error("Zero settlement requires a points purchase");
+      if (entry.amount === 0) throw routeError(409, "invalid_points_settlement", "Zero settlement requires a points purchase");
       continue;
     }
     if (seen.has(trade.id) || trade.type !== "BUY" || trade.userId !== userId ||
@@ -19,9 +20,9 @@ export function assertPointsSettlements(userId: string, { facts }: AccountingSto
         entry.sourceReference !== trade.id || entry.amount !== resolvePurchaseAmounts(trade).cashImpactAmount || entry.relatedDividendLedgerEntryId ||
         entry.relatedCapitalReductionId || entry.fxTransferId || entry.fxRateToUsd != null ||
         entry.reversalOfCashLedgerEntryId || entry.entryDate !== trade.tradeDate) {
-      throw new Error("Invalid or duplicate points settlement");
+      throw routeError(409, "invalid_points_settlement", "Invalid or duplicate points settlement");
     }
     seen.add(trade.id);
   }
-  if (seen.size !== purchases.size) throw new Error("Missing points settlement");
+  if (seen.size !== purchases.size) throw routeError(409, "invalid_points_settlement", "Missing points settlement");
 }

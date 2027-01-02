@@ -63,3 +63,20 @@ export function tradeCopy(locale: LocaleCode) {
     commissionWarning: "Commission differs from the estimate. Your amount will be used.",
   };
 }
+
+export function fundingMessage(locale: LocaleCode, code: unknown, fallback: string) {
+  if (locale !== "zh-TW") return fallback;
+  switch (code) {
+    case "invalid_purchase":
+    case "invalid_points_settlement": return tradeCopy(locale).pointsError;
+    case "points_disabled": return "此帳戶尚未開放點數折抵。";
+    case "points_paused": return "目前暫停新增點數折抵。";
+    case "posted_transaction_mutation_no_changes": return "請先修改付款資料再預覽。";
+    case "posted_transaction_mutation_inventory_conflict": return "更正後持股不足，請核對交易時間、數量及後續賣出紀錄。";
+    case "posted_transaction_mutation_preview_stale":
+    case "posted_transaction_mutation_preview_expired":
+    case "posted_transaction_mutation_confirmation_conflict": return "預覽已失效，請返回編輯並重新預覽。";
+    case "dividend_reentry": return "請核對受影響的股利，刪除交易後需重新登錄已入帳的股利。";
+    default: return "無法完成付款更正，請核對交易及付款資料後再試。";
+  }
+}

@@ -91,10 +91,10 @@ export function PointsContributions({ accounts, locale, revision }: Props) {
             </section>)}
           </div>
           <div className="overflow-x-auto"><table className="w-full text-left" aria-label={copy.detail}>
-            <thead><tr>{[copy.date, copy.account, copy.ticker, copy.program, copy.amount].map(title =>
-              <th key={title} className="p-2" scope="col">{title}</th>)}</tr></thead>
+            <thead><tr>{[copy.date, copy.account, copy.ticker, copy.program, copy.amount].map((title, index) =>
+              <th key={title} className={index === 0 ? "sticky left-0 z-10 bg-background p-2" : "p-2"} scope="col">{title}</th>)}</tr></thead>
             <tbody>{data.items.map((item, index) => <tr key={data.offset + index} className="border-t">
-              <td className="whitespace-nowrap p-2">{item.tradeDate}</td><td className="p-2">{item.accountName}</td>
+              <td className="sticky left-0 z-10 whitespace-nowrap bg-background p-2">{item.tradeDate}</td><td className="p-2">{item.accountName}</td>
               <td className="p-2">{item.ticker} · {item.marketCode}</td>
               <td className="p-2">{item.program ?? (item.category === "UNKNOWN" ? trade.unknown : trade.unallocated)}</td>
               <td className="whitespace-nowrap p-2 tabular-nums">{item.currency} {money(item.amount, item.currency)}</td>

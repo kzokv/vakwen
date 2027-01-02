@@ -70,6 +70,12 @@ describe("computeRealizedFxPnl", () => {
 // ── applyEntryToWalletState — Case A: no FX rate ─────────────────────────────
 
 describe("applyEntryToWalletState — Case A (fxRateToUsd: null)", () => {
+  it("cash controls: replay four fractional charges → wallet agrees with the ledger", () => {
+    let wallet: WalletState = { balance: 100, wacFxToUsd: null, realizedFxPnlLifetime: 0 };
+    for (let i = 0; i < 4; i++) wallet = applyEntryToWalletState(wallet, entry({ amount: -10.0125, fxRateToUsd: null }));
+    expect(wallet.balance).toBe(59.95);
+  });
+
   it("points settlement: zero without FX → preserve even a sub-cent wallet balance", () => {
     const prev = { balance: 7.1234, wacFxToUsd: 0.032, realizedFxPnlLifetime: 2.35 };
     expect(applyEntryToWalletState(prev, entry({ amount: 0, fxRateToUsd: null }))).toEqual(prev);

@@ -139,6 +139,7 @@ services:
       args:
         NEXT_PUBLIC_API_BASE_URL: http://localhost:4300
         NEXT_PUBLIC_AUTH_MODE: ${AUTH_MODE:-oauth}
+        NEXT_PUBLIC_POINTS_PURCHASES: "${NEXT_PUBLIC_POINTS_PURCHASES:-false}"
     image: vakwen-local-web:${IMAGE_TAG:-latest}
     container_name: vakwen-local-web
     restart: unless-stopped
@@ -157,6 +158,7 @@ services:
       # Build-time NEXT_PUBLIC_* args are NOT inherited by the Dockerfile runtime
       # stage; the web server (proxy.ts, auth.ts) reads process.env at runtime.
       NEXT_PUBLIC_AUTH_MODE: ${AUTH_MODE:-oauth}
+      NEXT_PUBLIC_POINTS_PURCHASES: "${NEXT_PUBLIC_POINTS_PURCHASES:-false}"
       DEMO_MODE_ENABLED: ${DEMO_MODE_ENABLED:-false}
     networks:
       - vakwen-local-net

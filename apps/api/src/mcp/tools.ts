@@ -4,7 +4,7 @@ import { capitalReductionInputSchema, capitalReductionConfirmSchema, capitalRedu
 import { z } from "zod";
 import {
   ACCOUNT_DEFAULT_CURRENCIES,
-  MARKET_CODES, PURCHASE_FUNDING_FILTERS,
+  MARKET_CODES, PURCHASE_METHODS, PURCHASE_FUNDING_FILTERS,
   REPORT_CURRENCY_MODES,
   REPORT_SCOPES,
   type AiConnectorAccessKind,
@@ -221,7 +221,7 @@ const postedTransactionMutationPreviewQuerySchema = z.object({
   status: z.enum(["changed", "deleted", "unchanged", "warning", "blocked"]).optional(),
 }).strict();
 
-const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
+const purchaseMethodSchema = z.enum(PURCHASE_METHODS);
 const draftRecordTypeSchema = z.enum(["trade", "unsupported"]);
 
 export const mcpDraftCandidateSchema = z.object({
@@ -254,6 +254,11 @@ export const mcpDraftCandidateSchema = z.object({
 const mcpDraftRowPatchSchema = mcpDraftCandidateSchema
   .omit({ rowNumber: true })
   .extend({ recordType: draftRecordTypeSchema,
+    sourceSnippet: mcpDraftCandidateSchema.shape.sourceSnippet.nullable(),
+    accountName: accountNameSchema.nullable(),
+    marketCode: marketCodeSchema.nullable(),
+    quantity: mcpDraftCandidateSchema.shape.quantity.nullable(),
+    unitPrice: mcpDraftCandidateSchema.shape.unitPrice.nullable(),
     commissionAmount: bookedChargeFieldSchema("Commission").nullable(),
     taxAmount: bookedChargeFieldSchema("Tax").nullable(),
   })
