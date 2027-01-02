@@ -26,6 +26,7 @@ const { PostgresPersistence } = await import("../../src/persistence/postgres.js"
 const { loadMigrationManifest } = await import("../../src/persistence/migrationManifest.js");
 const {
   createFxTransfer,
+  estimateFxTransfer,
   reverseFxTransfer,
   updateFxTransfer,
 } = await import("../../src/services/fxTransferService.js");
@@ -292,6 +293,34 @@ describePostgres("fx-transfer service (postgres integration)", () => {
         effectiveRate: 0.032,
       }),
     ).rejects.toMatchObject({ code: "fx_transfer_already_reversed", statusCode: 409 });
+  });
+
+  it("fractional cash: reject rounded-up creation and edit → preserve both legs and audit history", async () => {
+    await seedTwdCash(-1900.0025, "fractional-debit");
+    const input = {
+      fromAccountId: twdAccountId, toAccountId: usdAccountId, entryDate: "2026-04-01",
+      fromAmount: 100, toAmount: 3.2, effectiveRate: 0.032,
+    };
+    const rejected = { code: "fx_transfer_insufficient_balance", statusCode: 400 };
+    await expect(estimateFxTransfer(persistence!, userId, input)).resolves.toMatchObject({
+      fromAccountAvailableBalance: 99.9975, insufficientBalance: true,
+    });
+    await expect(createFxTransfer(persistence!, userId, input)).rejects.toMatchObject(rejected);
+    const created = await createFxTransfer(persistence!, userId, { ...input, fromAmount: 50, toAmount: 1.6 });
+    await expect(updateFxTransfer(persistence!, userId, created.fxTransferId, {
+      fromAmount: 100, toAmount: 3.2, effectiveRate: 0.032,
+    })).rejects.toMatchObject(rejected);
+
+    const legs = await pool.query(
+      "SELECT id, amount::float8 FROM cash_ledger_entries WHERE user_id=$1 AND fx_transfer_id IS NOT NULL ORDER BY amount",
+      [userId],
+    );
+    expect(legs.rows).toEqual([{ id: created.legOutId, amount: -50 }, { id: created.legInId, amount: 1.6 }]);
+    const audit = await pool.query(
+      "SELECT action FROM audit_log WHERE actor_user_id=$1 AND action IN ('fx_transfer_created', 'fx_transfer_updated')",
+      [userId],
+    );
+    expect(audit.rows).toEqual([{ action: "fx_transfer_created" }]);
   });
 
   it("D7 synchronous balance pre-check rejects when the live SUM excludes reversal pairs but is still short", async () => {

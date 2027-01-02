@@ -10,6 +10,17 @@ Use only synthetic portfolios in a disposable environment. This rehearsal covers
 4. Upgrade every reader, writer, worker and replay process before enabling funding. Drain all old processes. Remove `POINTS_PURCHASE_ACCOUNT_IDS`, `POINTS_PURCHASE_NEW_WRITES_PAUSED` and `NEXT_PUBLIC_POINTS_PURCHASES` from deployment environments and builds. The new binaries ignore them. An old API can still accept legacy grants, so do not run mixed writers.
 5. Verify **Admin Settings → Reward funding** shows **Off**. Migration 130 inserts one policy and never overwrites an existing policy. No legacy grant is imported. Saving changes does not rewrite trades.
 
+## Reconcile historical wallets before accepting writes
+
+Migration 129 widens the column. It leaves existing snapshot amounts unchanged. Cash-only settlements since migration 100 can contain fractional cents even with funding off.
+
+1. On an isolated restore, run the [read-only wallet check](../../db/checks/wallet-reconciliation.sql) before and after the upgrade. It follows active accounts and excludes both sides of reversals. Record each affected owner, account and currency, the first fractional date, and any missing, extra or unequal daily snapshots.
+2. Stop for any `first_fx_overdraft`. A later credit may hide an earlier shortfall. Review the original transfer and account records before any correction. Never round up the balance or insert a balancing entry to force replay.
+3. For each affected owner, run [generateCurrencyWalletSnapshots](../../apps/api/src/services/currencyWalletSnapshotGeneration.ts) from the upgraded application against the restored database. Rebuild the complete history twice. Compare ledger IDs and amounts, daily balances, weighted-average rates and realized FX gains. Review changes from the first fractional movement onward. Stop on any replay failure, ledger mutation, unexplained FX difference or disagreement between runs.
+4. Recheck the report. Fractional histories remain listed after a successful rebuild. Require zero mismatched days and no FX overdrafts. This query checks cash, so verify FX rates and gains separately.
+
+The managed KZO-301 rehearsal starts at migration 125 with a 100.0025 purchase and linked FX transfers. The old TWD balance of 100 becomes 99.9975, with weighted USD cost 0.03099999 and realized gain USD 0.30. It also checks that an overdrawn historical transfer cannot replace previously published snapshots.
+
 ## Review and migrate access
 
 1. Map the saved brokerage IDs to owners using the authenticated account inventory for each portfolio. Review every other account belonging to that owner. Enabling one owner includes **all current and future brokerage accounts**. Leave ambiguous or account-only grants disabled until that broader scope is approved.

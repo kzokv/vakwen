@@ -25,7 +25,7 @@ import type { CapitalReductionPreviewDto, CapitalReductionTradePreviewDto } from
 import { createTransaction } from "../../src/services/portfolio.js";
 import { capitalReductionInput, confirmation, postCapitalReduction, seedCapitalReductionHolding } from "../helpers/capitalReductionFixtures.js";
 import { verifyPointsRollout } from "../helpers/pointsRollout.js";
-import { seedLegacyPortfolio, verifyUpgradedPortfolio, verifyPointsRecovery } from "../helpers/pointsUpgrade.js";
+import { seedLegacyPortfolio, verifyHistoricalWalletRebuild, verifyUpgradedPortfolio, verifyPointsRecovery } from "../helpers/pointsUpgrade.js";
 import { loadMigrationManifest } from "../../src/persistence/migrationManifest.js";
 import {
   verifyBrokerGrossReplay, verifyPointsPurchase, verifySplitPurchase, verifyRedemptions, verifyFundingRecompute, verifyFundingAmendment, verifyFundedDraft,
@@ -85,6 +85,14 @@ async function applyBaselineMigration(): Promise<void> {
 }
 
 describePostgres("points migration and rollout", () => {
+  it("legacy fractional settlement and FX: upgrade and rebuild twice → reconcile daily cash, basis and realized gain", async () => {
+    await resetDatabase();
+    const pool = new Pool({ connectionString: databaseUrl });
+    try {
+      await verifyHistoricalWalletRebuild({ pool, options: { databaseUrl: databaseUrl!, redisUrl: redisUrl! } }, migrationsDir);
+    } finally { await pool.end(); }
+  });
+
   it("disposable legacy portfolio: migrate through 130 → post, correct, recover and reload", async () => {
     await resetDatabase();
     const pool = new Pool({ connectionString: databaseUrl });

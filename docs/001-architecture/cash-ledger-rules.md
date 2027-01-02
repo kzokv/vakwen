@@ -21,7 +21,7 @@ Reference document for `cash_ledger_entries` — authoritative source for how en
 
 ## Sign Conventions
 
-Split purchases debit only the reconciled cash portion. Wallet replay carries fractional cents from split debits across entries before rounding the published balance to cents. The underlying settlement stays at four-decimal precision.
+Split purchases debit only the reconciled cash portion. Native wallet balances equal the running sum of eligible ledger amounts per account and currency. Replay and published snapshots preserve four decimal places for cash-only and split purchases. [Migration 100](../../db/migrations/100_decimal_booked_charges.sql) widened settlement amounts and [migration 129](../../db/migrations/129_wallet_balance_precision.sql) widened snapshots to match. Realized FX gains still round to cents.
 
 [Migration 128](../../db/migrations/128_points_settlement.sql) permits one zero entry for a confirmed points-only purchase. Both the amount and direction checks require `TRADE_SETTLEMENT_OUT`, source `trade_settlement` and a trade link for this exception. The existing linkage checks still apply. All other entries must be nonzero.
 

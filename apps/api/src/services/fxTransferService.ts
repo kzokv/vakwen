@@ -4,7 +4,7 @@ import type { AccountDto } from "@vakwen/shared-types";
 import { routeError } from "../lib/routeError.js";
 import type { AuditLogInput, Persistence } from "../persistence/types.js";
 import type { CashLedgerEntry, Store } from "../types/store.js";
-import { MissingFxRateError } from "./currencyWalletAccounting.js";
+import { MissingFxRateError, WALLET_BALANCE_PRECISION } from "./currencyWalletAccounting.js";
 
 export const FX_TRANSFER_WARN_TOLERANCE_PCT = 2;
 export const FX_TRANSFER_BLOCK_TOLERANCE_PCT = 10;
@@ -81,6 +81,7 @@ interface PreparedFxTransfer {
   outFxRateToUsd: number;
   inFxRateToUsd: number;
   availableBalance: number;
+  insufficientBalance: boolean;
 }
 
 export function validateAmountRateEpsilon(
@@ -158,7 +159,7 @@ export async function estimateFxTransfer(
     tolerancePct: prepared.tolerancePct,
     toleranceState: prepared.toleranceState,
     fromAccountAvailableBalance: prepared.availableBalance,
-    insufficientBalance: prepared.availableBalance < input.fromAmount,
+    insufficientBalance: prepared.insufficientBalance,
   };
 }
 
@@ -425,8 +426,11 @@ async function prepareFxTransfer(
   const toCurrency = toAccount.defaultCurrency as CurrencyCode;
 
   const availableBalance = await persistence.getAccountAvailableBalance(userId, fromAccount.id, fromCurrency);
-  const spendableBalance = roundToDecimal(availableBalance + opts.currentFromAmount, 2);
-  if (opts.mode === "create" && spendableBalance < input.fromAmount) {
+  // Edits replace the old debit. Preserve ledger precision and cover both the
+  // requested amount and the cent-rounded debit that will actually be saved.
+  const spendableBalance = roundToDecimal(availableBalance + opts.currentFromAmount, WALLET_BALANCE_PRECISION);
+  const insufficientBalance = spendableBalance < Math.max(input.fromAmount, roundToDecimal(input.fromAmount, 2));
+  if (opts.mode === "create" && insufficientBalance) {
     throw routeError(400, "fx_transfer_insufficient_balance", "Insufficient source-account balance for FX transfer.");
   }
 
@@ -478,6 +482,7 @@ async function prepareFxTransfer(
     outFxRateToUsd,
     inFxRateToUsd,
     availableBalance: spendableBalance,
+    insufficientBalance,
   };
 }
 
