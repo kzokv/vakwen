@@ -35,6 +35,19 @@ it("reward policy: admin selects owner → audited, immediately effective and pr
   expect((await app.inject({ url, headers })).json()).toMatchObject({ ...next, owners: [{ userId: "user-1" }] });
 });
 
+it("admin validation: reject duplicates, unknown owners and inconsistent modes without changes", async () => {
+  const audit = vi.spyOn(app.persistence, "appendAuditLog");
+  for (const change of [
+    { ownerIds: ["user-1", "user-1"] }, { ownerIds: ["absent"] }, { mode: "all" },
+    { mode: "off", paused: true, ownerIds: [] }, { mode: "public" }, { accountId: "acc-1" },
+  ]) {
+    const res = await app.inject({ url, headers, method: "PATCH", payload: { ...selected, ...change } });
+    expect(res.statusCode, res.body).toBe(400);
+  }
+  expect(await app.persistence.getRewardFundingPolicy()).toMatchObject({ version: 0, mode: "off" });
+  expect(audit).not.toHaveBeenCalled();
+});
+
 it("reward policy: non-admin cannot read or edit the audience", async () => {
   const member = { ...headers, "x-user-role": "viewer" };
   expect((await app.inject({ url, headers: member })).statusCode).toBe(403);
@@ -74,4 +87,29 @@ it("portfolio audience: empty → selected → all → paused → off applies to
   vi.spyOn(app.persistence, "getRewardFundingPolicy").mockRejectedValue(new Error("offline"));
   expect((await post(approved)).statusCode).toBe(503);
   expect((await post(transactionPayload())).statusCode).toBe(200);
+});
+
+it("selected owner: add a new brokerage account → post a split purchase without revising access", async () => {
+  const saved = await app.inject({ url, headers, method: "PATCH", payload: selected });
+  expect(saved.statusCode).toBe(200);
+  const account = await app.inject({ url: "/accounts", method: "POST", headers,
+    payload: { name: "New pilot account", defaultCurrency: "TWD", accountType: "broker" } });
+  expect(account.statusCode, account.body).toBe(200);
+  const accountId = account.json().id;
+  const buy = (ownerId: string, destination: string) => app.inject({
+    url: "/portfolio/transactions", method: "POST",
+    headers: { "x-user-id": ownerId, "idempotency-key": "new-account-split" },
+    payload: { ...transactionPayload({ accountId: destination, quantity: 1, unitPrice: 100,
+      commissionAmount: 0, taxAmount: 0 }),
+      pointsFunding: { currency: "TWD", evidence: "USER_INSTRUCTION", cashAmount: 40 } },
+  });
+  const result = await buy("user-1", accountId);
+  expect(result.statusCode, result.body).toBe(200);
+  const facts = (await app.persistence.loadStore("user-1")).accounting.facts;
+  expect(facts.cashLedgerEntries).toMatchObject([{ accountId, amount: -40 }]);
+  const other = await app.persistence.resolveOrCreateUser("google", "other-owner", { email: "other@example.test" });
+  const otherAccount = (await app.persistence.loadStore(other.userId)).accounts[0]!;
+  expect((await buy(other.userId, otherAccount.id)).json()).toMatchObject({ error: "points_disabled" });
+  expect((await app.persistence.loadStore(other.userId)).accounting.facts.tradeEvents).toHaveLength(0);
+  expect(await app.persistence.getRewardFundingPolicy()).toEqual(saved.json());
 });

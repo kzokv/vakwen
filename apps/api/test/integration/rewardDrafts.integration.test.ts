@@ -1,5 +1,5 @@
 import { setRewardFunding } from "../helpers/rewardFunding.js";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { draftContext } from "../helpers/draftContext.js";
 import { createTransactionDraftBatch, getTransactionDraftBatchComponent, preflightTransactionDraftCandidates } from "../../src/services/mcpDrafts.js";
@@ -27,6 +27,21 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await app.close();
+});
+
+it("funded draft: revoke after preflight → no batch, rows or notification are published", async () => {
+  const db = app.persistence;
+  const read = db.getRewardFundingPolicy.bind(db);
+  vi.spyOn(db, "getRewardFundingPolicy").mockImplementationOnce(async () => {
+    const approved = await read();
+    await setRewardFunding(db, []);
+    return approved;
+  });
+  const notify = vi.spyOn(db, "createNotification");
+  await expect(createTransactionDraftBatch(deps(), { sourceLabel: batchLabel, candidates: [buy] }))
+    .rejects.toMatchObject({ code: "points_disabled" });
+  expect(await db.listAiTransactionDraftBatchesForOwner("user-1")).toEqual([]);
+  expect(notify).not.toHaveBeenCalled();
 });
 
 it("mixed draft: revoke funding → preserve the widget selection and allow independent cash edits", async () => {

@@ -2256,7 +2256,7 @@ export function AdminSettingsClient({ initial }: AdminSettingsClientProps) {
 
         {/* ── Sharing tab (KZO-199 NEW) ─────────────────────────────────── */}
         <TabsContent value="reward-funding" data-testid="admin-settings-panel-reward-funding">
-          {activeTab === "reward-funding" && <RewardFundingSettings zh={isZhTW} />}
+          {activeTab === "reward-funding" && <RewardFundingSettings />}
         </TabsContent>
 
         <TabsContent value="sharing" data-testid="admin-settings-panel-sharing">

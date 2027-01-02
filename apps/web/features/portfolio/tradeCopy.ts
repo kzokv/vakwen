@@ -66,6 +66,18 @@ export function tradeCopy(locale: LocaleCode) {
   };
 }
 
+export function fundingAccessError(locale: LocaleCode, error: unknown, fallback: string) {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  switch (code) {
+    case "policy_conflict":
+    case "points_unavailable":
+    case "points_disabled":
+    case "points_paused":
+      return fundingMessage(locale, code, tradeCopy(locale).fundingDenied);
+    default: return fallback;
+  }
+}
+
 export function fundingMessage(locale: LocaleCode, code: unknown, fallback: string) {
   if (locale !== "zh-TW") return fallback;
   switch (code) {

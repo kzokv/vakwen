@@ -1,4 +1,4 @@
-import { preparePolicyChange, checkFundingAmendments, type PolicyChange } from "../services/rewardFunding.js";
+import { checkPointsAccess, preparePolicyChange, checkFundingAmendments, type PolicyChange } from "../services/rewardFunding.js";
 import { assertPointsSettlements } from "../services/pointsSettlement.js";
 import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } from "../services/accountingTimestamp.js";
 import { isDeepStrictEqual } from "node:util";
@@ -139,6 +139,7 @@ import type {
   ResolveOrCreateUserResult,
   ReplayedPositionScopeInput,
   TradeAccountContext,
+  DraftWriter,
   TransactionWriteContext,
   TradeEventPatch,
   UpdatePostedCashDividendInput,
@@ -988,6 +989,11 @@ export class MemoryPersistence implements Persistence {
     await this.loadStore(userId);
   }
 
+  async getAuthUsersByIds(ids: string[]) {
+    const selected = new Set(ids);
+    return [...this.usersByEmail.values()].filter(user => selected.has(user.id)).map(mapMemoryUser);
+  }
+
   async getAuthUserById(userId: string): Promise<AuthUserRecord | null> {
     const user = this.getUserById(userId);
     return user ? mapMemoryUser(user) : null;
@@ -1361,10 +1367,9 @@ export class MemoryPersistence implements Persistence {
       captureMap(this.postedTransactionMutationRuns,shadow.postedTransactionMutationRuns,row=>row.ownerUserId===ownerUserId);
       captureMap(this.postedTransactionMutationDeletedDraftLineage,shadow.postedTransactionMutationDeletedDraftLineage,row=>row.ownerUserId===ownerUserId);
       captureMap(this.aiTransactionDraftBatches,shadow.aiTransactionDraftBatches,row=>row.ownerUserId===ownerUserId);
-      const batchIds=new Set(shadow.aiTransactionDraftBatches.keys());
-      captureMap(this.aiTransactionDraftRows,shadow.aiTransactionDraftRows,(_row,key)=>batchIds.has(key));
-      captureMap(this.aiTransactionDraftUnsupportedItems,shadow.aiTransactionDraftUnsupportedItems,(_row,key)=>batchIds.has(key));
-      captureMap(this.aiTransactionDraftEvents,shadow.aiTransactionDraftEvents,(_row,key)=>batchIds.has(key));
+      captureMap(this.aiTransactionDraftRows,shadow.aiTransactionDraftRows,(_row,key)=>shadow.aiTransactionDraftBatches.has(key));
+      captureMap(this.aiTransactionDraftUnsupportedItems,shadow.aiTransactionDraftUnsupportedItems,(_row,key)=>shadow.aiTransactionDraftBatches.has(key));
+      captureMap(this.aiTransactionDraftEvents,shadow.aiTransactionDraftEvents,(_row,key)=>shadow.aiTransactionDraftBatches.has(key));
       captureMap(this.userPreferences,shadow.userPreferences,(_row,key)=>key===ownerUserId);
       captureMap(this.monitoredTickers,shadow.monitoredTickers,(_row,key)=>key===ownerUserId);
       captureMap(this.softDeletedAccounts,shadow.softDeletedAccounts,(_row,key)=>key.startsWith(`${ownerUserId}:`));
@@ -2495,6 +2500,13 @@ export class MemoryPersistence implements Persistence {
       if (logs.length >= limit) break;
     }
     return logs;
+  }
+
+  async withFundedDraftWrite<T>(ownerId: string, write: (writer: DraftWriter) => Promise<T>) {
+    return this.withOwnerTransaction(ownerId, async (shadow, reader) => {
+      await checkPointsAccess(reader, ownerId);
+      return write(shadow);
+    });
   }
 
   async saveAiTransactionDraftBatch(input: SaveAiTransactionDraftBatchInput): Promise<AiTransactionDraftBatchRecord | null> {

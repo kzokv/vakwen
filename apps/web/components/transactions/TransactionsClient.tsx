@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { canAmendPurchase } from "../../features/portfolio/fundingAmendmentMapper";
 import { useRewardFunding } from "../../features/portfolio/hooks/useRewardFunding";
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import type { TransactionHistoryItemDto, TransactionPrimaryDto } from "@vakwen/shared-types";
@@ -119,8 +120,7 @@ export function TransactionsClient({
     : primary.data.accountOptions;
   const canWriteTransactions = !isSharedContext || sharedContextPermissions.canWriteTransactions;
   const fundingAccess = useRewardFunding();
-  const canAmend = (item: TransactionHistoryItemDto) => canWriteTransactions &&
-    (item.pointsFunding ? fundingAccess.canCorrect : fundingAccess.canFund);
+  const canAmend = (item: TransactionHistoryItemDto) => canWriteTransactions && canAmendPurchase(item, fundingAccess);
   const canReadAiDrafts = !isSharedContext || sharedContextPermissions.canReadAiDrafts;
   const canManageAccounts = !isSharedContext || sharedContextPermissions.canManageAccounts;
   const transactionCapabilities = primary.isBootstrapping ? null : primary.data.capabilities ?? null;

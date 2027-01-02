@@ -2,8 +2,8 @@
 
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
 import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
-import { buildDraftPatch, draftPayment, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues } from "../../features/ai-inbox/draftPayment";
-import { tradeCopy } from "../../features/portfolio/tradeCopy";
+import { buildDraftPatch, draftPayment, fundingBlockedFor, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues } from "../../features/ai-inbox/draftPayment";
+import { fundingAccessError, tradeCopy } from "../../features/portfolio/tradeCopy";
 import { TradeContext } from "../transactions/TradeContext";
 import { TradeDateAndMethod } from "../transactions/TradeDateAndMethod";
 
@@ -252,29 +252,36 @@ function previewAccountLabel(
   return mappedName?.trim() || chatGptTransactionDraftCopy[locale].unassigned;
 }
 
-function widgetFailure(content: unknown, locale: LocaleCode, fallback: string) {
-  if (content && typeof content === "object" && "code" in content &&
-      ["points_disabled", "points_paused", "points_unavailable", "policy_conflict"].includes(String(content.code))) {
-    return tradeCopy(locale).fundingDenied;
-  }
-  return fallback;
-}
-
 export function ChatGptTransactionDraftWidget({
   fallbackData = null,
   locale = "en",
 }: ChatGptTransactionDraftWidgetProps) {
+  const [payload, setPayload] = useState(readWidgetPayloadFromBridge);
+  useEffect(() => {
+    const update = () => setPayload(readWidgetPayloadFromBridge());
+    window.addEventListener("openai:set_globals", update);
+    return () => window.removeEventListener("openai:set_globals", update);
+  }, []);
+  const initial = payload ?? fallbackData;
+  return <DraftWidgetSession key={JSON.stringify([initial?.batch.ownerUserId, initial?.batch.id])}
+    initial={initial} locale={locale} />;
+}
+
+function DraftWidgetSession({ initial, locale }: { initial: ChatGptTransactionDraftWidgetDto | null; locale: string }) {
   const resolvedLocale = normalizeChatGptLocale(locale);
   const copy = chatGptTransactionDraftCopy[resolvedLocale];
   const capitalCopy = getCapitalReductionCopy(resolvedLocale);
   const [draftReview, setDraftReview] = useState<{ selectionKey: string; preview: McpTransactionDraftPostingPreviewDto } | null>(null);
   const bridge = getOpenAiBridge();
-  const bridgedData = readWidgetPayloadFromBridge();
-  const bridgedViewState = readWidgetViewStateFromBridge();
-  const [data, setData] = useState<ChatGptTransactionDraftWidgetDto | null>(bridgedData ?? fallbackData);
-  const [mode, setMode] = useState<"import" | "review" | "post">(bridgedViewState?.mode ?? bridgedData?.mode ?? fallbackData?.mode ?? "review");
+  const bridgedViewState = readWidgetViewStateFromBridge(initial?.batch);
+  const [data, setData] = useState(initial);
+  const ownerId = initial?.batch.ownerUserId;
+  const batchId = initial?.batch.id;
+  const refreshTool = initial?.tools.refresh;
+  const hasPolicy = initial?.permissions.canFund !== undefined;
+  const [mode, setMode] = useState<"import" | "review" | "post">(bridgedViewState?.mode ?? initial?.mode ?? "review");
   const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(
-    new Set(bridgedViewState?.selectedRowIds ?? bridgedData?.selectedRowIds ?? fallbackData?.selectedRowIds ?? []),
+    new Set(bridgedViewState?.selectedRowIds ?? initial?.selectedRowIds ?? []),
   );
   const [editRowId, setEditRowId] = useState<string | null>(bridgedViewState?.editRowId ?? null);
   const [editDraft, setEditDraft] = useState<EditDraft>(EMPTY_EDIT_DRAFT);
@@ -283,24 +290,38 @@ export function ChatGptTransactionDraftWidget({
   const [error, setError] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [postingResult, setPostingResult] = useState<TransactionDraftPostingResultDto | null>(
-    bridgedData?.postingResult ?? fallbackData?.postingResult ?? null,
+    initial?.postingResult ?? null,
   );
 
   useEffect(() => {
-    if (!data && (bridgedData ?? fallbackData)) {
-      setData(bridgedData ?? fallbackData);
-    }
-  }, [bridgedData, fallbackData, data]);
+    setData(initial);
+  }, [initial]);
+
+  useEffect(() => {
+    if (!bridge?.callTool || !hasPolicy || !refreshTool || !batchId || !ownerId) return;
+    let active = true;
+    // A restored bridge snapshot can predate a pause. Re-read through the authenticated tool.
+    const refresh = async () => {
+      const result = await bridge.callTool!(refreshTool, { batchId, portfolioContextUserId: ownerId }).catch(() => null);
+      if (!active) return;
+      const latest = result && !result.isError ? extractToolPayload(result).widget : null;
+      const canFund = latest?.batch.id === batchId && latest.batch.ownerUserId === ownerId && !!latest.permissions.canFund;
+      setData(current => current && { ...current, permissions: { ...current.permissions, canFund } });
+    };
+    void refresh();
+    return () => { active = false; };
+  }, [bridge, batchId, ownerId, hasPolicy, refreshTool]);
 
   useEffect(() => {
     persistWidgetViewState({
+      batchId, ownerUserId: ownerId,
       confirmText,
       editRowId,
       mode,
       selectedRowIds: [...selectedRowIds],
     });
     bridge?.notifyIntrinsicHeight?.();
-  }, [bridge, confirmText, editRowId, mode, selectedRowIds]);
+  }, [bridge, batchId, ownerId, confirmText, editRowId, mode, selectedRowIds]);
 
   useEffect(() => {
     if (!data?.deepLinkUrl) return;
@@ -333,7 +354,7 @@ export function ChatGptTransactionDraftWidget({
     [accountOptions],
   );
   const pointsEnabled = data?.permissions.canFund === true;
-  const fundingBlocked = !pointsEnabled && readySelectedRows.some(row => row.pointsFunding);
+  const fundingBlocked = fundingBlockedFor(pointsEnabled, readySelectedRows);
   const draftSelectionKey = JSON.stringify([data?.batch.ownerUserId, data?.batch.id, data?.batch.version, readySelectedRows.map(row => [row.id, row.version]).sort()]);
   const draftSelectionKeyRef = useRef(draftSelectionKey);
   draftSelectionKeyRef.current = draftSelectionKey;
@@ -376,8 +397,8 @@ export function ChatGptTransactionDraftWidget({
     setError("");
     setMessage("");
     try {
-      const result = await bridge.callTool(toolName, args);
-      if (result.isError) throw new Error(widgetFailure(result.structuredContent, resolvedLocale, copy.widgetActionFailed));
+      const result = await bridge.callTool(toolName, { ...args, portfolioContextUserId: ownerId });
+      if (result.isError) throw new Error(fundingAccessError(resolvedLocale, result.structuredContent, copy.widgetActionFailed));
       const payload = extractToolPayload(result);
       let nextMessage = successMessage;
       if (payload.widget) {
@@ -392,7 +413,7 @@ export function ChatGptTransactionDraftWidget({
         }
       }
       if (options?.onPostingResult && data?.tools.refresh) {
-        const refreshed = await bridge.callTool(data.tools.refresh, { batchId: data.batch.id });
+        const refreshed = await bridge.callTool(data.tools.refresh, { portfolioContextUserId: ownerId, batchId: data.batch.id });
         const refreshPayload = extractToolPayload(refreshed);
         if (refreshPayload.widget) {
           setData(refreshPayload.widget);
@@ -450,8 +471,8 @@ export function ChatGptTransactionDraftWidget({
     if (!data || !bridge?.callTool || !data.tools.previewPosting) { setError(capitalCopy.dependentPreviewUnavailable); return null; }
     setBusyAction(data.tools.previewPosting);
     try {
-      const result = await bridge.callTool(data.tools.previewPosting, { batchId: data.batch.id, rowIds: readySelectedRows.map(row => row.id), expectedBatchVersion: data.batch.version });
-      if (result.isError) throw new Error(widgetFailure(result.structuredContent, resolvedLocale, capitalCopy.dependentPreviewUnavailable));
+      const result = await bridge.callTool(data.tools.previewPosting, { portfolioContextUserId: ownerId, batchId: data.batch.id, rowIds: readySelectedRows.map(row => row.id), expectedBatchVersion: data.batch.version });
+      if (result.isError) throw new Error(fundingAccessError(resolvedLocale, result.structuredContent, capitalCopy.dependentPreviewUnavailable));
       const preview = extractToolPayload(result).draftPostingPreview;
       if (draftSelectionKeyRef.current !== draftSelectionKey) return null;
       if (!preview || !matchesDraftPreview(preview, data.batch, readySelectedRows)) throw new Error(capitalCopy.dependentPreviewUnavailable);
@@ -796,7 +817,7 @@ export function ChatGptTransactionDraftWidget({
                         variant="outline"
                         size="sm"
                         onClick={() => void callTool(data.tools.reincludeRows, { batchId: data.batch.id, rowIds: [...selectedRowIds], expectedBatchVersion: data.batch.version }, copy.rowsReincluded, { keepMode: true })}
-                        disabled={busyAction !== null || selectedRowIds.size === 0}
+                        disabled={busyAction !== null || selectedRowIds.size === 0 || fundingBlockedFor(pointsEnabled, selectedRows)}
                       >
                         {copy.reinclude}
                       </Button>
@@ -1098,7 +1119,7 @@ export function ChatGptTransactionDraftWidget({
                           </label>
                         </div>
                         <div className="mt-4 flex justify-end">
-                          <Button onClick={() => void saveEdit()} disabled={busyAction !== null || (!pointsEnabled && !!editDraft.payment.pointsFunding)}>
+                          <Button onClick={() => void saveEdit()} disabled={busyAction !== null || fundingBlockedFor(pointsEnabled, [editDraft.payment])}>
                             {copy.saveRow}
                           </Button>
                         </div>

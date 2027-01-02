@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CapitalReductionTradePreviewDto, LocaleCode, SellAvailabilityDto, TradeConfirmationProofDto } from "@vakwen/shared-types";
-import { fundingMessage } from "../tradeCopy";
+import { fundingAccessError } from "../tradeCopy";
 import { resolveErrorMessage } from "../../../lib/utils";
 import type { TransactionInput } from "../../../components/portfolio/types";
 import {
@@ -359,7 +359,7 @@ export function useTransactionSubmission({
       return true;
     } catch (error) {
       setTradeReview(null);
-      setErrorMessage(fundingMessage(locale, error instanceof Error && "code" in error ? error.code : null, resolveErrorMessage(error)));
+      setErrorMessage(fundingAccessError(locale, error, resolveErrorMessage(error)));
       if (reviewed?.dependentCapitalReductions.length && tradeInputKeyRef.current === tradeInputKey) {
         try {
           const updated = await previewTransaction(draftTransaction);

@@ -1,4 +1,4 @@
-import { preparePolicyChange, checkFundingAmendments, type PolicyChange, rewardFundingSchema } from "../services/rewardFunding.js";
+import { checkPointsAccess, preparePolicyChange, checkFundingAmendments, type PolicyChange, rewardFundingSchema } from "../services/rewardFunding.js";
 import { assertPointsSettlements } from "../services/pointsSettlement.js";
 import { capitalReductionDigest, snapshotReplacementMatches, completeSnapshotReplacement, assertCapitalReductionMetadataOnly, invalidateCapitalReductionGenerations, capitalReductionGenerationMatches, completeCapitalReductionGeneration, mergeCapitalReductionFacts } from "../services/capitalReductionReplay.js";
 import { normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp, assertExecutableAccountingTimestamp } from "../services/accountingTimestamp.js";
@@ -171,6 +171,7 @@ import type {
   ResolveOrCreateUserResult,
   ReplayedPositionScopeInput,
   TradeAccountContext,
+  DraftWriter,
   TransactionWriteContext,
   TransactionAuthorizationReader,
   RevokeAnonymousShareTokenInput,
@@ -1488,6 +1489,15 @@ export class PostgresPersistence implements Persistence {
     } finally {
       client.release();
     }
+  }
+
+  async getAuthUsersByIds(ids: string[]) {
+    if (!ids.length) return [];
+    const result = await this.pool.query<Parameters<typeof mapAuthUserRow>[0]>(
+      `SELECT id AS user_id, email, display_name, role, session_version, is_demo,
+              deactivated_at::text AS deactivated_at, deleted_at::text AS deleted_at
+       FROM users WHERE id = ANY($1::text[])`, [ids]);
+    return result.rows.map(mapAuthUserRow);
   }
 
   async getAuthUserById(userId: string): Promise<AuthUserRecord | null> {
@@ -4505,10 +4515,35 @@ export class PostgresPersistence implements Persistence {
     return result.rows.map((row) => mapAiConnectorAccessLogRow(row));
   }
 
-  async saveAiTransactionDraftBatch(input: SaveAiTransactionDraftBatchInput): Promise<AiTransactionDraftBatchRecord | null> {
+  private async draftTransaction<T>(execute: (client: PoolClient) => Promise<T>) {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      const result = await execute(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async withFundedDraftWrite<T>(ownerId: string, write: (writer: DraftWriter) => Promise<T>) {
+    return this.draftTransaction(async client => {
+      await checkPointsAccess(this.transactionAuthorizationReader(client), ownerId);
+      return write({
+        saveAiTransactionDraftBatch: input => this.saveAiTransactionDraftBatch(input, client),
+        saveAiTransactionDraftRow: input => this.saveAiTransactionDraftRow(input, client),
+        replaceAiTransactionDraftUnsupportedItems: (id, items) => this.replaceAiTransactionDraftUnsupportedItems(id, items, client),
+        appendAiTransactionDraftEvent: input => this.appendAiTransactionDraftEvent(input, client),
+      });
+    });
+  }
+
+  async saveAiTransactionDraftBatch(input: SaveAiTransactionDraftBatchInput, transaction?: PoolClient): Promise<AiTransactionDraftBatchRecord | null> {
+    const execute = async (client: PoolClient) => {
       if (input.expectedVersion !== undefined && input.expectedVersion !== null) {
         const existing = await client.query<{ version: number }>(
           `SELECT version
@@ -4518,7 +4553,6 @@ export class PostgresPersistence implements Persistence {
           [input.id],
         );
         if (!existing.rows[0] || Number(existing.rows[0].version) !== input.expectedVersion) {
-          await client.query("ROLLBACK");
           return null;
         }
       }
@@ -4635,14 +4669,9 @@ export class PostgresPersistence implements Persistence {
           input.expectedVersion ?? null,
         ],
       );
-      await client.query("COMMIT");
       return result.rows[0] ? mapAiTransactionDraftBatchRow(result.rows[0]) : null;
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
+    };
+    return transaction ? execute(transaction) : this.draftTransaction(execute);
   }
 
   async getAiTransactionDraftBatch(id: string): Promise<AiTransactionDraftBatchAggregate | null> {
@@ -4758,9 +4787,9 @@ export class PostgresPersistence implements Persistence {
     return result.rows.map((row) => mapAiTransactionDraftBatchRow(row));
   }
 
-  async saveAiTransactionDraftRow(input: SaveAiTransactionDraftRowInput): Promise<AiTransactionDraftRowRecord | null> {
+  async saveAiTransactionDraftRow(input: SaveAiTransactionDraftRowInput, client: Pool | PoolClient = this.pool): Promise<AiTransactionDraftRowRecord | null> {
     if (input.expectedVersion !== undefined && input.expectedVersion !== null) {
-      const existing = await this.pool.query<{ version: number }>(
+      const existing = await client.query<{ version: number }>(
         `SELECT version
          FROM ai_transaction_draft_rows
          WHERE id = $1`,
@@ -4770,7 +4799,7 @@ export class PostgresPersistence implements Persistence {
         return null;
       }
     }
-    const result = await this.pool.query<{
+    const result = await client.query<{
       id: string;
       batch_id: string;
       owner_user_id: string;
@@ -5039,10 +5068,9 @@ export class PostgresPersistence implements Persistence {
   async replaceAiTransactionDraftUnsupportedItems(
     batchId: string,
     items: SaveAiTransactionDraftUnsupportedItemInput[],
+    transaction?: PoolClient,
   ): Promise<AiTransactionDraftUnsupportedItemRecord[]> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+    const execute = async (client: PoolClient) => {
       await client.query(`DELETE FROM ai_transaction_draft_unsupported_items WHERE batch_id = $1`, [batchId]);
       for (const item of items) {
         await client.query(
@@ -5091,14 +5119,9 @@ export class PostgresPersistence implements Persistence {
          ORDER BY row_number NULLS LAST, created_at ASC`,
         [batchId],
       );
-      await client.query("COMMIT");
       return rows.rows.map((row) => mapAiTransactionDraftUnsupportedItemRow(row));
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      throw error;
-    } finally {
-      client.release();
-    }
+    };
+    return transaction ? execute(transaction) : this.draftTransaction(execute);
   }
 
   async listAiTransactionDraftUnsupportedItems(batchId: string): Promise<AiTransactionDraftUnsupportedItemRecord[]> {
@@ -5128,8 +5151,8 @@ export class PostgresPersistence implements Persistence {
     return result.rows.map((row) => mapAiTransactionDraftUnsupportedItemRow(row));
   }
 
-  async appendAiTransactionDraftEvent(input: AppendAiTransactionDraftEventInput): Promise<AiTransactionDraftEventRecord> {
-    const result = await this.pool.query<{
+  async appendAiTransactionDraftEvent(input: AppendAiTransactionDraftEventInput, client: Pool | PoolClient = this.pool): Promise<AiTransactionDraftEventRecord> {
+    const result = await client.query<{
       id: string;
       batch_id: string;
       row_id: string | null;

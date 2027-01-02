@@ -42,9 +42,10 @@ const initialValue: TransactionInput = {
 
 let hookValue: ReturnType<typeof useTransactionSubmission>;
 
-function Harness() {
+function Harness({ locale }: { locale?: "en" | "zh-TW" }) {
   hookValue = useTransactionSubmission({
     initialValue,
+    locale,
     noAccountsMessage: "no account",
     tickerRequiredMessage: "ticker required",
     successMessage: "ok",
@@ -91,6 +92,19 @@ describe("useTransactionSubmission sell availability", () => {
     act(() => root.unmount());
     container.remove();
     vi.useRealTimers();
+  });
+
+  it("zh-TW: distinguish a pause from an unrelated submission failure", async () => {
+    await act(async () => { root.render(<Harness locale="zh-TW" />); });
+    vi.mocked(previewTransaction).mockRejectedValueOnce(new Error("交易日期無效"));
+    await act(async () => { await hookValue.submit(); });
+    expect(hookValue.errorMessage).toBe("交易日期無效");
+    await act(async () => { hookValue.setDraftTransaction({ ...initialValue, type: "BUY",
+      pointsFunding: { evidence: "USER_INSTRUCTION", currency: "TWD", amount: 500 } }); });
+    vi.mocked(previewTransaction).mockRejectedValueOnce(Object.assign(new Error("Paused"), { code: "points_paused" }));
+    await act(async () => { await hookValue.submit(); });
+    expect(hookValue.errorMessage).toContain("暫停");
+    expect(submitTransaction).not.toHaveBeenCalled();
   });
 
   it("split purchase: commission changes at preview → refresh debit before posting", async () => {

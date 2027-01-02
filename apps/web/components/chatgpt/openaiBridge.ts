@@ -35,6 +35,8 @@ declare global {
 }
 
 export interface ChatGptTransactionDraftWidgetViewState {
+  batchId?: string;
+  ownerUserId?: string;
   confirmText: string;
   editRowId: string | null;
   mode: "import" | "review" | "post";
@@ -115,10 +117,12 @@ export function readWidgetPayloadFromBridge(): ChatGptTransactionDraftWidgetDto 
   );
 }
 
-export function readWidgetViewStateFromBridge(): ChatGptTransactionDraftWidgetViewState | null {
+export function readWidgetViewStateFromBridge(batch?: ChatGptTransactionDraftWidgetDto["batch"]): ChatGptTransactionDraftWidgetViewState | null {
   const bridge = getOpenAiBridge();
   if (!bridge?.widgetState || typeof bridge.widgetState !== "object") return null;
   const value = bridge.widgetState as Record<string, unknown>;
+  if (batch && ((value.batchId && value.batchId !== batch.id) ||
+    (value.ownerUserId && value.ownerUserId !== batch.ownerUserId))) return null;
   return {
     confirmText: typeof value.confirmText === "string" ? value.confirmText : "",
     editRowId: typeof value.editRowId === "string" ? value.editRowId : null,

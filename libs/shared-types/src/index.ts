@@ -5764,6 +5764,12 @@ export interface RewardFundingPolicy {
   version: number;
 }
 
+export type RewardFundingOwner = Pick<AdminUserListItemDto, "userId" | "displayName" | "email">;
+
+export interface AdminRewardFundingPolicyDto extends RewardFundingPolicy {
+  owners?: RewardFundingOwner[];
+}
+
 export interface RewardFundingAccess {
   canFund: boolean;
   canCorrect: boolean;

@@ -2,8 +2,8 @@
 
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
 import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
-import { buildDraftPatch, draftPayment, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues } from "../../features/ai-inbox/draftPayment";
-import { fundingMessage, tradeCopy } from "../../features/portfolio/tradeCopy";
+import { buildDraftPatch, draftPayment, fundingBlockedFor, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues } from "../../features/ai-inbox/draftPayment";
+import { fundingAccessError, tradeCopy } from "../../features/portfolio/tradeCopy";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, CheckCircle2, Pencil, RefreshCw, Trash2, XCircle } from "lucide-react";
 import type { LocaleCode, McpTransactionDraftPostingPreviewDto } from "@vakwen/shared-types";
@@ -222,7 +222,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
   const canEditDrafts = permissions?.canEditDrafts ?? true;
   const canArchiveDrafts = permissions?.canArchiveDrafts ?? true;
   const canDeleteDrafts = permissions?.canDeleteDrafts ?? true;
-  const fundingBlocked = !pointsEnabled && selectedReadyRows.some(row => row.pointsFunding);
+  const fundingBlocked = fundingBlockedFor(pointsEnabled, selectedReadyRows);
   const canPostDraftRows = (permissions?.canWriteTransactions ?? true) && !fundingBlocked;
   const canSelectRows = canEditDrafts || (permissions?.canWriteTransactions ?? true);
   const typedPhrase = `POST ${selectedReadyRows.length} TRADES`;
@@ -255,7 +255,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
       setMessage(success);
       void load("batch" in result ? result.batch.id : null);
     } catch (err) {
-      setError(fundingMessage(locale, err instanceof Error && "code" in err ? err.code : null, err instanceof Error ? err.message : copy.actionError));
+      setError(fundingAccessError(locale, err, err instanceof Error ? err.message : copy.actionError));
     } finally {
       setIsMutating(false);
     }
@@ -275,7 +275,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
           setMessage(reviewed.dependentCapitalReductions?.length ? capitalCopy.dependentPreviewReady : tradeCopy(locale).reviewPayments);
           return;
         }
-      } catch (cause) { setError(fundingMessage(locale, cause instanceof Error && "code" in cause ? cause.code : null, cause instanceof Error ? cause.message : copy.actionError)); return; }
+      } catch (cause) { setError(fundingAccessError(locale, cause, cause instanceof Error ? cause.message : copy.actionError)); return; }
       finally { setIsMutating(false); }
     }
     const acceptedPreview = reviewed;
@@ -427,7 +427,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={isMutating || !canEditDrafts || selectedRows.length === 0}
+                      disabled={isMutating || !canEditDrafts || selectedRows.length === 0 || fundingBlockedFor(pointsEnabled, selectedRows)}
                       onClick={() => void mutate(
                         () => transitionDraftRows("reinclude", detail.batch.id, [...selectedRowIds], batchVersion),
                         copy.rowsReincluded,
@@ -702,7 +702,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                   </div>
                   <div className="mt-4 flex justify-end">
                     <Button
-                      disabled={isMutating || !canEditDrafts || (!pointsEnabled && !!editDraft.payment.pointsFunding)}
+                      disabled={isMutating || !canEditDrafts || fundingBlockedFor(pointsEnabled, [editDraft.payment])}
                       onClick={() => {
                         const patch = buildDraftPatch(editDraft, activeEditRow);
                         if (!patch) { setError(tradeCopy(locale).invalidAmounts); return; }

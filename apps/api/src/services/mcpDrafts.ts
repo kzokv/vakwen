@@ -27,6 +27,7 @@ import { confirmedDraftPurchase, draftPurchaseInput, groupDraftPayments, reviewD
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
 import { isBookableUnitPrice, FundingMismatchError, calculateSellFees, roundToDecimal } from "@vakwen/domain";
 import type {
+  DraftWriter,
   TradeAccountContext,
   AiTransactionDraftBatchAggregate,
   AiTransactionDraftBatchRecord,
@@ -123,6 +124,7 @@ interface PreflightRowResult {
 }
 
 interface PreflightResult {
+  requiresFunding: boolean;
   rows: PreflightRowResult[];
   blockingRowCount: number;
   unsupportedCount: number;
@@ -301,7 +303,8 @@ async function runPreflight(
   }
   const { store } = await loadDraftStore(deps, candidates);
   // Duplicate detection still needs the entire batch when editing just one row.
-  if (candidates.some(row => row.pointsFunding && (!affectedRows || affectedRows.has(row.rowNumber)))) {
+  const requiresFunding = candidates.some(row => row.pointsFunding && (!affectedRows || affectedRows.has(row.rowNumber)));
+  if (requiresFunding) {
     await checkPointsAccess(deps.app.persistence, deps.requestContext.resolvedContext.portfolioContextUserId);
   }
   const accountsById = new Map(store.accounts.map((account) => [account.id, account]));
@@ -605,6 +608,7 @@ async function runPreflight(
   }
 
   return {
+    requiresFunding,
     rows: baseRows,
     blockingRowCount: baseRows.filter((row) => row.blocking).length,
     unsupportedCount: baseRows.filter((row) => row.state === "unsupported").length,
@@ -631,6 +635,12 @@ function requireOwnedBatch(
   return aggregate;
 }
 
+function writeDraft<T>(deps: McpDraftServiceDeps, preflight: PreflightResult, write: (writer: DraftWriter) => Promise<T>) {
+  const db = deps.app.persistence;
+  if (!preflight.requiresFunding) return write(db);
+  return db.withFundedDraftWrite(deps.requestContext.resolvedContext.portfolioContextUserId, write);
+}
+
 async function appendDraftEvent(
   deps: McpDraftServiceDeps,
   batchId: string,
@@ -642,8 +652,9 @@ async function appendDraftEvent(
     afterState?: Record<string, unknown> | null;
     metadata?: Record<string, unknown>;
   } = {},
+  writer: DraftWriter = deps.app.persistence,
 ) {
-  return deps.app.persistence.appendAiTransactionDraftEvent({
+  return writer.appendAiTransactionDraftEvent({
     batchId,
     rowId: input.rowId ?? null,
     ownerUserId: deps.requestContext.resolvedContext.portfolioContextUserId,
@@ -751,95 +762,101 @@ export async function createTransactionDraftBatch(
   }
   const batchId = randomUUID();
   const contextUserId = deps.requestContext.resolvedContext.portfolioContextUserId;
-  const batch = await deps.app.persistence.saveAiTransactionDraftBatch({
-    id: batchId,
-    ownerUserId: contextUserId,
-    createdByUserId: deps.requestContext.auth.sessionUserId,
-    connectorConnectionId: deps.requestContext.auth.connection?.id ?? null,
-    shareId: deps.requestContext.resolvedContext.shareId,
-    sourceChannel: "mcp",
-    status: "open",
-    version: 1,
-    sourceLabel: input.sourceLabel ?? null,
-    sourceFilename: input.sourceFilename ?? null,
-    note: input.note ?? null,
-    provenance: {
-      source: requestSourceLabel(deps),
-      connectorImportMode: "structured_candidates",
-      ...(input.provenance ?? {}),
-    },
-    rowCount: input.candidates.length,
-    unsupportedCount: preflight.unsupportedCount,
-  });
-  if (!batch) {
-    throw routeError(409, "mcp_draft_batch_conflict", "Draft batch could not be created");
-  }
-
-  await Promise.all(preflight.rows.map((row) => deps.app.persistence.saveAiTransactionDraftRow({
-    id: randomUUID(),
-    batchId,
-    ownerUserId: contextUserId,
-    rowNumber: row.rowNumber,
-    state: row.state,
-    version: 1,
-    accountId: row.normalized.accountId,
-    accountNameInput: row.normalized.accountNameInput,
-    tradeType: row.normalized.tradeType,
-    ticker: row.normalized.ticker,
-    marketCode: row.normalized.marketCode,
-    quantity: row.normalized.quantity,
-    unitPrice: row.normalized.unitPrice,
-    priceCurrency: row.normalized.priceCurrency,
-    tradeDate: row.normalized.tradeDate,
-    purchaseMethod: row.normalized.purchaseMethod ?? null,
-    settlementDate: row.normalized.settlementDate ?? null,
-    tradeTimestamp: row.normalized.tradeTimestamp,
-    bookingSequence: row.normalized.bookingSequence,
-    isDayTrade: row.normalized.isDayTrade,
-    commissionAmount: row.normalized.commissionAmount,
-    taxAmount: row.normalized.taxAmount,
-    feesSource: deriveDraftFeesSource({
-      state: row.state,
-      commissionAmount: row.normalized.commissionAmount,
-      taxAmount: row.normalized.taxAmount,
-    }),
-    note: row.normalized.note,
-    sourceRowRef: row.normalized.sourceRowRef,
-    sourceSnippet: row.normalized.sourceSnippet,
-    normalizedPayload: row.normalized.normalizedPayload,
-    preflightIssues: row.issues,
-    warnings: cloneWarnings(row.warnings),
-  })));
-
-  const unsupportedItems = preflight.rows
-    .filter((row) => row.unsupported)
-    .map((row) => ({
-      id: randomUUID(),
-      batchId,
-      rowNumber: row.rowNumber,
-      category: row.unsupported!.category,
-      reason: row.unsupported!.reason,
-      sourceSnippet: row.unsupported!.sourceSnippet,
-      rawPayload: row.unsupported!.rawPayload,
-    }));
-  if (unsupportedItems.length > 0) {
-    await deps.app.persistence.replaceAiTransactionDraftUnsupportedItems(batchId, unsupportedItems);
-  }
-
-  await appendDraftEvent(deps, batchId, "batch_created", {
-    summary: "Transaction draft batch created over MCP",
-    afterState: {
-      rowCount: batch.rowCount,
-      unsupportedCount: batch.unsupportedCount,
-      sourceLabel: batch.sourceLabel,
-    },
-  });
-  await appendDraftEvent(deps, batchId, "preflight_run", {
-    summary: "Server-side deterministic preflight completed",
-    metadata: {
-      blockingRowCount: preflight.blockingRowCount,
+  const batch = await writeDraft(deps, preflight, async writer => {
+    const batch = await writer.saveAiTransactionDraftBatch({
+      id: batchId,
+      ownerUserId: contextUserId,
+      createdByUserId: deps.requestContext.auth.sessionUserId,
+      connectorConnectionId: deps.requestContext.auth.connection?.id ?? null,
+      shareId: deps.requestContext.resolvedContext.shareId,
+      sourceChannel: "mcp",
+      status: "open",
+      version: 1,
+      sourceLabel: input.sourceLabel ?? null,
+      sourceFilename: input.sourceFilename ?? null,
+      note: input.note ?? null,
+      provenance: {
+        source: requestSourceLabel(deps),
+        connectorImportMode: "structured_candidates",
+        ...(input.provenance ?? {}),
+      },
+      rowCount: input.candidates.length,
       unsupportedCount: preflight.unsupportedCount,
-    },
+    });
+    if (!batch) {
+      throw routeError(409, "mcp_draft_batch_conflict", "Draft batch could not be created");
+    }
+
+    for (const row of preflight.rows) {
+      const saved = await writer.saveAiTransactionDraftRow({
+        id: randomUUID(),
+        batchId,
+        ownerUserId: contextUserId,
+        rowNumber: row.rowNumber,
+        state: row.state,
+        version: 1,
+        accountId: row.normalized.accountId,
+        accountNameInput: row.normalized.accountNameInput,
+        tradeType: row.normalized.tradeType,
+        ticker: row.normalized.ticker,
+        marketCode: row.normalized.marketCode,
+        quantity: row.normalized.quantity,
+        unitPrice: row.normalized.unitPrice,
+        priceCurrency: row.normalized.priceCurrency,
+        tradeDate: row.normalized.tradeDate,
+        purchaseMethod: row.normalized.purchaseMethod ?? null,
+        settlementDate: row.normalized.settlementDate ?? null,
+        tradeTimestamp: row.normalized.tradeTimestamp,
+        bookingSequence: row.normalized.bookingSequence,
+        isDayTrade: row.normalized.isDayTrade,
+        commissionAmount: row.normalized.commissionAmount,
+        taxAmount: row.normalized.taxAmount,
+        feesSource: deriveDraftFeesSource({
+          state: row.state,
+          commissionAmount: row.normalized.commissionAmount,
+          taxAmount: row.normalized.taxAmount,
+        }),
+        note: row.normalized.note,
+        sourceRowRef: row.normalized.sourceRowRef,
+        sourceSnippet: row.normalized.sourceSnippet,
+        normalizedPayload: row.normalized.normalizedPayload,
+        preflightIssues: row.issues,
+        warnings: cloneWarnings(row.warnings),
+      });
+      if (!saved) throw routeError(409, "mcp_draft_row_version_conflict", "Draft row could not be saved");
+    }
+
+    const unsupportedItems = preflight.rows
+      .filter((row) => row.unsupported)
+      .map((row) => ({
+        id: randomUUID(),
+        batchId,
+        rowNumber: row.rowNumber,
+        category: row.unsupported!.category,
+        reason: row.unsupported!.reason,
+        sourceSnippet: row.unsupported!.sourceSnippet,
+        rawPayload: row.unsupported!.rawPayload,
+      }));
+    if (unsupportedItems.length > 0) {
+      await writer.replaceAiTransactionDraftUnsupportedItems(batchId, unsupportedItems);
+    }
+
+    await appendDraftEvent(deps, batchId, "batch_created", {
+      summary: "Transaction draft batch created over MCP",
+      afterState: {
+        rowCount: batch.rowCount,
+        unsupportedCount: batch.unsupportedCount,
+        sourceLabel: batch.sourceLabel,
+      },
+    }, writer);
+    await appendDraftEvent(deps, batchId, "preflight_run", {
+      summary: "Server-side deterministic preflight completed",
+      metadata: {
+        blockingRowCount: preflight.blockingRowCount,
+        unsupportedCount: preflight.unsupportedCount,
+      },
+    }, writer);
+    return batch;
   });
   const notificationId = await deps.app.persistence.createNotification({
     userId: contextUserId,
@@ -1824,94 +1841,96 @@ export async function updateTransactionDraftRows(
     }
   }
 
-  for (const current of aggregate.rows) {
-    const patchItem = patchById.get(current.id);
-    if (!patchItem) continue;
-    const next = preflightByRowNumber.get(current.rowNumber)!;
-    const feeFieldsPatched = next.normalized.commissionAmount !== current.commissionAmount || next.normalized.taxAmount !== current.taxAmount;
-    let feesSource = effectiveDraftFeesSource({
-      state: next.state,
-      commissionAmount: next.normalized.commissionAmount,
-      taxAmount: next.normalized.taxAmount,
-      feesSource: current.feesSource,
-    });
-    if (feeFieldsPatched) {
-      feesSource = deriveDraftFeesSource({
+  return writeDraft(deps, preflight, async writer => {
+    for (const current of aggregate.rows) {
+      const patchItem = patchById.get(current.id);
+      if (!patchItem) continue;
+      const next = preflightByRowNumber.get(current.rowNumber)!;
+      const feeFieldsPatched = next.normalized.commissionAmount !== current.commissionAmount || next.normalized.taxAmount !== current.taxAmount;
+      let feesSource = effectiveDraftFeesSource({
         state: next.state,
         commissionAmount: next.normalized.commissionAmount,
         taxAmount: next.normalized.taxAmount,
-      }) === "SOURCE_PROVIDED" ? "MANUAL" : "CALCULATED";
+        feesSource: current.feesSource,
+      });
+      if (feeFieldsPatched) {
+        feesSource = deriveDraftFeesSource({
+          state: next.state,
+          commissionAmount: next.normalized.commissionAmount,
+          taxAmount: next.normalized.taxAmount,
+        }) === "SOURCE_PROVIDED" ? "MANUAL" : "CALCULATED";
+      }
+      const saved = await writer.saveAiTransactionDraftRow({
+        id: current.id,
+        batchId: current.batchId,
+        ownerUserId: current.ownerUserId,
+        rowNumber: current.rowNumber,
+        state: next.state,
+        version: current.version + 1,
+        accountId: next.normalized.accountId,
+        accountNameInput: next.normalized.accountNameInput,
+        tradeType: next.normalized.tradeType,
+        ticker: next.normalized.ticker,
+        marketCode: next.normalized.marketCode,
+        quantity: next.normalized.quantity,
+        unitPrice: next.normalized.unitPrice,
+        priceCurrency: next.normalized.priceCurrency,
+        tradeDate: next.normalized.tradeDate,
+        purchaseMethod: next.normalized.purchaseMethod ?? null,
+        settlementDate: next.normalized.settlementDate ?? null,
+        tradeTimestamp: next.normalized.tradeTimestamp,
+        bookingSequence: next.normalized.bookingSequence,
+        isDayTrade: next.normalized.isDayTrade,
+        commissionAmount: next.normalized.commissionAmount,
+        taxAmount: next.normalized.taxAmount,
+        feesSource,
+        note: next.normalized.note,
+        sourceRowRef: next.normalized.sourceRowRef,
+        sourceSnippet: next.normalized.sourceSnippet,
+        normalizedPayload: next.normalized.normalizedPayload,
+        preflightIssues: next.issues,
+        warnings: cloneWarnings(next.warnings),
+        expectedVersion: current.version,
+      });
+      if (!saved) {
+        throw routeError(409, "mcp_draft_row_version_conflict", `Draft row ${current.id} version conflict`);
+      }
+      await appendDraftEvent(deps, current.batchId, "row_updated", {
+        rowId: current.id,
+        summary: "Draft row updated over MCP",
+        beforeState: {
+          state: current.state,
+          accountId: current.accountId,
+          ticker: current.ticker,
+          quantity: current.quantity,
+          unitPrice: current.unitPrice,
+          tradeDate: current.tradeDate,
+        },
+        afterState: {
+          state: saved.state,
+          accountId: saved.accountId,
+          ticker: saved.ticker,
+          quantity: saved.quantity,
+          unitPrice: saved.unitPrice,
+          tradeDate: saved.tradeDate,
+        },
+      }, writer);
     }
-    const saved = await deps.app.persistence.saveAiTransactionDraftRow({
-      id: current.id,
-      batchId: current.batchId,
-      ownerUserId: current.ownerUserId,
-      rowNumber: current.rowNumber,
-      state: next.state,
-      version: current.version + 1,
-      accountId: next.normalized.accountId,
-      accountNameInput: next.normalized.accountNameInput,
-      tradeType: next.normalized.tradeType,
-      ticker: next.normalized.ticker,
-      marketCode: next.normalized.marketCode,
-      quantity: next.normalized.quantity,
-      unitPrice: next.normalized.unitPrice,
-      priceCurrency: next.normalized.priceCurrency,
-      tradeDate: next.normalized.tradeDate,
-      purchaseMethod: next.normalized.purchaseMethod ?? null,
-      settlementDate: next.normalized.settlementDate ?? null,
-      tradeTimestamp: next.normalized.tradeTimestamp,
-      bookingSequence: next.normalized.bookingSequence,
-      isDayTrade: next.normalized.isDayTrade,
-      commissionAmount: next.normalized.commissionAmount,
-      taxAmount: next.normalized.taxAmount,
-      feesSource,
-      note: next.normalized.note,
-      sourceRowRef: next.normalized.sourceRowRef,
-      sourceSnippet: next.normalized.sourceSnippet,
-      normalizedPayload: next.normalized.normalizedPayload,
-      preflightIssues: next.issues,
-      warnings: cloneWarnings(next.warnings),
-      expectedVersion: current.version,
-    });
-    if (!saved) {
-      throw routeError(409, "mcp_draft_row_version_conflict", `Draft row ${current.id} version conflict`);
-    }
-    await appendDraftEvent(deps, current.batchId, "row_updated", {
-      rowId: current.id,
-      summary: "Draft row updated over MCP",
-      beforeState: {
-        state: current.state,
-        accountId: current.accountId,
-        ticker: current.ticker,
-        quantity: current.quantity,
-        unitPrice: current.unitPrice,
-        tradeDate: current.tradeDate,
-      },
-      afterState: {
-        state: saved.state,
-        accountId: saved.accountId,
-        ticker: saved.ticker,
-        quantity: saved.quantity,
-        unitPrice: saved.unitPrice,
-        tradeDate: saved.tradeDate,
-      },
-    });
-  }
 
-  const updatedBatch = await deps.app.persistence.saveAiTransactionDraftBatch({
-    ...aggregate.batch,
-    version: aggregate.batch.version + 1,
-    updatedAt: new Date().toISOString(),
-    expectedVersion: aggregate.batch.version,
+    const updatedBatch = await writer.saveAiTransactionDraftBatch({
+      ...aggregate.batch,
+      version: aggregate.batch.version + 1,
+      updatedAt: new Date().toISOString(),
+      expectedVersion: aggregate.batch.version,
+    });
+    if (!updatedBatch) {
+      throw routeError(409, "mcp_draft_batch_version_conflict", "Draft batch version conflict");
+    }
+    return {
+      batch: updatedBatch,
+      deepLinkUrl: buildDeepLink(deps.app.appBaseUrl, updatedBatch.id, updatedBatch.ownerUserId),
+    };
   });
-  if (!updatedBatch) {
-    throw routeError(409, "mcp_draft_batch_version_conflict", "Draft batch version conflict");
-  }
-  return {
-    batch: updatedBatch,
-    deepLinkUrl: buildDeepLink(deps.app.appBaseUrl, updatedBatch.id, updatedBatch.ownerUserId),
-  };
 }
 
 async function transitionRows(
@@ -1985,63 +2004,65 @@ export async function reincludeTransactionDraftRows(
   });
   const affected = new Set(aggregate.rows.filter(row => rowIds.has(row.id)).map(row => row.rowNumber));
   const preflight = await runPreflight(deps, nextCandidates, affected);
-  const byRowNumber = new Map(preflight.rows.map((row) => [row.rowNumber, row]));
-  for (const row of aggregate.rows) {
-    if (!rowIds.has(row.id)) continue;
-    const next = byRowNumber.get(row.rowNumber)!;
-    if ((next.blocking && next.state !== "needs_clarification") || next.state === "unsupported") {
-      throw routeError(409, "mcp_draft_reinclude_blocked", `Draft row ${row.id} failed deterministic preflight`);
-    }
-    const saved = await deps.app.persistence.saveAiTransactionDraftRow({
-      ...row,
-      state: next.state,
-      version: row.version + 1,
-      accountId: next.normalized.accountId,
-      accountNameInput: next.normalized.accountNameInput,
-      tradeType: next.normalized.tradeType,
-      ticker: next.normalized.ticker,
-      marketCode: next.normalized.marketCode,
-      quantity: next.normalized.quantity,
-      unitPrice: next.normalized.unitPrice,
-      priceCurrency: next.normalized.priceCurrency,
-      tradeDate: next.normalized.tradeDate,
-      purchaseMethod: next.normalized.purchaseMethod ?? null,
-      settlementDate: next.normalized.settlementDate ?? null,
-      tradeTimestamp: next.normalized.tradeTimestamp,
-      bookingSequence: next.normalized.bookingSequence,
-      isDayTrade: next.normalized.isDayTrade,
-      commissionAmount: next.normalized.commissionAmount,
-      taxAmount: next.normalized.taxAmount,
-      feesSource: deriveDraftFeesSource({
+  return writeDraft(deps, preflight, async writer => {
+    const byRowNumber = new Map(preflight.rows.map((row) => [row.rowNumber, row]));
+    for (const row of aggregate.rows) {
+      if (!rowIds.has(row.id)) continue;
+      const next = byRowNumber.get(row.rowNumber)!;
+      if ((next.blocking && next.state !== "needs_clarification") || next.state === "unsupported") {
+        throw routeError(409, "mcp_draft_reinclude_blocked", `Draft row ${row.id} failed deterministic preflight`);
+      }
+      const saved = await writer.saveAiTransactionDraftRow({
+        ...row,
         state: next.state,
+        version: row.version + 1,
+        accountId: next.normalized.accountId,
+        accountNameInput: next.normalized.accountNameInput,
+        tradeType: next.normalized.tradeType,
+        ticker: next.normalized.ticker,
+        marketCode: next.normalized.marketCode,
+        quantity: next.normalized.quantity,
+        unitPrice: next.normalized.unitPrice,
+        priceCurrency: next.normalized.priceCurrency,
+        tradeDate: next.normalized.tradeDate,
+        purchaseMethod: next.normalized.purchaseMethod ?? null,
+        settlementDate: next.normalized.settlementDate ?? null,
+        tradeTimestamp: next.normalized.tradeTimestamp,
+        bookingSequence: next.normalized.bookingSequence,
+        isDayTrade: next.normalized.isDayTrade,
         commissionAmount: next.normalized.commissionAmount,
         taxAmount: next.normalized.taxAmount,
-      }),
-      note: next.normalized.note,
-      sourceRowRef: next.normalized.sourceRowRef,
-      sourceSnippet: next.normalized.sourceSnippet,
-      normalizedPayload: next.normalized.normalizedPayload,
-      preflightIssues: next.issues,
-      warnings: cloneWarnings(next.warnings),
-      expectedVersion: row.version,
+        feesSource: deriveDraftFeesSource({
+          state: next.state,
+          commissionAmount: next.normalized.commissionAmount,
+          taxAmount: next.normalized.taxAmount,
+        }),
+        note: next.normalized.note,
+        sourceRowRef: next.normalized.sourceRowRef,
+        sourceSnippet: next.normalized.sourceSnippet,
+        normalizedPayload: next.normalized.normalizedPayload,
+        preflightIssues: next.issues,
+        warnings: cloneWarnings(next.warnings),
+        expectedVersion: row.version,
+      });
+      if (!saved) throw routeError(409, "mcp_draft_row_version_conflict", `Draft row ${row.id} version conflict`);
+    }
+    const updatedBatch = await writer.saveAiTransactionDraftBatch({
+      ...aggregate.batch,
+      version: aggregate.batch.version + 1,
+      updatedAt: new Date().toISOString(),
+      expectedVersion: aggregate.batch.version,
     });
-    if (!saved) throw routeError(409, "mcp_draft_row_version_conflict", `Draft row ${row.id} version conflict`);
-  }
-  const updatedBatch = await deps.app.persistence.saveAiTransactionDraftBatch({
-    ...aggregate.batch,
-    version: aggregate.batch.version + 1,
-    updatedAt: new Date().toISOString(),
-    expectedVersion: aggregate.batch.version,
+    if (!updatedBatch) throw routeError(409, "mcp_draft_batch_version_conflict", "Draft batch version conflict");
+    await appendDraftEvent(deps, input.batchId, "rows_reincluded", {
+      summary: `${input.rowIds.length} draft rows re-included`,
+      metadata: { rowIds: input.rowIds },
+    }, writer);
+    return {
+      batch: updatedBatch,
+      deepLinkUrl: buildDeepLink(deps.app.appBaseUrl, updatedBatch.id, updatedBatch.ownerUserId),
+    };
   });
-  if (!updatedBatch) throw routeError(409, "mcp_draft_batch_version_conflict", "Draft batch version conflict");
-  await appendDraftEvent(deps, input.batchId, "rows_reincluded", {
-    summary: `${input.rowIds.length} draft rows re-included`,
-    metadata: { rowIds: input.rowIds },
-  });
-  return {
-    batch: updatedBatch,
-    deepLinkUrl: buildDeepLink(deps.app.appBaseUrl, updatedBatch.id, updatedBatch.ownerUserId),
-  };
 }
 
 export async function archiveTransactionDraftBatch(

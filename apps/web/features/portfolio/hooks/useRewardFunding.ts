@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { RewardFundingAccess } from "@vakwen/shared-types";
-import { getJson } from "../../../lib/api";
+import { fetchRewardAccess } from "../services/rewardFundingService";
 import { CONTEXT_CHANGED_EVENT, readContextCookie } from "../../../lib/context";
 
 const denied = { canFund: false, canCorrect: false };
@@ -20,7 +20,7 @@ export function useRewardFunding(provided?: RewardFundingAccess): RewardFundingA
     let revision = 0;
     const load = async () => {
       const request = ++revision;
-      const access = await getJson<RewardFundingAccess>("/portfolio/reward-funding").catch(() => denied);
+      const access = await fetchRewardAccess().catch(() => denied);
       if (request === revision && owner === readContextCookie()) setSnapshot({ owner, access });
     };
     void load();

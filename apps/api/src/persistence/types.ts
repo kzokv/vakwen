@@ -2924,7 +2924,12 @@ export interface TradeAccountContext {
   feeProfileBindings: Store["feeProfileBindings"];
 }
 
+export type DraftWriter = Pick<Persistence, "saveAiTransactionDraftBatch" | "saveAiTransactionDraftRow" |
+  "replaceAiTransactionDraftUnsupportedItems" | "appendAiTransactionDraftEvent">;
+
 export interface Persistence {
+  withFundedDraftWrite<T>(ownerId: string, write: (writer: DraftWriter) => Promise<T>): Promise<T>;
+  getAuthUsersByIds(ids: string[]): Promise<AuthUserRecord[]>;
   init(): Promise<void>;
   close(): Promise<void>;
   /**
