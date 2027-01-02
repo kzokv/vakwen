@@ -1,3 +1,4 @@
+import { applyPositionActionToLots } from "./replayPositionHistory.js";
 import { compareAccountingTimestamps } from "./accountingTimestamp.js";
 import { allocateSellLots, applyBuyToLots, purchaseLotAmounts, roundToDecimal, type Lot } from "@vakwen/domain";
 import type { RealizedPnlBreakdownDto, RealizedPnlBreakdownUnavailableReason } from "@vakwen/shared-types";
@@ -69,7 +70,11 @@ function buildRealizedPnlBreakdownFromBuckets(
     }
 
     if (entry.kind === "action") {
-      lots = applyHistoricalPositionAction(lots, entry.action);
+      try {
+        lots = applyPositionActionToLots(lots, entry.action);
+      } catch (error) {
+        return unavailable(trade.priceCurrency, reasonForReplayError(error));
+      }
     } else {
       const step = applyHistoricalTrade(lots, entry.trade);
       if (step.reason) {
@@ -97,7 +102,7 @@ function applyHistoricalTrade(
   try {
     if (trade.type === "BUY") {
       const nextLot: Lot = {
-        id: `breakdown-${trade.id}`,
+        id: `lot-${trade.id}`,
         accountId: trade.accountId,
         ticker: trade.ticker,
         openQuantity: trade.quantity,
@@ -131,8 +136,9 @@ function replayTargetSell(accounting: AccountingStore, lots: Lot[], trade: Trans
   try {
     const allocation = allocateSellLots(openLots, trade.quantity);
     const grossProceedsAmount = roundToDecimal(trade.quantity * trade.unitPrice, 2);
-    const netProceedsAmount = roundToDecimal(grossProceedsAmount - trade.commissionAmount - trade.taxAmount, 2);
-    const realizedPnlAmount = roundToDecimal(netProceedsAmount - allocation.allocatedCostAmount, 2);
+    const proceeds = grossProceedsAmount - trade.commissionAmount - trade.taxAmount;
+    const netProceedsAmount = roundToDecimal(proceeds, 4);
+    const realizedPnlAmount = roundToDecimal(proceeds - allocation.allocatedCostAmount, 2);
     const exactAverageCostPerShare = preSaleOpenQuantity === 0 ? 0 : preSaleOpenCostAmount / preSaleOpenQuantity;
     const persistedAllocation = persistedAllocationForSell(accounting, trade);
     if (persistedAllocation) {
@@ -197,39 +203,6 @@ function hasCurrencyMismatch(lots: Lot[], currency: Transaction["priceCurrency"]
     return false;
   }
   return openCurrencies.size !== 1 || !openCurrencies.has(currency);
-}
-
-function applyHistoricalPositionAction(lots: Lot[], action: PositionAction): Lot[] {
-  if (action.reversalOfPositionActionId || action.supersededAt) {
-    return lots;
-  }
-  if (action.actionType === "STOCK_DIVIDEND") {
-    return applyBuyToLots(lots, {
-      id: `lot-pa-${action.id}`,
-      accountId: action.accountId,
-      ticker: action.ticker,
-      openQuantity: action.quantity,
-      totalCostAmount: 0,
-      costCurrency: action.cashInLieuCurrency ?? "TWD",
-      openedAt: action.actionDate,
-      openedSequence: 1,
-    }).updatedLots;
-  }
-  const numerator = action.ratioNumerator ?? 1;
-  const denominator = action.ratioDenominator ?? 1;
-  const ratio = numerator / denominator;
-  return lots.map((lot) => {
-    if (lot.accountId !== action.accountId || lot.ticker !== action.ticker) {
-      return lot;
-    }
-    const adjustedQuantity = lot.openQuantity * ratio;
-    const retainedQuantity = Math.floor(adjustedQuantity);
-    const hasFractionalQuantity = adjustedQuantity !== retainedQuantity;
-    return {
-      ...lot,
-      openQuantity: hasFractionalQuantity ? retainedQuantity : adjustedQuantity,
-    };
-  });
 }
 
 function reasonForReplayError(error: unknown): RealizedPnlBreakdownUnavailableReason {

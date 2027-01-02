@@ -345,7 +345,7 @@ export async function previewRecomputePortfolioFees(
     )),
   });
   await deps.app.persistence.saveRecomputeJob(job);
-  const confirmation = buildRecomputeConfirmation(job);
+  const confirmation = buildRecomputeConfirmation(job, store);
   const included = includedTrades(job);
   return {
     jobId: job.id,
@@ -354,7 +354,13 @@ export async function previewRecomputePortfolioFees(
     fingerprint: job.fingerprint,
     counts: job.counts,
     impactsByCurrency: job.impactsByCurrency,
-    fundingExclusions: job.fundingExclusions ?? [],
+    fundingExclusions: (job.fundingExclusions ?? []).map(({ tradeEventId: _trade, accountId, ...detail }) => ({
+      ...detail, accountName: store.accounts.find(row => row.id === accountId)?.name ?? "Unavailable account",
+    })),
+    _meta: {
+      fundingExclusions: job.fundingExclusions ?? [],
+      deltaTradeEventIds: included.slice(0, 100).map(item => item.tradeEventId),
+    },
     dependentCapitalReductions:job.dependentCapitalReductions ?? [],
     capitalReductionDependencyDigest:job.capitalReductionDependencyDigest,
     affectedItemCount: included.length,
@@ -362,7 +368,7 @@ export async function previewRecomputePortfolioFees(
     confirmationDigest: confirmation.digest,
     expiresAt: job.expiresAt,
     deltas: included.slice(0, 100).map((item) => ({
-      tradeEventId: item.tradeEventId,
+      ticker: store.accounting.facts.tradeEvents.find(trade => trade.id === item.tradeEventId)?.ticker,
       commissionDelta: item.nextCommissionAmount - item.previousCommissionAmount,
       taxDelta: item.nextTaxAmount - item.previousTaxAmount,
     })),
@@ -377,7 +383,7 @@ export async function recomputePortfolioFees(
   const { userId, store } = await loadContextStore(deps);
   const preview = store.recomputeJobs.find((item) => item.id === input.jobId && item.userId === userId);
   if (!preview) throw routeError(404, "job_not_found", "Recompute job not found");
-  const confirmation = buildRecomputeConfirmation(preview);
+  const confirmation = buildRecomputeConfirmation(preview, store);
   if (input.confirmationSummary !== confirmation.summary || input.confirmationDigest !== confirmation.digest) {
     throw routeError(409, "mcp_recompute_confirmation_mismatch", "Recompute confirmation does not match the latest preview");
   }
@@ -448,11 +454,11 @@ function includedTrades(job: RecomputeJob) {
   return job.items.filter(item => !excluded.has(item.tradeEventId));
 }
 
-function buildRecomputeConfirmation(job: RecomputeJob): { summary: string; digest: string } {
+function buildRecomputeConfirmation(job: RecomputeJob, store: Store): { summary: string; digest: string } {
   const impactParts = job.impactsByCurrency.map((impact) => (
     `${impact.currency}: commission ${impact.commissionDelta >= 0 ? "+" : ""}${impact.commissionDelta}, tax ${impact.taxDelta >= 0 ? "+" : ""}${impact.taxDelta}`
   ));
-  const base = `${job.mode}: recompute history for ${includedTrades(job).length} trade event(s) in ${job.accountId ? `account ${job.accountId}` : "all selected accounts"}; expires ${job.expiresAt}`;
+  const base = `${job.mode}: recompute history for ${includedTrades(job).length} trade event(s) in ${job.accountId ? `account ${store.accounts.find(row => row.id === job.accountId)?.name ?? "unavailable"}` : "all selected accounts"}; expires ${job.expiresAt}`;
   if (job.counts.excluded) impactParts.unshift(`${job.counts.excluded} excluded for confirmed funding conflicts. Review a separate purchase amendment.`);
   const summary = buildBoundedConfirmationSummary(base, impactParts);
   const digest = createHash("sha256").update(canonicalJsonStringify({

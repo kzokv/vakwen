@@ -2,7 +2,7 @@
 
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
 import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
-import { draftPayment, requiresReview, hasPayment, matchesDraftPreview, paymentIssue, invalidDraftPayment } from "../../features/ai-inbox/draftPayment";
+import { buildDraftPatch, draftPayment, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues } from "../../features/ai-inbox/draftPayment";
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { TradeContext } from "../transactions/TradeContext";
 import { TradeDateAndMethod } from "../transactions/TradeDateAndMethod";
@@ -59,9 +59,6 @@ interface ChatGptTransactionDraftWidgetProps {
   locale?: LocaleCode | string;
 }
 
-type EditableField = "accountName" | "marketCode" | "quantity" | "unitPrice" | "commissionAmount" | "taxAmount" | "note" | "sourceSnippet" | "settlementDate" | "purchaseMethod";
-type EditDraftPatch = DraftPurchaseInput & Partial<Record<EditableField, number | string | null>>;
-
 interface EditDraft {
   payment: DraftPurchaseInput;
   accountName: string;
@@ -75,6 +72,8 @@ interface EditDraft {
   taxAmount: string;
   unitPrice: string;
 }
+
+type EditableField = Exclude<keyof EditDraft, "payment">;
 
 const EMPTY_EDIT_DRAFT: EditDraft = {
   payment: {},
@@ -92,7 +91,7 @@ const EMPTY_EDIT_DRAFT: EditDraft = {
 
 function toEditDraft(row: TransactionDraftRowDto): EditDraft {
   return {
-    accountName: row.accountName ?? row.accountNameInput ?? "",
+    accountName: row.accountNameInput ?? row.accountName ?? "",
     commissionAmount: row.commissionAmount === null ? "" : String(row.commissionAmount),
     marketCode: row.marketCode ?? "",
     note: row.note ?? "",
@@ -104,40 +103,6 @@ function toEditDraft(row: TransactionDraftRowDto): EditDraft {
     taxAmount: row.taxAmount === null ? "" : String(row.taxAmount),
     unitPrice: row.unitPrice === null ? "" : String(row.unitPrice),
   };
-}
-
-function parseOptionalNumber(raw: string): number | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const parsed = Number(trimmed);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function buildEditDraftPatch(draft: EditDraft, row: TransactionDraftRowDto): EditDraftPatch {
-  const patch: EditDraftPatch = {};
-  const addText = (field: EditableField, raw: string) => {
-    const trimmed = raw.trim();
-    if (trimmed) patch[field] = trimmed;
-  };
-  const addNumber = (field: EditableField, raw: string) => {
-    const parsed = parseOptionalNumber(raw);
-    if (parsed !== undefined) patch[field] = parsed;
-  };
-
-  addText("accountName", draft.accountName);
-  addNumber("commissionAmount", draft.commissionAmount);
-  addText("marketCode", draft.marketCode);
-  if (draft.note !== (row.note ?? "")) patch.note = draft.note.trim() || null;
-  if (draft.settlementDate !== (row.settlementDate ?? "")) patch.settlementDate = draft.settlementDate || null;
-  if (row.type === "BUY" && draft.purchaseMethod !== (row.purchaseMethod ?? "")) patch.purchaseMethod = draft.purchaseMethod;
-  addText("sourceSnippet", draft.sourceSnippet);
-  addNumber("taxAmount", draft.taxAmount);
-  addNumber("quantity", draft.quantity);
-  addNumber("unitPrice", draft.unitPrice);
-
-  if (!draft.commissionAmount.trim() && row.commissionAmount != null) patch.commissionAmount = null;
-  if (!draft.taxAmount.trim() && row.taxAmount != null) patch.taxAmount = null;
-  return { ...patch, ...draft.payment };
 }
 
 function stateClassName(state: NonNullable<TransactionDraftRowDto["displayState"]>): string {
@@ -384,7 +349,7 @@ export function ChatGptTransactionDraftWidget({
   const confirmedRowCount = data?.rows.filter((row) => row.state === "confirmed").length ?? 0;
   const activeEditRow = data?.rows.find((row) => row.id === editRowId) ?? null;
   const activeIssues = activeEditRow
-    ? [...activeEditRow.preflightIssues, ...activeEditRow.warnings].map(issue => paymentIssue(issue, resolvedLocale) ?? issueText(issue))
+    ? draftIssues(activeEditRow, resolvedLocale, issueText)
     : [];
 
   useEffect(() => {
@@ -456,7 +421,8 @@ export function ChatGptTransactionDraftWidget({
 
   async function saveEdit() {
     if (!data || !activeEditRow) return;
-    if (invalidDraftPayment(editDraft.payment)) { setError(tradeCopy(resolvedLocale).invalidAmounts); return; }
+    const patch = buildDraftPatch(editDraft, activeEditRow);
+    if (!patch) { setError(tradeCopy(resolvedLocale).invalidAmounts); return; }
     await callTool(
       data.tools.updateRow,
       {
@@ -464,7 +430,7 @@ export function ChatGptTransactionDraftWidget({
         rows: [{
           rowId: activeEditRow.id,
           expectedVersion: activeEditRow.version,
-          patch: buildEditDraftPatch(editDraft, activeEditRow),
+          patch,
         }],
       },
       copy.rowSaved,
@@ -885,7 +851,7 @@ export function ChatGptTransactionDraftWidget({
 
                     <DraftPaymentReview preview={currentDraftPreview} locale={resolvedLocale} />
                     <CapitalReductionDependentChanges changes={currentDraftPreview?.dependentCapitalReductions} locale={resolvedLocale} />
-                    {!readySelectedRows.some(hasPayment) && !currentDraftPreview?.rows.some(hasPayment) && postingPreview.rows.length > 0 ? (
+                    {!readySelectedRows.some(requiresPaymentReview) && !currentDraftPreview?.rows.some(requiresPaymentReview) && postingPreview.rows.length > 0 ? (
                       <div className="mt-4 rounded-3xl border border-slate-200 bg-slate-50 px-4 py-4">
                         <div className="flex items-start justify-between gap-3">
                           <div>

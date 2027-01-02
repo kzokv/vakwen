@@ -1,4 +1,4 @@
-import { draftPurchaseInput, writeDraftPurchase } from "./draftPurchase.js";
+import { draftPurchaseInput } from "./draftPurchase.js";
 import type {
   AccountDefaultCurrency,
   AccountType,
@@ -26,7 +26,7 @@ import {
   listTransactionDraftBatches,
   postTransactionDraftRows,
   preflightTransactionDraftCandidates,
-  mapDraftRowsToCandidates,
+  applyDraftEdit, mapDraftRowsToCandidates,
   updateTransactionDraftRows,
   excludeTransactionDraftRows,
   rejectTransactionDraftRows,
@@ -245,10 +245,7 @@ function summarizeRowsForConfirmation(
 
   const accounts = [...new Set(rows.map((row) => row.accountName).filter((value): value is string => Boolean(value)))].sort();
   const tickers = [...new Set(rows.map((row) => row.ticker).filter((value): value is string => Boolean(value)))].sort();
-  const totalNotional = rows.reduce((sum, row) => (
-    row.quantity !== null && row.unitPrice !== null ? sum + row.quantity * row.unitPrice : sum
-  ), 0);
-  return `${action} ${rows.length} rows in batch "${batchLabel}". Accounts: ${accounts.join(", ") || "unknown"}. Tickers: ${tickers.join(", ") || "unknown"}. Gross notional: ${totalNotional.toFixed(2)}. Review the batch carefully before confirming this bulk operation.`;
+  return `${action} ${rows.length} rows in batch "${batchLabel}". Accounts: ${accounts.join(", ") || "unknown"}. Tickers: ${tickers.join(", ") || "unknown"}. Review the batch carefully before confirming.`.slice(0, 10000);
 }
 
 function assertConfirmationMatches(
@@ -256,7 +253,10 @@ function assertConfirmationMatches(
   expectedSummary: string,
   digestPayload: Record<string, unknown>,
 ): string {
-  const expectedDigest = buildConfirmationDigest(digestPayload);
+  return assertPreviewApproval(provided, expectedSummary, buildConfirmationDigest(digestPayload));
+}
+
+function assertPreviewApproval(provided: ConfirmationFields, expectedSummary: string, expectedDigest: string): string {
   if (!provided.confirmationSummary || !provided.confirmationDigest) {
     throw routeError(
       409,
@@ -685,6 +685,7 @@ export async function preflightTransactionDraftCandidatesByName(
       sourceFilename: input.sourceFilename?.trim() ?? null,
       note: input.note?.trim() ?? null,
       candidates: sanitizePreflightRows(result),
+      accountIds: result.rows.map(row => row.normalized.accountId),
     },
   );
 }
@@ -700,14 +701,7 @@ export async function createTransactionDraftBatchByName(
   } & Required<ConfirmationFields>,
 ) {
   const preview = await preflightTransactionDraftCandidatesByName(deps, input);
-  const digest = assertConfirmationMatches(input, preview.confirmationSummary, {
-    action: "create_transaction_draft_batch_by_name",
-    ownerUserId: deps.requestContext.resolvedContext.portfolioContextUserId,
-    sourceLabel: input.sourceLabel?.trim() ?? null,
-    sourceFilename: input.sourceFilename?.trim() ?? null,
-    note: input.note?.trim() ?? null,
-    candidates: preview.rows,
-  });
+  const digest = assertPreviewApproval(input, preview.confirmationSummary, preview.confirmationDigest);
   const created = await createTransactionDraftBatch(deps, input);
   const labels = buildDraftBatchLabels([created.batch]);
   return {
@@ -873,43 +867,14 @@ async function previewDraftRowMutation(
   const payments = new Map<number, object>();
   if (input.rows) {
     const patchByRowNumber = new Map(input.rows.map((row) => [row.rowNumber, row.patch]));
-    previewRows = resolvedRows.rows.map((row) => {
-      const patch = patchByRowNumber.get(row.rowNumber);
-      return patch
-        ? {
-            ...row,
-            normalizedPayload: writeDraftPurchase(row.normalizedPayload, { ...draftPurchaseInput(row), ...patch }),
-            accountNameInput: patch.accountName ?? row.accountNameInput,
-            tradeType: patch.type ?? row.tradeType,
-            ticker: patch.ticker ?? row.ticker,
-            marketCode: patch.marketCode ?? row.marketCode,
-            quantity: patch.quantity ?? row.quantity,
-            unitPrice: patch.unitPrice ?? row.unitPrice,
-            priceCurrency: patch.priceCurrency ?? row.priceCurrency,
-            tradeDate: patch.tradeDate ?? row.tradeDate,
-            tradeTimestamp: patch.tradeTimestamp ?? row.tradeTimestamp,
-            bookingSequence: patch.bookingSequence ?? row.bookingSequence,
-            isDayTrade: patch.isDayTrade ?? row.isDayTrade,
-            commissionAmount: patch.commissionAmount === undefined ? row.commissionAmount : patch.commissionAmount,
-            taxAmount: patch.taxAmount === undefined ? row.taxAmount : patch.taxAmount,
-            note: patch.note === undefined ? row.note : patch.note,
-            purchaseMethod: patch.purchaseMethod === undefined ? row.purchaseMethod : patch.purchaseMethod,
-            settlementDate: patch.settlementDate === undefined ? row.settlementDate : patch.settlementDate,
-            sourceRowRef: patch.sourceRowRef ?? row.sourceRowRef,
-            sourceSnippet: patch.sourceSnippet ?? row.sourceSnippet,
-          }
-        : row;
-    });
-    // Recover the original timestamp evidence before overlaying edits, as the write path does.
-    const candidates = mapDraftRowsToCandidates(resolvedRows.rows).map(candidate => ({
-      ...candidate, ...patchByRowNumber.get(candidate.rowNumber),
-    }));
+    const candidates = mapDraftRowsToCandidates(aggregate.rows).map(candidate =>
+      applyDraftEdit(candidate, patchByRowNumber.get(candidate.rowNumber) ?? {}));
     const checked = await preflightTransactionDraftCandidates(deps, { candidates });
     const byNumber = new Map(checked.rows.map(row => [row.rowNumber, row]));
-    previewRows = previewRows.map(row => {
+    previewRows = resolvedRows.rows.map(row => {
       const check = byNumber.get(row.rowNumber)!;
       if (check.payment) payments.set(row.rowNumber, check.payment);
-      return { ...row, state: check.state, preflightIssues: check.issues, warnings: check.warnings };
+      return { ...row, ...check.normalized, state: check.state, preflightIssues: check.issues, warnings: check.warnings };
     });
   }
 
@@ -938,6 +903,7 @@ async function previewDraftRowMutation(
       batchVersion: aggregate.batch.version,
       rowNumbers: previewRows.map((row) => row.rowNumber),
       rows: previewRows.map((row) => ({
+        accountId: row.accountId,
         rowNumber: row.rowNumber,
         state: row.state,
         accountName: row.accountNameInput,
@@ -1205,19 +1171,12 @@ export async function getTransactionDraftPostingPreviewByName(
     suggestions: preview.suggestions,
     typedPhraseRequired: preview.typedPhraseRequired,
   };
-  const confirmationSummary = summarizeRowsForConfirmation(
-    "Post draft rows",
-    resolvedLabel,
-    resolvedRows.rows.map((row) => ({
-      rowNumber: row.rowNumber,
-      accountName: row.accountNameInput,
-      type: row.tradeType,
-      ticker: row.ticker,
-      quantity: row.quantity,
-      unitPrice: row.unitPrice,
-      priceCurrency: row.priceCurrency,
-    })),
-  );
+  const detail = summarizeRowsForConfirmation("Post draft rows", resolvedLabel, preview.rows);
+  const totals = preview.groups.map(group =>
+    `${group.accountName} ${group.currency}: gross buys ${group.totalGrossBuyAmount}, gross sells ${group.totalGrossSellAmount}, cost ${group.totalBookedCostAmount ?? 0}, cash ${group.netCashImpactAmount}, points ${group.totalPointsRedemptionAmount ?? 0}`);
+  const full = [detail, ...totals].join("\n");
+  const confirmationSummary = full.length <= 10000 ? full
+    : `Post ${preview.rows.length} rows in batch "${resolvedLabel}". Review all ${totals.length} account and currency groups in the posting preview.`;
   return {
     ...withPortfolio(deps, {
       batchLabel: resolvedLabel,
@@ -1230,6 +1189,7 @@ export async function getTransactionDraftPostingPreviewByName(
         batchId: aggregate.batch.id,
         batchVersion: aggregate.batch.version,
         rowNumbers: resolvedRows.rowNumbers,
+        accountIds: preview.rows.map(row => row.accountId),
         preview: modelPreview,
       }),
     }),
@@ -1269,14 +1229,7 @@ export async function postTransactionDraftRowsByName(
   const prior = await confirmedNamedDraft(deps, aggregate, nameApproval);
   if (prior) return namedPostingResult(deps, prior, aggregate.rows, resolvedLabel, input.confirmationSummary, input.confirmationDigest);
   const preview = await getTransactionDraftPostingPreviewByName(deps, input, { issuePreviewProof: false });
-  const digest = assertConfirmationMatches(input, preview.confirmationSummary, {
-    action: "post_transaction_draft_rows_by_name",
-    ownerUserId: deps.requestContext.resolvedContext.portfolioContextUserId,
-    batchId: (preview._meta as { batchId: string }).batchId,
-    batchVersion: (preview._meta as { batchVersion: number }).batchVersion,
-    rowNumbers: preview.rowNumbers,
-    preview: preview.preview,
-  });
+  const digest = assertPreviewApproval(input, preview.confirmationSummary, preview.confirmationDigest);
   const meta = preview._meta as {
     batchId: string;
     batchVersion: number;

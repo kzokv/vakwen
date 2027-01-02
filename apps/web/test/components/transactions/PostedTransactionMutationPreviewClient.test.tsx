@@ -159,6 +159,19 @@ describe("PostedTransactionMutationPreviewClient", () => {
     expect(container.textContent).toContain("Manual re-entry or dividend follow-up may be required.");
   });
 
+  it("mixed funding: review opposing deltas → show each account in its own currency", async () => {
+    const preview = buildPreview();
+    preview.summary = { ...preview.summary, cashDelta: null, costBasisDelta: null, realizedPnlDelta: null,
+      byAccountCurrency: [
+        { accountId: "tw", accountName: "Taiwan", currency: "TWD", cashDelta: 100, pointsDelta: 100, costBasisDelta: 0, realizedPnlDelta: 0 },
+        { accountId: "us", accountName: "Overseas", currency: "USD", cashDelta: -100, pointsDelta: -100, costBasisDelta: 0, realizedPnlDelta: 0 },
+      ] };
+    await act(async () => { root.render(<PostedTransactionMutationPreviewClient initialPreview={preview} locale="en" />); });
+    for (const label of ["Taiwan · TWD", "Overseas · USD", "Points contribution", "NT$100"]) {
+      expect(container.textContent).toContain(label);
+    }
+  });
+
   it("reloads preview data when filters change", async () => {
     await act(async () => {
       root.render(

@@ -206,7 +206,7 @@ describe("ChatGptTransactionDraftWidget", () => {
     }
   });
 
-  it("omits blank edit fields from MCP row update patches", async () => {
+  it("widget: edit fees and clear snippet → send only changed fields", async () => {
     const initial = buildMockTransactionDraftWidgetData();
     const callTool = vi.fn().mockResolvedValue({ structuredContent: initial, _meta: { widget: initial } });
 
@@ -248,10 +248,8 @@ describe("ChatGptTransactionDraftWidget", () => {
         patch: {
           accountName: "USD Brokerage",
           commissionAmount: 0,
-          marketCode: "AU",
-          quantity: 80,
+          sourceSnippet: null,
           taxAmount: 0,
-          unitPrice: 43.18,
         },
       }],
     });

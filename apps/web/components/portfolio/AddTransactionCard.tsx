@@ -1,5 +1,6 @@
 "use client";
 
+import { WebEnv } from "@vakwen/config/web";
 import type { CapitalReductionTradePreviewDto } from "@vakwen/shared-types";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -751,7 +752,7 @@ export function AddTransactionCard({
         </label>
       )}
 
-      {value.type === "BUY" && process.env.NEXT_PUBLIC_POINTS_PURCHASES === "true" && (
+      {value.type === "BUY" && WebEnv.NEXT_PUBLIC_POINTS_PURCHASES === "true" && (
         <fieldset className="mt-4 space-y-3 text-sm">
           <label className="flex items-center gap-2">
             <input type="checkbox" data-testid="points-only" aria-describedby={pointsHelpId} checked={!!points}

@@ -859,3 +859,11 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
     expect(html).toContain("disabled");
   });
 });
+
+vi.mock("@vakwen/config/web", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@vakwen/config/web")>();
+  return { ...original, WebEnv: {
+    ...original.WebEnv,
+    get NEXT_PUBLIC_POINTS_PURCHASES() { return process.env.NEXT_PUBLIC_POINTS_PURCHASES ?? "false"; },
+  } };
+});

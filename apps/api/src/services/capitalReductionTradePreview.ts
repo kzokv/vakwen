@@ -127,12 +127,21 @@ export async function previewCapitalReductionTrades(persistence: Persistence, co
     } : {};
     const rows = kind === "AI_BATCH" ? reserved.trades.map((item, index) => {
       const amounts = transactionHistoryAmounts(item);
+      const calculated = item.type === "BUY"
+        ? calculateBuyFees(item.feeSnapshot, amounts.grossTradeValueAmount, item.priceCurrency)
+        : undefined;
       return {
         ...inputs[index], ...amounts, rowNumber: index + 1, type: item.type, priceCurrency: item.priceCurrency,
         accountId: item.accountId, accountName: store.accounts.find(account => account.id === item.accountId)!.name,
         grossValueAmount: amounts.grossTradeValueAmount, netCashImpactAmount: amounts.cashImpactAmount,
         bookedCostAmount: amounts.bookedCostAmount ?? undefined,
         commissionAmount: item.commissionAmount, taxAmount: item.taxAmount,
+        ...(calculated && {
+          calculatedCommissionAmount: calculated.commissionAmount,
+          commissionMismatch: calculated.commissionAmount !== item.commissionAmount,
+          calculatedTaxAmount: calculated.taxAmount,
+          taxMismatch: calculated.taxAmount !== item.taxAmount,
+        }),
         grossMismatch: item.brokerGrossAmount != null && item.brokerGrossAmount !== amounts.calculatedGrossAmount,
       };
     }) : undefined;

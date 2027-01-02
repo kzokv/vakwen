@@ -4,7 +4,7 @@ import {
   applyBuyToLots,
   purchaseLotAmounts,
   resolvePurchaseAmounts,
-  resolvePurchaseGross,
+  isBookableUnitPrice, resolvePurchaseGross,
   allocateSellLots,
   calculateBuyFees,
   calculateSellFees,
@@ -139,6 +139,9 @@ export function buildTransactionRecord(
     throw routeError(400, "currency_mismatch", "Trade currency must match fee profile commission currency");
   }
 
+  if (!isBookableUnitPrice(input.unitPrice)) {
+    throw routeError(400, "invalid_unit_price", "Unit price must be positive with at most two decimal places");
+  }
   if (input.brokerGrossAmount !== undefined && (input.type !== "BUY" || input.brokerGrossAmount <= 0)) {
     throw routeError(400, "invalid_broker_gross", "Broker gross must be positive and is only supported for purchases");
   }

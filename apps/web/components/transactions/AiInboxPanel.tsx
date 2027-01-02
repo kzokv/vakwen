@@ -2,7 +2,7 @@
 
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
 import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
-import { draftPayment, requiresReview, hasPayment, matchesDraftPreview, paymentIssue, invalidDraftPayment } from "../../features/ai-inbox/draftPayment";
+import { buildDraftPatch, draftPayment, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues } from "../../features/ai-inbox/draftPayment";
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, CheckCircle2, Pencil, RefreshCw, Trash2, XCircle } from "lucide-react";
@@ -114,7 +114,7 @@ function issueText(value: unknown): string {
 }
 
 function rowGross(row: DraftRow): number {
-  if (hasPayment(row) && row.brokerGrossAmount != null) return row.brokerGrossAmount;
+  if (requiresPaymentReview(row) && row.brokerGrossAmount != null) return row.brokerGrossAmount;
   return row.quantity && row.unitPrice ? row.quantity * row.unitPrice : 0;
 }
 
@@ -125,7 +125,7 @@ function rowAccountLabel(row: DraftRow): string {
 function toEditDraft(row: DraftRow): EditDraft {
   return {
     accountId: "",
-    accountName: row.accountName ?? row.accountNameInput ?? "",
+    accountName: row.accountNameInput ?? row.accountName ?? "",
     type: row.type ?? "",
     ticker: row.ticker ?? "",
     marketCode: row.marketCode ?? "",
@@ -143,37 +143,6 @@ function toEditDraft(row: DraftRow): EditDraft {
     note: row.note ?? "",
     payment: draftPayment(row),
     sourceSnippet: row.sourceSnippet ?? "",
-  };
-}
-
-function parseEditDraft(value: EditDraft): DraftRowPatch {
-  const numberOrNull = (raw: string): number | null => {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : null;
-  };
-  const textOrNull = (raw: string): string | null => raw.trim() || null;
-  return {
-    ...(value.type === "BUY" ? value.payment : { brokerGrossAmount: null, pointsFunding: null }),
-    accountId: textOrNull(value.accountId),
-    accountName: textOrNull(value.accountName),
-    type: value.type === "BUY" || value.type === "SELL" ? value.type : null,
-    ticker: value.ticker.trim().toUpperCase() || null,
-    marketCode: value.marketCode === "TW" || value.marketCode === "US" || value.marketCode === "AU" ? value.marketCode : null,
-    quantity: numberOrNull(value.quantity),
-    unitPrice: numberOrNull(value.unitPrice),
-    priceCurrency: value.priceCurrency.trim().toUpperCase() || null,
-    tradeDate: textOrNull(value.tradeDate),
-    settlementDate: textOrNull(value.settlementDate),
-    purchaseMethod: value.type === "BUY" && value.purchaseMethod ? value.purchaseMethod as DraftRow["purchaseMethod"] : null,
-    tradeTimestamp: textOrNull(value.tradeTimestamp),
-    bookingSequence: numberOrNull(value.bookingSequence),
-    isDayTrade: value.isDayTrade === "" ? null : value.isDayTrade === "true",
-    commissionAmount: numberOrNull(value.commissionAmount),
-    taxAmount: numberOrNull(value.taxAmount),
-    note: textOrNull(value.note),
-    sourceSnippet: textOrNull(value.sourceSnippet),
   };
 }
 
@@ -263,7 +232,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
   const currentDraftPreview = draftReview?.selectionKey === draftSelectionKey ? draftReview.preview : null;
   const activeEditRow = detail?.rows.find((row) => row.id === editRowId) ?? null;
   const activeEditIssues = activeEditRow
-    ? [...activeEditRow.preflightIssues, ...activeEditRow.warnings].map(issue => paymentIssue(issue, locale) ?? issueText(issue))
+    ? draftIssues(activeEditRow, locale, issueText)
     : [];
 
   async function mutate(action: () => Promise<DraftBatchDetail | { ok: true } | (DraftBatchDetail & { created: unknown[] })>, success: string) {
@@ -644,7 +613,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                                 : row.feesSource === "CALCULATED" ? copy.calculatedFees : "-"}
                             </TableCell>
                             <TableCell className="max-w-[240px] text-xs text-slate-500">
-                              {[...row.preflightIssues, ...row.warnings].slice(0, 2).map(issue => paymentIssue(issue, locale) ?? issueText(issue)).join(" · ") || "-"}
+                              {draftIssues(row, locale, issueText).slice(0, 2).join(" · ") || "-"}
                             </TableCell>
                             <TableCell className="text-right">
                               <Button variant="ghost" size="sm" onClick={() => startEdit(row)} disabled={!canEditDrafts || row.state === "confirmed"}>
@@ -733,8 +702,9 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                     <Button
                       disabled={isMutating || !canEditDrafts}
                       onClick={() => {
-                        if (invalidDraftPayment(editDraft.payment)) { setError(tradeCopy(locale).invalidAmounts); return; }
-                        void mutate(() => updateDraftRow(detail.batch.id, activeEditRow.id, activeEditRow.version, parseEditDraft(editDraft)), copy.rowSaved);
+                        const patch = buildDraftPatch(editDraft, activeEditRow);
+                        if (!patch) { setError(tradeCopy(locale).invalidAmounts); return; }
+                        void mutate(() => updateDraftRow(detail.batch.id, activeEditRow.id, activeEditRow.version, patch), copy.rowSaved);
                       }}
                     >
                       {copy.saveRow}

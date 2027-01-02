@@ -1,4 +1,4 @@
-import { PURCHASE_FUNDING_FILTERS, type PurchaseFundingFilter } from "@vakwen/shared-types";
+import { PURCHASE_METHODS, PURCHASE_FUNDING_FILTERS, type PurchaseFundingFilter } from "@vakwen/shared-types";
 import { resolvePurchaseForRequest } from "../services/portfolio.js";
 import { mapTransactionHistoryItem, matchesPurchaseFilters } from "../services/transactionHistoryItem.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
@@ -432,7 +432,7 @@ const tickerChartQuerySchema = z.object({
   }
 });
 
-const purchaseMethodSchema = z.enum(["ONE_TIME", "RECURRING", "UNKNOWN"]);
+const purchaseMethodSchema = z.enum(PURCHASE_METHODS);
 function validPurchaseAmounts(data: {
   type: "BUY" | "SELL"; quantity: number; unitPrice: number;
   pointsFunding?: unknown; brokerGrossAmount?: number; commissionAmount?: number; taxAmount?: number;
@@ -5914,7 +5914,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       ticker: preview.page.items[0]?.before?.ticker ?? null,
       deletedTradeEventId: tradeEventId,
       deletedChildRows: {
-        cashLedgerEntries: Math.abs(result.summary.cashDelta) > 0 ? 1 : 0,
+        cashLedgerEntries: (result.summary.cashDelta ?? 0) !== 0 ? 1 : 0,
         lotAllocations: 0,
       },
     };
@@ -6165,7 +6165,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
           });
       return {
         affectedRows: {
-          cashLedgerEntries: Math.abs(preview.summary.cashDelta) > 0 ? 1 : 0,
+          cashLedgerEntries: (preview.summary.cashDelta ?? 0) !== 0 ? 1 : 0,
           lotAllocations: 0,
           feePolicySnapshots: 1,
           holdingSnapshots,
@@ -8555,8 +8555,8 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
       type: z.enum(["BUY", "SELL"]).nullish(),
       ticker: tickerSchema.nullish(),
       marketCode: marketCodeSchema.nullish(),
-      quantity: z.number().positive().nullish(),
-      unitPrice: z.number().positive().nullish(),
+      quantity: z.number().int().positive().nullish(),
+      unitPrice: z.number().positive().multipleOf(0.01).nullish(),
       priceCurrency: currencyCodeSchema.nullish(),
       tradeDate: isoDateSchema.nullish(),
       tradeTimestamp: isoDateTimeSchema.nullish(),

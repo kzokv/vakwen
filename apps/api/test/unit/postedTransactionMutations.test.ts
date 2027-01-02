@@ -305,6 +305,38 @@ describe("posted transaction mutation service", () => {
     })).rejects.toMatchObject({ code: "posted_transaction_mutation_inventory_conflict" });
   });
 
+  it("mixed account amendments: opposing cash deltas → preserve currency groups and contributions through approval", async () => {
+    const persistence = new MemoryPersistence();
+    const transactionId = await seedTrade(persistence);
+    await persistence.upsertInstruments("user-1", [{ ticker: "SYN", marketCode: "US", type: "STOCK", name: "Synthetic" }]);
+    const store = await persistence.loadStore("user-1");
+    store.accounts.push({ ...store.accounts[0]!, id: "usd", name: "US wallet", feeProfileId: "us-fees", defaultCurrency: "USD" });
+    store.feeProfiles.push({ ...store.feeProfiles[0]!, id: "us-fees", accountId: "usd", commissionCurrency: "USD" });
+    const evidence = "USER_INSTRUCTION" as const;
+    createTransaction(store, "user-1", { id: "us", accountId: "usd", ticker: "SYN", marketCode: "US",
+      quantity: 1, unitPrice: 100, commissionAmount: 0, taxAmount: 0, tradeDate: "2026-01-06", type: "BUY",
+      priceCurrency: "USD", isDayTrade: false, pointsFunding: { currency: "USD", cashAmount: 0, evidence } });
+    await persistence.saveStore(store);
+    const identity = { ownerUserId: "user-1", actorUserId: "user-1", appBaseUrl: "http://localhost" };
+    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1,usd");
+    try {
+      const preview = await previewPostedTransactionUpdateBatch(persistence, {
+        ...identity, reason: "Correct reward attribution", items: [
+          { transactionId, patch: { pointsFunding: { currency: "TWD", amount: 100, evidence } } },
+          { transactionId: "us", patch: { pointsFunding: null } },
+        ],
+      });
+      expect(preview.summary).toMatchObject({ cashDelta: null, byAccountCurrency: [
+        { accountId: "acc-1", currency: "TWD", cashDelta: 100, pointsDelta: 100 },
+        { accountId: "usd", currency: "USD", cashDelta: -100, pointsDelta: -100 },
+      ] });
+      const { previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest } = preview;
+      const run = await confirmPostedTransactionMutation(persistence, { ...identity,
+        confirmation: { previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest } });
+      expect(run.summary).toEqual(preview.summary);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("broker gross: change BUY to SELL → reject incompatible purchase facts", async () => {
     const persistence = new MemoryPersistence();
     const transactionId = await seedTrade(persistence, "user-1", 999);

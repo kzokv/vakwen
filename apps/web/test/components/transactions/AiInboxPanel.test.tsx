@@ -120,7 +120,7 @@ describe("AiInboxPanel", () => {
     expect((container.querySelector('[data-testid="points-cash"]') as HTMLInputElement).value).toBe("0");
     await click("儲存");
     expect(updateDraftRow).toHaveBeenCalledWith(widget.batch.id, row.id, row.version,
-      expect.objectContaining({ pointsFunding: { ...row.pointsFunding, evidence: "BROKER_STATEMENT" } }));
+      { pointsFunding: { ...row.pointsFunding, evidence: "BROKER_STATEMENT" } });
   });
 
   it("inbox: edit a purchase method → retain the row note and settlement date", async () => {
@@ -141,7 +141,7 @@ describe("AiInboxPanel", () => {
     act(() => { method.dispatchEvent(new Event("change", { bubbles: true })); });
     await click("Save row");
     expect(updateDraftRow).toHaveBeenCalledWith(widget.batch.id, row.id, row.version,
-      expect.objectContaining({ purchaseMethod: "ONE_TIME", settlementDate: "2026-01-08", note: "First lot" }));
+      { purchaseMethod: "ONE_TIME" });
   });
 
   it("surfaces connector provenance and deep-link handoff details for mcp batches", async () => {

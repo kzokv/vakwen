@@ -30,7 +30,7 @@ export function confirmedDraftPurchase(input: DraftPurchaseInput, accountId: str
   const { brokerGrossAmount, pointsFunding } = input;
   checkPointsAccess({ accountId, pointsFunding });
   const parsed = purchaseAmountsSchema.pointsFunding.safeParse(pointsFunding ?? undefined);
-  if (!parsed.success) throw new RangeError("Confirm the source and settlement currency for reward points");
+  if (!parsed.success) throw routeError(400, "invalid_draft_payment", "Confirm the source and settlement currency for reward points");
   return { brokerGrossAmount: brokerGrossAmount ?? undefined, pointsFunding: parsed.data };
 }
 

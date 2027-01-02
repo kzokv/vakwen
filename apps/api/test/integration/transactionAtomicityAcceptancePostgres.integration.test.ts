@@ -85,7 +85,7 @@ async function applyBaselineMigration(): Promise<void> {
 }
 
 describePostgres("points migration and rollout", () => {
-  it("disposable legacy portfolio: migrate through 128 → post, correct, recover and reload", async () => {
+  it("disposable legacy portfolio: migrate through 129 → post, correct, recover and reload", async () => {
     await resetDatabase();
     const pool = new Pool({ connectionString: databaseUrl });
     const options = { databaseUrl: databaseUrl!, redisUrl: redisUrl! };

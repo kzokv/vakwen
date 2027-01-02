@@ -8869,7 +8869,6 @@ export class PostgresPersistence implements Persistence {
       currency: string;
       entry_date: string;
       amount: string;
-      points_settlement: boolean;
       fx_rate_to_usd: string | null;
       fx_transfer_id: string | null;
       related_capital_reduction_id?: string | null;
@@ -8883,9 +8882,7 @@ export class PostgresPersistence implements Persistence {
       // [active-only filter ADDED]
       `SELECT id, account_id, currency, entry_date::text, amount::text,
               fx_rate_to_usd::text, fx_transfer_id::text, related_capital_reduction_id, entry_type,
-              reversal_of_cash_ledger_entry_id, booked_at::text AS booked_at,
-              EXISTS (SELECT 1 FROM trade_events t WHERE t.user_id = c.user_id
-                AND t.id = c.related_trade_event_id AND t.points_funding IS NOT NULL) AS points_settlement
+              reversal_of_cash_ledger_entry_id, booked_at::text AS booked_at
        FROM cash_ledger_entries c
        WHERE user_id = $1
          AND account_id IN (SELECT id FROM accounts WHERE user_id = $1 AND deleted_at IS NULL)
@@ -8904,7 +8901,6 @@ export class PostgresPersistence implements Persistence {
       currency: row.currency,
       entryDate: row.entry_date,
       amount: Number(row.amount),
-      ...(row.points_settlement && { pointsSettlement: true }),
       fxRateToUsd: row.fx_rate_to_usd != null ? Number(row.fx_rate_to_usd) : null,
       fxTransferId: row.fx_transfer_id ?? null,
       relatedCapitalReductionId: row.related_capital_reduction_id ?? undefined,
@@ -23002,7 +22998,7 @@ export class PostgresPersistence implements Persistence {
         note: string | null;
         before_json: Record<string, unknown> | null;
         after_json: Record<string, unknown> | null;
-        impacts_json: import("./types.js").PostedTransactionMutationPreviewRecord["summary"];
+        impacts_json: MutationPreview["items"][number]["impacts"];
         warnings_json: string[];
         blockers_json: string[];
         errors_json: import("./types.js").PostedTransactionMutationErrorRecord[];

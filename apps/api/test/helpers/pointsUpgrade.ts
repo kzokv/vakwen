@@ -34,7 +34,7 @@ export async function seedLegacyPortfolio({ pool, options }: UpgradeFixture, dir
   try {
     await legacy.init();
     await legacy.ensureDevBypassUser();
-    expect((await pool.query("SELECT name FROM schema_migrations WHERE name >= '126_' AND name < '129_'")).rows).toEqual([]);
+    expect((await pool.query("SELECT name FROM schema_migrations WHERE name >= '126_' AND name < '130_'")).rows).toEqual([]);
     // Booking and replay both identify a purchase lot by lot-<trade id>.
     await pool.query(`
       INSERT INTO trade_fee_policy_snapshots (id, user_id, profile_id_at_booking, profile_name_at_booking,
@@ -67,8 +67,8 @@ export async function verifyUpgradedPortfolio({ pool, options }: UpgradeFixture,
   for (let pass = 0; pass < 2; pass++) {
     await migrate(options);
     expect(await balances(pool)).toEqual(before);
-    const applied = await pool.query("SELECT name,checksum FROM schema_migrations WHERE name >= '126_' AND name < '129_' ORDER BY name");
-    expect(applied.rows.map(row => row.name)).toEqual(["126_purchase_context.sql", "127_lot_cost_precision.sql", pointsMigration]);
+    const applied = await pool.query("SELECT name,checksum FROM schema_migrations WHERE name >= '126_' AND name < '130_' ORDER BY name");
+    expect(applied.rows.map(row => row.name)).toEqual(["126_purchase_context.sql", "127_lot_cost_precision.sql", pointsMigration, "129_wallet_balance_precision.sql"]);
     for (const row of applied.rows) expect(row.checksum).toMatch(/^[a-f0-9]{64}$/);
     expect((await pool.query("SELECT points_funding, broker_gross_amount, purchase_method, settlement_date FROM trade_events")).rows)
       .toEqual([{ points_funding: null, broker_gross_amount: null, purchase_method: null, settlement_date: null }]);

@@ -253,6 +253,10 @@ export interface AiTradeReviewRowDto extends PurchasePaymentDto, DraftPurchaseIn
   grossValueAmount: number;
   calculatedGrossAmount?: number;
   grossMismatch: boolean;
+  calculatedCommissionAmount?: number;
+  commissionMismatch?: boolean;
+  calculatedTaxAmount?: number;
+  taxMismatch?: boolean;
   commissionAmount: number;
   taxAmount: number;
   bookedCostAmount?: number;

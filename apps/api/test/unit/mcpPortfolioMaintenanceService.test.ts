@@ -97,7 +97,10 @@ describe("MCP portfolio maintenance service", () => {
     await persistence.saveStore(store);
     const deps = buildDeps(persistence);
     const preview = await previewRecomputePortfolioFees(deps, { mode: "RECALCULATE_CALCULATED" });
-    expect(preview).toMatchObject({ fundingExclusions: [{ tradeEventId: trade.id, differenceAmount: 19 }],
+    expect(preview.fundingExclusions[0]).not.toHaveProperty("tradeEventId");
+    expect(preview.fundingExclusions[0]).not.toHaveProperty("accountId");
+    expect(preview.confirmationSummary).not.toContain(trade.accountId);
+    expect(preview).toMatchObject({ fundingExclusions: [{ ticker: trade.ticker, differenceAmount: 19 }],
       counts: { excluded: 1, changed: 0 }, affectedItemCount: 0 });
     expect(preview.confirmationSummary).toContain("1 excluded");
     await expect(recomputePortfolioFees(deps, {

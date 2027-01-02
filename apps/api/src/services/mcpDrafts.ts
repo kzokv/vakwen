@@ -1,3 +1,4 @@
+import type { DraftWarningCode } from "@vakwen/shared-types";
 import { normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
 import { tradePreviewReplayInput } from "./capitalReductionTradePreview.js";
 import { MemoryPersistence } from "../persistence/memory.js";
@@ -23,7 +24,7 @@ import {
 } from "@vakwen/shared-types";
 import { confirmedDraftPurchase, draftPurchaseInput, groupDraftPayments, reviewDraftPurchase, writeDraftPurchase } from "./draftPurchase.js";
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
-import { FundingMismatchError, calculateSellFees, roundToDecimal } from "@vakwen/domain";
+import { isBookableUnitPrice, FundingMismatchError, calculateSellFees, roundToDecimal } from "@vakwen/domain";
 import type {
   TradeAccountContext,
   AiTransactionDraftBatchAggregate,
@@ -243,6 +244,20 @@ async function loadDraftStore(deps: McpDraftServiceDeps, candidates: DraftCandid
   return { store, contextUserId };
 }
 
+const draftWarnings = {
+  account_inferred: "account inferred from unique account name",
+  market_inferred: "marketCode inferred from account",
+  currency_inferred: "priceCurrency inferred from account",
+  gross_mismatch: "Broker gross differs from the calculated gross.",
+} as const;
+
+function draftWarningCode(message: unknown): DraftWarningCode {
+  for (const code of Object.keys(draftWarnings) as (keyof typeof draftWarnings)[]) {
+    if (draftWarnings[code] === message) return code;
+  }
+  return "other";
+}
+
 function cloneWarnings(warnings: string[]): string[] {
   return warnings.slice(0, 10);
 }
@@ -345,17 +360,20 @@ async function runPreflight(
       draftTimestampPayload({ ...candidate.sourceMetadata }, candidate.tradeDate, candidate.tradeTimestamp), candidate,
     );
 
-    if (!accountId && accountNameInput) {
+    if (accountNameInput) {
       const matches = accountsByName.get(accountNameInput.toLowerCase()) ?? [];
-      if (matches.length === 1) {
+      if (matches.length === 1 && !accountId) {
         accountId = matches[0]!.id;
-        warnings.push("account inferred from unique account name");
+        warnings.push(draftWarnings.account_inferred);
       } else if (matches.length > 1) {
         issues.push({ code: "ambiguous_account", message: "Account name matches multiple accounts" });
       }
     }
 
     const account = accountId ? accountsById.get(accountId) ?? null : null;
+    if (account && accountNameInput && account.name.trim().toLowerCase() !== accountNameInput.toLowerCase()) {
+      issues.push({ code: "account_mismatch", message: "Account ID and name must identify the same account" });
+    }
     if (!accountId) {
       issues.push({ code: "missing_account", message: "accountId or uniquely resolvable accountName is required" });
     } else if (!account) {
@@ -364,14 +382,17 @@ async function runPreflight(
 
     if (account) {
       const inferredMarket = marketCodeFor(account.defaultCurrency);
+      if (marketCode && marketCode !== inferredMarket) {
+        issues.push({ code: "trade_market_mismatch", message: "Select an account matching the trade market" });
+      }
       const inferredCurrency = currencyFor(inferredMarket);
       if (!marketCode) {
         marketCode = inferredMarket;
-        warnings.push("marketCode inferred from account");
+        warnings.push(draftWarnings.market_inferred);
       }
       if (!priceCurrency) {
         priceCurrency = inferredCurrency;
-        warnings.push("priceCurrency inferred from account");
+        warnings.push(draftWarnings.currency_inferred);
       }
     }
 
@@ -382,6 +403,7 @@ async function runPreflight(
     if (!ticker) issues.push({ code: "missing_ticker", message: "ticker is required" });
     if (!candidate.quantity) issues.push({ code: "missing_quantity", message: "quantity is required" });
     if (!candidate.unitPrice) issues.push({ code: "missing_unit_price", message: "unitPrice is required" });
+    else if (!isBookableUnitPrice(candidate.unitPrice)) issues.push({ code: "invalid_unit_price", message: "Unit price allows at most two decimal places" });
     if (!candidate.tradeDate) issues.push({ code: "missing_trade_date", message: "tradeDate is required" });
     if (!marketCode) issues.push({ code: "missing_market_code", message: "marketCode is required" });
     if (!priceCurrency) issues.push({ code: "missing_price_currency", message: "priceCurrency is required" });
@@ -422,18 +444,21 @@ async function runPreflight(
     }
 
     let payment: ReturnType<typeof reviewDraftPurchase> | undefined;
-    if (candidate.type === "BUY" || candidate.pointsFunding || candidate.brokerGrossAmount != null) {
-      if (candidate.type !== "BUY") {
-        issues.push({ code: "purchase_requires_buy", message: "Funding and broker gross require a purchase" });
-      } else if (account && ticker && priceCurrency && candidate.quantity && candidate.unitPrice) {
-        const profile = feeProfileForPreview(store, account, ticker);
-        if (!profile) issues.push({ code: "missing_fee_profile", message: "Select a fee profile" });
-        else try {
+    if (candidate.type !== "BUY" && (candidate.pointsFunding || candidate.brokerGrossAmount != null)) {
+      issues.push({ code: "purchase_requires_buy", message: "Funding and broker gross require a purchase" });
+    }
+    if (account && ticker && priceCurrency && candidate.type) {
+      const profile = feeProfileForPreview(store, account, ticker);
+      if (!profile) issues.push({ code: "missing_fee_profile", message: "Select a fee profile" });
+      else if (profile.commissionCurrency !== priceCurrency || account.defaultCurrency !== priceCurrency) {
+        issues.push({ code: "currency_mismatch", message: "Trade currency must match the account and fee profile" });
+      } else if (candidate.type === "BUY" && candidate.quantity && candidate.unitPrice) {
+        try {
           payment = reviewDraftPurchase({ ...candidate, quantity: candidate.quantity, unitPrice: candidate.unitPrice },
             account.id, priceCurrency, profile);
-          if (payment.grossMismatch) warnings.push("Broker gross differs from the calculated gross.");
+          if (payment.grossMismatch) warnings.push(draftWarnings.gross_mismatch);
         } catch (error) {
-          if (!(error instanceof RangeError)) throw error;
+          if (!(error instanceof RangeError || (error instanceof Error && "code" in error && error.code === "invalid_draft_payment"))) throw error;
           issues.push({ code: "funding_requires_review", message: error.message,
             ...(error instanceof FundingMismatchError && { difference: error.difference }) });
         }
@@ -497,9 +522,10 @@ async function runPreflight(
     ].join("|"));
   }
 
-  const pendingByDateKey = new Map<string, number>();
+  const pendingByDateKey = new Set<string>();
   const runningInventory = new Map<string, number>();
   for (const row of baseRows) {
+    if (row.blocking) continue;
     if (row.normalized.accountId && row.normalized.ticker) {
       const inventoryKey = `${row.normalized.accountId}:${row.normalized.ticker}`;
       if (!runningInventory.has(inventoryKey)) {
@@ -545,9 +571,7 @@ async function runPreflight(
       row.issues.push({ code: "same_day_collision", message: "Same-day trades require tradeTimestamp or bookingSequence when posted trades already exist" });
       continue;
     }
-    pendingByDateKey.set(dateKey, (pendingByDateKey.get(dateKey) ?? 0) + 1);
-
-    if (!row.normalized.tradeTimestamp && !row.normalized.bookingSequence && pendingByDateKey.get(dateKey)! > 1) {
+    if (!row.normalized.tradeTimestamp && !row.normalized.bookingSequence && pendingByDateKey.has(dateKey)) {
       row.state = "invalid";
       row.blocking = true;
       row.issues.push({ code: "ambiguous_same_day_order", message: "Same-day trades require tradeTimestamp or bookingSequence to avoid ambiguous ordering" });
@@ -570,6 +594,7 @@ async function runPreflight(
       runningInventory.set(inventoryKey, available + row.normalized.quantity);
     }
 
+    pendingByDateKey.add(dateKey);
     row.warnings = cloneWarnings(row.warnings);
   }
 
@@ -935,6 +960,7 @@ function toTransactionDraftRowDto(
     sourceSnippet: row.sourceSnippet,
     preflightIssues: row.preflightIssues,
     warnings: row.warnings,
+    warningCodes: row.warnings.map(draftWarningCode),
     confirmedTradeEventId: row.confirmedTradeEventId,
     confirmedAt: row.confirmedAt,
     deletedPostedTransaction: lineage
@@ -1030,8 +1056,9 @@ function collectPreviewWarnings(
   row: AiTransactionDraftRowRecord,
   calculatedCommissionAmount: number,
   calculatedTaxAmount: number,
-): { warnings: string[]; suggestions: string[] } {
+): { warnings: string[]; warningCodes: DraftWarningCode[]; suggestions: string[] } {
   const warnings = row.warnings.filter((warning): warning is string => typeof warning === "string");
+  const initialCount = warnings.length;
   const suggestions: string[] = [];
   if (row.commissionAmount === 0 && calculatedCommissionAmount > 0) {
     warnings.push(`Commission was explicitly set to 0; profile would calculate ${calculatedCommissionAmount}.`);
@@ -1043,10 +1070,12 @@ function collectPreviewWarnings(
   } else if (row.taxAmount !== null && row.taxAmount !== calculatedTaxAmount) {
     warnings.push(`Manual tax ${row.taxAmount} differs from calculated ${calculatedTaxAmount}.`);
   }
-  if (warnings.some((warning) => warning.includes("Manual") || warning.includes("explicitly set to 0"))) {
+  if (warnings.length > initialCount) {
     suggestions.push("Confirm the manual fee override before posting; Vakwen will preserve the submitted values.");
   }
-  return { warnings: cloneWarnings(warnings), suggestions };
+  const visible = cloneWarnings(warnings);
+  return { warnings: visible, warningCodes: visible.map((message, index) =>
+    index < initialCount ? draftWarningCode(message) : "fee_override"), suggestions };
 }
 
 function feeProfileForPreview(
@@ -1070,9 +1099,18 @@ function buildPostingPreview(
     if (!account || !row.accountId || !row.tradeType || !row.marketCode || row.quantity === null || row.unitPrice === null || !row.priceCurrency || !row.ticker || !row.tradeDate) {
       throw routeError(409, "mcp_draft_preview_blocked", `Draft row ${row.id} is missing required posting fields`);
     }
+    const selector = row.accountNameInput?.trim().toLowerCase();
+    if (selector && (selector !== account.name.trim().toLowerCase() ||
+        store.accounts.some(other => other.id !== account.id && other.name.trim().toLowerCase() === selector))) {
+      throw routeError(409, "mcp_draft_preview_blocked", "Reselect the account before posting this draft");
+    }
     const profile = feeProfileForPreview(store, account, row.ticker);
     if (!profile) {
       throw routeError(409, "mcp_draft_preview_missing_fee_profile", `Draft row ${row.id} references a missing fee profile`);
+    }
+    if (row.marketCode !== marketCodeFor(account.defaultCurrency) || row.priceCurrency !== profile.commissionCurrency || row.priceCurrency !== account.defaultCurrency ||
+        !isBookableUnitPrice(row.unitPrice) || !Number.isSafeInteger(row.quantity)) {
+      throw routeError(409, "mcp_draft_preview_blocked", "Review currency, quantity and price before posting");
     }
     const payment = row.tradeType === "BUY" ? reviewDraftPurchase({
       ...draftPurchaseInput(row), quantity: row.quantity, unitPrice: row.unitPrice,
@@ -1091,7 +1129,7 @@ function buildPostingPreview(
     const feeSource = effectiveDraftFeesSource(row) as "CALCULATED" | "MANUAL" | "SOURCE_PROVIDED";
     const commissionAmount = row.commissionAmount ?? fees.commissionAmount;
     const taxAmount = row.taxAmount ?? fees.taxAmount;
-    const { warnings, suggestions } = collectPreviewWarnings(row, fees.commissionAmount, fees.taxAmount);
+    const { warnings, warningCodes, suggestions } = collectPreviewWarnings(row, fees.commissionAmount, fees.taxAmount);
     return {
       rowId: row.id,
       rowNumber: row.rowNumber,
@@ -1118,6 +1156,7 @@ function buildPostingPreview(
       feesSource: feeSource,
       netCashImpactAmount: payment?.cashImpactAmount ?? roundToDecimal(tradeValueAmount - commissionAmount - taxAmount, 4),
       warnings,
+      warningCodes,
       suggestions,
       sourceSnippet: row.sourceSnippet,
     };
@@ -1717,6 +1756,14 @@ export function mapDraftRowsToCandidates(rows: AiTransactionDraftRowRecord[]): D
   }));
 }
 
+export function applyDraftEdit(candidate: DraftCandidateInput, patch: Partial<Omit<DraftCandidateInput, "rowNumber">>) {
+  const next = { ...candidate, ...patch, rowNumber: candidate.rowNumber };
+  // Do not let the previously resolved selector override the edited one.
+  if (patch.accountName !== undefined && patch.accountId === undefined) delete next.accountId;
+  if (patch.accountId !== undefined && patch.accountName === undefined) delete next.accountName;
+  return next;
+}
+
 export async function updateTransactionDraftRows(
   deps: McpDraftServiceDeps,
   input: {
@@ -1746,7 +1793,7 @@ export async function updateTransactionDraftRows(
   const nextCandidates = mapDraftRowsToCandidates(aggregate.rows).map((candidate, index) => {
     const current = aggregate.rows[index]!;
     const patch = patchById.get(current.id)?.patch;
-    return patch ? { ...candidate, ...patch, rowNumber: candidate.rowNumber } : candidate;
+    return patch ? applyDraftEdit(candidate, patch) : candidate;
   });
   const preflight = await runPreflight(deps, nextCandidates);
   const preflightByRowNumber = new Map(preflight.rows.map((row) => [row.rowNumber, row]));
@@ -1763,7 +1810,7 @@ export async function updateTransactionDraftRows(
     const patchItem = patchById.get(current.id);
     if (!patchItem) continue;
     const next = preflightByRowNumber.get(current.rowNumber)!;
-    const feeFieldsPatched = Object.hasOwn(patchItem.patch, "commissionAmount") || Object.hasOwn(patchItem.patch, "taxAmount");
+    const feeFieldsPatched = next.normalized.commissionAmount !== current.commissionAmount || next.normalized.taxAmount !== current.taxAmount;
     let feesSource = effectiveDraftFeesSource({
       state: next.state,
       commissionAmount: next.normalized.commissionAmount,

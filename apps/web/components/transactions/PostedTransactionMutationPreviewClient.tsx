@@ -9,6 +9,7 @@ import type {
   PostedTransactionMutationPreviewItemDto,
   PostedTransactionMutationPreviewQueryDto,
 } from "@vakwen/shared-types";
+import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import { ReviewedPayment } from "./TradeContext";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
@@ -387,9 +388,18 @@ export function PostedTransactionMutationPreviewClient({
           <p className="text-sm font-semibold text-slate-950">{copy.accountingImpact}</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <ImpactValue label={copy.quantity} value={formatDelta(locale, preview.summary.quantityDelta, locale === "zh-TW" ? "股" : "shares")} tone={preview.summary.quantityDelta} />
-            <ImpactValue label={copy.costBasis} value={formatDelta(locale, preview.summary.costBasisDelta)} tone={preview.summary.costBasisDelta} />
-            <ImpactValue label={copy.realizedPnl} value={formatDelta(locale, preview.summary.realizedPnlDelta)} tone={preview.summary.realizedPnlDelta} />
-            <ImpactValue label={copy.cash} value={formatDelta(locale, preview.summary.cashDelta)} tone={preview.summary.cashDelta} />
+            {preview.summary.byAccountCurrency?.length ? preview.summary.byAccountCurrency.map(group => (
+              <section key={JSON.stringify([group.accountId, group.currency])} className="col-span-full space-y-2">
+                <h3 className="font-medium">{group.accountName} · {group.currency}</h3>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {([[copy.costBasis, group.costBasisDelta], [copy.realizedPnl, group.realizedPnlDelta],
+                    [copy.cash, group.cashDelta], [tradeCopy(locale).contribution, group.pointsDelta]] as const).map(([label, amount]) =>
+                    <ImpactValue key={label} label={label} value={formatCurrencyAmount(amount, group.currency, locale, 4)} tone={amount} />)}
+                </div>
+              </section>
+            )) : ([[copy.costBasis, preview.summary.costBasisDelta], [copy.realizedPnl, preview.summary.realizedPnlDelta],
+              [copy.cash, preview.summary.cashDelta]] as const).map(([label, amount]) =>
+                amount !== null && <ImpactValue key={label} label={label} value={formatDelta(locale, amount)} tone={amount} />)}
             <ImpactValue label={copy.dividends} value={`${formatNumber(preview.summary.reopenedDividendCount, locale)} ${copy.reopened}`} tone={preview.summary.reopenedDividendCount} />
           </div>
         </Card>

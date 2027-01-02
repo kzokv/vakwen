@@ -15,6 +15,11 @@ function units(amount: number): number {
   return scaled;
 }
 
+/** Validate new orders at the storage scale. Historical replay accepts archived price precision. */
+export function isBookableUnitPrice(price: number) {
+  return Number.isFinite(price) && price > 0 && Number(price.toFixed(2)) === price;
+}
+
 export function resolvePurchaseGross(input: PurchasePrice) {
   if (!Number.isSafeInteger(input.quantity) || input.quantity <= 0
     || !Number.isFinite(input.unitPrice) || input.unitPrice <= 0) {

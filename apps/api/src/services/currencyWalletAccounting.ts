@@ -29,9 +29,8 @@
  * Decimal precision:
  *   - WAC intermediate: full floating-point precision.
  *   - wacFxToUsd at write: roundToDecimal(wac, 8).
- *   - balance and realizedFxPnlLifetime at write: roundToDecimal(val, 2).
- *   - Realized FX and ordinary balances round to cents per step. Carry a
- *     split settlement's fractions until they cancel or a snapshot is written.
+ *   - Carry native ledger amounts at four places, including broker charges.
+ *   - Realized FX gains round to cents.
  *   - wacFxToUsd: full precision here; caller rounds to 8dp at snapshot-write.
  */
 import { roundToDecimal } from "@vakwen/domain";
@@ -39,7 +38,7 @@ import { roundToDecimal } from "@vakwen/domain";
 // ── Types ──────────────────────────────────────────────────────────────────
 
 export type WalletState = {
-  /** Native currency balance. NUMERIC(20, 2). 0 means empty wallet. */
+  /** Native currency balance. NUMERIC(22, 4). 0 means empty wallet. */
   balance: number;
   /**
    * Weighted-average FX rate (native → USD). `null` IFF balance is 0 or no
@@ -55,7 +54,6 @@ export type WalletState = {
 };
 
 export type WalletEntry = {
-  pointsSettlement?: boolean;
   /** Native, signed. Positive = inflow, negative = outflow. */
   amount: number;
   /** Non-null only on FX-conversion entries (native → USD). */
@@ -161,7 +159,7 @@ export function applyEntryToWalletState(prev: WalletState, entry: WalletEntry): 
   // Points settlements must not round an existing sub-cent balance.
   if (amount === 0) return { ...prev };
 
-  const balancePrecision = entry.pointsSettlement || prev.balance !== roundToDecimal(prev.balance, 2) ? 4 : 2;
+  const balancePrecision = 4;
 
   // Case A: no FX rate stamped
   if (fxRateToUsd === null) {

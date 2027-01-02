@@ -1,6 +1,6 @@
 "use client";
 
-import { MARKET_CODES, PURCHASE_FUNDING_FILTERS, type PurchaseFundingFilter, type MarketCode, type PurchaseMethod } from "@vakwen/shared-types";
+import { MARKET_CODES, PURCHASE_METHODS, PURCHASE_FUNDING_FILTERS, type PurchaseFundingFilter, type MarketCode, type PurchaseMethod } from "@vakwen/shared-types";
 
 export const TRANSACTION_HISTORY_TYPE_VALUES = ["ALL", "BUY", "SELL"] as const;
 export const TRANSACTION_HISTORY_PNL_VALUES = ["any", "realized"] as const;
@@ -77,7 +77,7 @@ export function parseTransactionHistoryRouteState(
   const method = read("purchaseMethod");
   return normalizeTransactionHistoryRouteState({
     funding: PURCHASE_FUNDING_FILTERS.find(value => value === read("funding")),
-    purchaseMethod: method === "ONE_TIME" || method === "RECURRING" || method === "UNKNOWN" ? method : undefined,
+    purchaseMethod: PURCHASE_METHODS.find(value => value === method),
     type: normalizeValue(read("type"), TRANSACTION_HISTORY_TYPE_VALUES, DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.type),
     pnl: normalizeValue(read("pnl"), TRANSACTION_HISTORY_PNL_VALUES, DEFAULT_TRANSACTION_HISTORY_ROUTE_STATE.pnl),
     marketCode: normalizeValue(

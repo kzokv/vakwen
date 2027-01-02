@@ -5,7 +5,7 @@ import { RedemptionFields } from "../portfolio/RedemptionFields";
 import { fieldClassName } from "../ui/fieldStyles";
 import { PurchasePayment, TradeContext } from "./TradeContext";
 
-import { hasPayment, reviewWarnings } from "../../features/ai-inbox/draftPayment";
+import { requiresPaymentReview, reviewWarnings } from "../../features/ai-inbox/draftPayment";
 
 export function DraftPurchaseFields({ value, currency, locale, onChange, pointsEnabled }: {
   pointsEnabled: boolean;
@@ -44,7 +44,7 @@ export function DraftPurchaseFields({ value, currency, locale, onChange, pointsE
 }
 
 export function DraftPaymentReview({ preview, locale }: { preview: Preview | null; locale: LocaleCode }) {
-  if (!preview?.rows.some(hasPayment)) return null;
+  if (!preview?.rows.some(requiresPaymentReview)) return null;
   const copy = tradeCopy(locale);
   const money = (amount: number, currency: string) => formatCurrencyAmount(amount, currency, locale, 4);
   return <section className="space-y-3 rounded-lg border p-4 text-sm" aria-label={copy.reviewPayments} aria-live="polite">
@@ -64,7 +64,7 @@ export function DraftPaymentReview({ preview, locale }: { preview: Preview | nul
         {row.grossMismatch && <p role="status">{copy.grossWarning}</p>}
         {row.commissionAmount !== row.calculatedCommissionAmount && <p role="status">{copy.commissionWarning}</p>}
         {row.taxAmount !== row.calculatedTaxAmount && <p role="status">{copy.charges} · {copy.feeOrigin.CALCULATED} · {amount(row.calculatedCommissionAmount)} / {amount(row.calculatedTaxAmount)}</p>}
-        {reviewWarnings(row.warnings, locale).map(warning => <p key={warning}>{warning}</p>)}
+        {reviewWarnings(row, locale).map(warning => <p key={warning}>{warning}</p>)}
       </article>;
     })}
     {preview.groups.map(group => <div key={group.accountId + group.currency} className="font-medium">

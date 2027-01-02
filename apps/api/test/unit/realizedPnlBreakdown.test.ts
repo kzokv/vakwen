@@ -4,6 +4,19 @@ import { createTransaction, listHoldings } from "../../src/services/portfolio.js
 import { createDefaultFeeProfile, createStore } from "../../src/services/store.js";
 
 describe("buildRealizedPnlBreakdown", () => {
+  it("split funding: fractional cost and sale commission → round only the resulting gain", () => {
+    const store = createStore();
+    const base = { accountId: "acc-1", ticker: "2330", marketCode: "TW" as const,
+      priceCurrency: "TWD", quantity: 1, taxAmount: 0, isDayTrade: false };
+    createTransaction(store, store.userId, { ...base, id: "reward", type: "BUY", tradeDate: "2026-01-06",
+      unitPrice: 10, commissionAmount: 0.0125, pointsFunding: { evidence: "USER_INSTRUCTION", currency: "TWD", amount: 10 } });
+    const sale = createTransaction(store, store.userId, { ...base, id: "exit", type: "SELL", tradeDate: "2026-01-07",
+      unitPrice: 12, commissionAmount: 0.004 });
+    expect(buildRealizedPnlBreakdown(store.accounting, sale)).toMatchObject({
+      status: "available", allocatedCostAmount: 10.0125, netProceedsAmount: 11.996, realizedPnlAmount: 1.98,
+    });
+  });
+
   it("legacy buys: two fractional commissions → normalize at the weighted-average boundary", () => {
     const store = createStore();
     for (const day of ["01", "02"]) {

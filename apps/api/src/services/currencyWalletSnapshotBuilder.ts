@@ -62,7 +62,6 @@ export function buildCurrencyWalletSnapshots(
     // unwrapped per typed-transient-error-catch-audit.md.
     group.walletState = applyEntryToWalletState(group.walletState, {
       amount: entry.amount,
-      pointsSettlement: entry.pointsSettlement,
       fxRateToUsd: entry.fxRateToUsd,
       entryDate: entry.entryDate,
       currency: entry.currency,
@@ -125,7 +124,7 @@ function buildSnapshot(params: {
     accountId: params.accountId,
     currency: params.currency,
     date: params.date,
-    balanceNative: roundToDecimal(params.state.balance, 2),
+    balanceNative: roundToDecimal(params.state.balance, 4),
     wacFxToUsd,
     realizedFxPnlLifetime,
     providerSource,
