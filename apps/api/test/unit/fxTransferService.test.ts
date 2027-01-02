@@ -27,7 +27,7 @@ function manualCash(overrides: Partial<CashLedgerEntry> = {}): CashLedgerEntry {
   };
 }
 
-async function makePersistence(): Promise<MemoryPersistence> {
+async function makePersistence(openingBalance = 2000): Promise<MemoryPersistence> {
   const persistence = new MemoryPersistence();
   const store = createStore();
   store.userId = "user-1";
@@ -42,7 +42,7 @@ async function makePersistence(): Promise<MemoryPersistence> {
     accountType: "wallet",
   });
   store.feeProfiles.push(createDefaultFeeProfile("acc-usd", "USD", "fp-usd"));
-  store.accounting.facts.cashLedgerEntries.push(manualCash());
+  store.accounting.facts.cashLedgerEntries.push(manualCash({ amount: openingBalance }));
   await persistence.saveStore(store);
   await persistence.upsertFxRates([
     { date: "2026-04-01", baseCurrency: "TWD", quoteCurrency: "USD", rate: 0.032, source: "frankfurter" },
@@ -66,6 +66,33 @@ describe("validateMidRateTolerance", () => {
 });
 
 describe("fxTransferService", () => {
+  const transfer = {
+    fromAccountId: "acc-1", toAccountId: "acc-usd", entryDate: "2026-04-01",
+    fromAmount: 100, toAmount: 3.2, effectiveRate: 0.032,
+  };
+
+  it.each([100, 99.9975])("fractional cash: estimate and request %s against 99.9975 → reject before booking 100", async (fromAmount) => {
+    const persistence = await makePersistence(99.9975);
+    const input = { ...transfer, fromAmount };
+    await expect(estimateFxTransfer(persistence, "user-1", input)).resolves.toMatchObject({
+      fromAccountAvailableBalance: 99.9975, insufficientBalance: true,
+    });
+    await expect(createFxTransfer(persistence, "user-1", input)).rejects.toMatchObject({
+      code: "fx_transfer_insufficient_balance", statusCode: 400,
+    });
+    expect(await loadCashEntries(persistence)).toEqual([manualCash({ amount: 99.9975 })]);
+    expect((await persistence.listAuditLog({ page: 1, limit: 10, actions: ["fx_transfer_created"] })).total).toBe(0);
+  });
+
+  it("fractional cash: edit a funded transfer → restore the prior debit exactly once and retain the remainder", async () => {
+    const persistence = await makePersistence(100.0001);
+    const created = await createFxTransfer(persistence, "user-1", { ...transfer, fromAmount: 50, toAmount: 1.6 });
+    await updateFxTransfer(persistence, "user-1", created.fxTransferId, { fromAmount: 100, toAmount: 3.2, effectiveRate: 0.032 });
+    await generateCurrencyWalletSnapshots("user-1", persistence);
+    const rows = await persistence.getCurrencyWalletSnapshotsForAccount("user-1", "acc-1", transfer.entryDate, transfer.entryDate);
+    expect(rows[0]?.balanceNative).toBe(0.0001);
+  });
+
   it("createFxTransfer: writes linked OUT/IN legs with USD WAC invariant and audit metadata", async () => {
     const persistence = await makePersistence();
 

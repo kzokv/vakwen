@@ -1,6 +1,6 @@
 import { roundToDecimal } from "@vakwen/domain";
 import type { CashLedgerEntryForWalletReplay, CurrencyWalletSnapshot } from "../persistence/types.js";
-import { applyEntryToWalletState, type WalletState } from "./currencyWalletAccounting.js";
+import { applyEntryToWalletState, WALLET_BALANCE_PRECISION, type WalletState } from "./currencyWalletAccounting.js";
 
 export interface SnapshotBuildContext {
   userId: string;
@@ -124,7 +124,7 @@ function buildSnapshot(params: {
     accountId: params.accountId,
     currency: params.currency,
     date: params.date,
-    balanceNative: roundToDecimal(params.state.balance, 4),
+    balanceNative: roundToDecimal(params.state.balance, WALLET_BALANCE_PRECISION),
     wacFxToUsd,
     realizedFxPnlLifetime,
     providerSource,

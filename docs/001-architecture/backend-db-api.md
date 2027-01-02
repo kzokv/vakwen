@@ -1765,7 +1765,7 @@ Resolution order and guards:
 FX-transfer behavior:
 - create writes exactly two cash ledger originals with the same `fx_transfer_id`: `FX_TRANSFER_OUT` on the source account and `FX_TRANSFER_IN` on the destination account
 - the source amount, destination amount, and effective rate must reconcile within the service epsilon; same-account and same-currency transfers are rejected
-- the source account is synchronously checked against live unreversed cash balance before mutation
+- estimates, creation and edits use the live unreversed source balance at four decimal places. Edits add back the original debit once. Both the requested amount and the cent-rounded amount to be booked must fit. For example, with 99.9975 available, requesting 100 or 99.9975 reports insufficient funds. A write returns `fx_transfer_insufficient_balance` before saving either leg or an audit row.
 - non-USD legs receive a derived `fx_rate_to_usd` stamp; USD legs always use `1.0`
 - direct mid-rate tolerance is safe below 2%, warning from 2% to under 10%, and hard-blocked at 10% or above
 - missing direct mid-rate is a warning, but missing non-USD-to-USD bridge rates are rejected because the WAC replay cannot stamp the ledger row

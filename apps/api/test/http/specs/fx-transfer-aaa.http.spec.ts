@@ -154,6 +154,37 @@ test.describe("FX transfers (KZO-168)", () => {
     );
   });
 
+  test("[fractional commission]: estimate then spend 100 from 99.9975 → reject without creating transfer legs", async ({
+    accountsApi, dividendsApi, fxTransfersApi, transactionsApi, request, testUser,
+  }) => {
+    await fundTwdAccount(dividendsApi);
+    const purchase = await transactionsApi.actions.createTransaction({
+      accountId: "acc-1", ticker: "SYNTH", marketCode: "TW", quantity: 100, unitPrice: 49,
+      priceCurrency: "TWD", tradeDate: FX_DATE, type: "BUY", commissionAmount: 0.0025, taxAmount: 0, isDayTrade: false,
+    }, "kzo-301-fractional-purchase");
+    await transactionsApi.assert.statusIs(purchase, 200);
+    const created = await accountsApi.actions.createAccount({
+      name: "USD Fractional", defaultCurrency: "USD", accountType: "bank",
+    });
+    await accountsApi.assert.statusIs(created, 200);
+    const usd = (await accountsApi.arrange.body(created)) as Record<string, unknown>;
+    const input = {
+      fromAccountId: "acc-1", toAccountId: String(usd.id), entryDate: FX_DATE,
+      fromAmount: 100, toAmount: 3.2, effectiveRate: 0.032,
+    };
+
+    const estimate = await fxTransfersApi.actions.estimateFxTransfer(input);
+    await fxTransfersApi.assert.statusIs(estimate, 200);
+    const preview = await fxTransfersApi.arrange.fxTransferBody(estimate);
+    await fxTransfersApi.assert.fieldEquals(preview, "fromAccountAvailableBalance", 99.9975);
+    await fxTransfersApi.assert.fieldEquals(preview, "insufficientBalance", true);
+    const response = await fxTransfersApi.actions.createFxTransfer(input);
+    await fxTransfersApi.assert.statusIs(response, 400);
+    await fxTransfersApi.assert.fieldEquals(await fxTransfersApi.arrange.fxTransferBody(response), "error", "fx_transfer_insufficient_balance");
+    const ledger = await fetchCashLedger(request, testUser.sessionCookie!, fxTransfersApi);
+    await fxTransfersApi.assert.mxAssertDeepEqual(ledger.entries, [], "no persisted FX legs");
+  });
+
   test("[validation]: out-of-band rate surfaces toleranceState='block' on estimate and rejects 400 on create", async ({
     accountsApi,
     dividendsApi,
