@@ -1,3 +1,4 @@
+import { configureFunding } from "../rewardPurchase";
 import { test } from "@vakwen/test-e2e/fixtures/appPages";
 import {
   seedAccountForUser,
@@ -180,6 +181,19 @@ test.describe("sharing delegated capabilities", () => {
       await page.getByTestId("tx-submit-button").isVisible(),
       "transaction submit button is visible with transaction:write",
     );
+    try {
+      await configureFunding(page, [testUser.userId]);
+      await page.reload();
+      await page.getByTestId("points-only").waitFor({ state: "visible" });
+      await configureFunding(page, [grantee.userId]);
+      const refreshed = page.waitForResponse(response => response.url().endsWith("/portfolio/reward-funding") && response.ok());
+      await page.reload();
+      await refreshed;
+      await page.getByTestId("tx-submit-button").waitFor({ state: "visible" });
+      await page.getByTestId("points-only").waitFor({ state: "hidden" });
+    } finally {
+      await configureFunding(page, "off");
+    }
   });
 
   test("[shared accounts]: account management is gated by account:manage and never exposes hard purge", async ({

@@ -1,6 +1,4 @@
-import { Env } from "@vakwen/config";
 import { z } from "zod";
-import { routeError } from "../lib/routeError.js";
 import { bookedChargeFieldSchema } from "./bookedCharge.js";
 
 export const currencyCodeSchema = z
@@ -51,15 +49,6 @@ export const draftPurchaseFields = {
 
 export const fundingAmendmentSchema = purchaseAmountsSchema.pointsFunding.nullable()
   .describe("Replace the complete BUY payment with confirmed evidence. Null restores cash-only settlement. Requires preview and confirmation.");
-
-export function checkPointsAccess(input: { accountId: string; pointsFunding?: unknown }, before?: { pointsFunding?: unknown } | null) {
-  const correcting = Boolean(before?.pointsFunding);
-  if (!input.pointsFunding && !correcting) return;
-  const policy = Env.pointsPurchasePolicy(input.accountId);
-  if (!policy.enabled) throw routeError(403, "points_disabled", "Points purchases are disabled for this account");
-  // Only the audited mutation service can supply an existing posted payment.
-  if (policy.paused && !correcting) throw routeError(403, "points_paused", "New points purchases are paused");
-}
 
 export const contributionFilterFields = {
   fromDate: z.iso.date().optional(),

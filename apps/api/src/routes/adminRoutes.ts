@@ -1,8 +1,11 @@
+import { rewardFundingSchema } from "../services/rewardFunding.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type {
+  AdminRewardFundingPolicyDto,
+  RewardFundingPolicy,
   AiConnectorPolicySettingsDto,
   AppConfigDto,
   ProviderActivityItemDto,
@@ -10026,6 +10029,32 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // ── Admin settings (KZO-142) ───────────────────────────────────────────────
+
+  app.get("/settings/reward-funding", async (req, reply): Promise<AdminRewardFundingPolicyDto> => {
+    requireAdminRole(req);
+    reply.header("Cache-Control", "private, no-store");
+    const policy = await app.persistence.getRewardFundingPolicy();
+    if (!policy.ownerIds.length) return policy;
+    const users = await app.persistence.getAuthUsersByIds(policy.ownerIds);
+    const owners = users.filter(user => !user.deletedAt).map(({ userId, displayName, email }) => ({ userId, displayName, email }));
+    return { ...policy, owners };
+  });
+
+  app.patch("/settings/reward-funding", async (req): Promise<RewardFundingPolicy> => {
+    requireAdminRole(req);
+    const { sessionUserId, ipAddress } = resolveAdminContext(req, app);
+    const policy = rewardFundingSchema.parse(req.body);
+    // Validate grants and resumed access. A retired identity must not block a pause or removal.
+    const previous = await app.persistence.getRewardFundingPolicy();
+    const resuming = previous.paused && !policy.paused;
+    const retained = new Set(resuming ? [] : previous.ownerIds);
+    const ids = policy.ownerIds.filter(id => !retained.has(id));
+    const owners = await app.persistence.getAuthUsersByIds(ids);
+    if (owners.length !== ids.length || owners.some(owner => owner.deletedAt || owner.deactivatedAt || owner.isDemo)) {
+      throw routeError(400, "invalid_reward_owner", "Select active portfolio owners");
+    }
+    return app.persistence.saveRewardFundingPolicy({ policy, actorUserId: sessionUserId, ipAddress });
+  });
 
   app.get("/settings", async (req): Promise<AppConfigDto> => {
     requireAdminRole(req);

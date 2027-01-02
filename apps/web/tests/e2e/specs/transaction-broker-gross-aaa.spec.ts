@@ -1,5 +1,5 @@
 import { test } from "@vakwen/test-e2e/fixtures/appPages";
-import { amendPurchase, enterPurchase, postAndReload, postWithPoints } from "../rewardPurchase";
+import { configureFunding, amendPurchase, enterPurchase, postAndReload, postWithPoints } from "../rewardPurchase";
 
 test("[cash purchase]: post broker gross and recurring order → reload filtered history with agreed cost", async ({
   appShell, dashboard, settings, transactions, page,
@@ -56,3 +56,5 @@ test("[funding amendment]: review posted cash → approve full redemption → re
   await postAndReload({ transactions, page });
   await amendPurchase({ transactions, page });
 });
+
+test.afterEach(async ({ page }) => { await configureFunding(page, "off"); });

@@ -312,7 +312,7 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
   });
 
   it("redemptions: add and edit → derive one value and retain identity after removal", () => {
-    vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
+    funding.mockReturnValue({ canFund: true, canCorrect: true });
     let draft = valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",
       quantity: 1, unitPrice: 1000, commissionAmount: 0 });
     function Harness() {
@@ -362,7 +362,7 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
     ["en", "Only cash changes your wallet"],
     ["zh-TW", "只有現金會影響錢包餘額"],
   ] as const)("points purchase in %s: show payment option → explain wallet impact", (locale, help) => {
-    vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
+    funding.mockReturnValue({ canFund: true, canCorrect: true });
     try {
       container = document.createElement("div");
       document.body.appendChild(container);
@@ -376,7 +376,7 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
   });
 
   it("points purchase: confirm external redemption → preview full cost, zero cash and display rate", () => {
-    vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
+    funding.mockReturnValue({ canFund: true, canCorrect: true });
     let draft = valueWith({ accountId: "acc-tw", marketCode: "TW", ticker: "2330",
       quantity: 37, unitPrice: 27.05, brokerGrossAmount: 1000, commissionAmount: 0 });
     function Harness() {
@@ -860,10 +860,6 @@ describe("AddTransactionCard — chip + account-filter render contract", () => {
   });
 });
 
-vi.mock("@vakwen/config/web", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@vakwen/config/web")>();
-  return { ...original, WebEnv: {
-    ...original.WebEnv,
-    get NEXT_PUBLIC_POINTS_PURCHASES() { return process.env.NEXT_PUBLIC_POINTS_PURCHASES ?? "false"; },
-  } };
-});
+const funding = vi.hoisted(() => vi.fn(() => ({ canFund: false, canCorrect: false })));
+vi.mock("../../../features/portfolio/hooks/useRewardFunding", () => ({ useRewardFunding: funding }));
+afterEach(() => funding.mockReset());

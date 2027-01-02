@@ -22,7 +22,7 @@ function AmendLink({ item, locale }: { item: TransactionHistoryItemDto; locale: 
 }
 
 export interface TransactionHistoryTableProps {
-  canAmend?: boolean;
+  canAmend?: (item: TransactionHistoryItemDto) => boolean;
   dict: AppDictionary;
   items: TransactionHistoryItemDto[];
   locale: LocaleCode;
@@ -68,7 +68,7 @@ export function TransactionHistoryTable({
                 {isFull ? ` · ${item.marketCode}` : ""}
               </p>
               <HistoryTradeContext item={item} locale={locale} />
-              {canAmend && <AmendLink item={item} locale={locale} />}
+              {canAmend?.(item) && <AmendLink item={item} locale={locale} />}
             </div>
             <TypePill type={item.type} />
           </div>
@@ -167,13 +167,13 @@ function buildFullColumns(
   onSort?: (field: TransactionHistorySortBy) => void,
   sortBy?: TransactionHistorySortBy,
   sortOrder?: TransactionHistorySortOrder,
-  canAmend?: boolean,
+  canAmend?: (item: TransactionHistoryItemDto) => boolean,
 ): DataTableColumn<TransactionHistoryItemDto>[] {
   return [
     {
       key: "tradeDate",
       header: <SortButton active={sortBy === "tradeDate"} field="tradeDate" label={dict.tickerHistory.tradeDateLabel} onSort={onSort} sortOrder={sortOrder} />,
-      render: (item) => <div>{formatDateLabel(item.tradeDate, locale)}<HistoryTradeContext item={item} locale={locale} />{canAmend && <AmendLink item={item} locale={locale} />}</div>,
+      render: (item) => <div>{formatDateLabel(item.tradeDate, locale)}<HistoryTradeContext item={item} locale={locale} />{canAmend?.(item) && <AmendLink item={item} locale={locale} />}</div>,
     },
     {
       key: "ticker",

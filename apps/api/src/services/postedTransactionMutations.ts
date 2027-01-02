@@ -20,7 +20,7 @@ import type {
 } from "@vakwen/shared-types";
 import { MemoryPersistence } from "../persistence/memory.js";
 import type { Persistence, TradeEventPatch } from "../persistence/types.js";
-import { checkPointsAccess } from "../validation/purchase.js";
+import { checkFundingAmendments, checkPointsAccess } from "./rewardFunding.js";
 import { materializePurchaseFunding, resolvePurchaseForRequest } from "./portfolio.js";
 import { transactionHistoryAmounts } from "./transactionHistoryItem.js";
 import { bookTradeSettlementRecompute } from "./cashLedgerService.js";
@@ -617,7 +617,6 @@ function normalizeUpdatePatch(item: PostedTransactionMutationUpdateItemDto, trad
     if (trade.type !== "BUY" || item.patch.side === "SELL") {
       throw routeError(400, "invalid_purchase", "Only a purchase may have a funding correction");
     }
-    checkPointsAccess({ accountId: trade.accountId, pointsFunding: item.patch.pointsFunding }, trade);
     if (hashPayload(item.patch.pointsFunding) !== hashPayload(trade.pointsFunding ?? null)) changedFields.push("pointsFunding");
   }
   if (item.patch.tradeDate !== undefined && item.patch.tradeDate !== trade.tradeDate) {
@@ -758,6 +757,9 @@ async function simulateMutation(
     if (operation === "update") {
       const update = item as PostedTransactionMutationUpdateItemDto;
       const { patch } = normalizeUpdatePatch(update, baseTrade);
+      if (update.patch.pointsFunding || baseTrade.pointsFunding) {
+        await checkPointsAccess(persistence, ownerUserId, !!baseTrade.pointsFunding);
+      }
       const { oldTradeDate } = applyUpdatePatch(draftTrade, patch);
       if (update.patch.pointsFunding !== undefined) {
         if (update.patch.pointsFunding === null) {
@@ -1560,11 +1562,11 @@ export async function confirmPostedTransactionMutation(
       throw routeError(409, "posted_transaction_mutation_confirmation_conflict", "Reviewed funding details changed");
     }
   }
+  await checkFundingAmendments(persistence, preview);
   if (preview.operation === "update") {
     for (const item of preview.items) {
       const pointsFunding = item.before?.pointsFunding ?? item.after?.pointsFunding;
       if (!pointsFunding) continue;
-      checkPointsAccess({ accountId: String(item.before?.accountId), pointsFunding }, item.before);
       const trade = preview.finalAccounting.facts.tradeEvents.find(row => row.id === item.transactionId);
       if (!trade || hashPayload(toTradeFacts(trade, String(item.after?.accountName))) !== hashPayload(item.after)) {
         throw routeError(409, "posted_transaction_mutation_confirmation_conflict", "Funding differs from the reviewed purchase");

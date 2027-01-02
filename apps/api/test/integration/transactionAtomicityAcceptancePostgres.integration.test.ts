@@ -85,7 +85,7 @@ async function applyBaselineMigration(): Promise<void> {
 }
 
 describePostgres("points migration and rollout", () => {
-  it("disposable legacy portfolio: migrate through 129 → post, correct, recover and reload", async () => {
+  it("disposable legacy portfolio: migrate through 130 → post, correct, recover and reload", async () => {
     await resetDatabase();
     const pool = new Pool({ connectionString: databaseUrl });
     const options = { databaseUrl: databaseUrl!, redisUrl: redisUrl! };
@@ -98,7 +98,15 @@ describePostgres("points migration and rollout", () => {
       const factory = vi.spyOn(persistenceFactory, "createPersistence").mockReturnValueOnce(persistence);
       const app = await buildApp({ registerWorkers: false }).finally(() => factory.mockRestore());
       expect(app.persistence).toBe(persistence);
-      const ids = await verifyPointsRollout(app).finally(() => app.close());
+      const replica = new PostgresPersistence(options);
+      const ids = await verifyPointsRollout(app, replica).finally(async () => {
+        await replica.close();
+        await app.close();
+      });
+      const restarted = new PostgresPersistence(options);
+      try {
+        expect(await restarted.getRewardFundingPolicy()).toMatchObject({ mode: "selected", ownerIds: [] });
+      } finally { await restarted.close(); }
       await verifyPointsRecovery(fixture, ids);
     } finally { await pool.end(); }
   });

@@ -1,7 +1,8 @@
+import { setRewardFunding } from "../helpers/rewardFunding.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { draftContext } from "../helpers/draftContext.js";
-import { createTransactionDraftBatch, preflightTransactionDraftCandidates } from "../../src/services/mcpDrafts.js";
+import { createTransactionDraftBatch, getTransactionDraftBatchComponent, preflightTransactionDraftCandidates } from "../../src/services/mcpDrafts.js";
 import {
   postTransactionDraftRowsByName, updateTransactionDraftRowsByName, getTransactionDraftPostingPreviewByName,
 } from "../../src/services/mcpNameTools.js";
@@ -14,9 +15,9 @@ const buy = { rowNumber: 1, recordType: "trade", type: "BUY", ticker: "2330", ac
   pointsFunding: { currency: "TWD", evidence: "USER_INSTRUCTION", cashAmount: 0 } } as const;
 
 beforeEach(async () => {
-  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1,second");
   app = await buildApp({ persistenceBackend: "memory", seedMemoryCatalog: true, registerWorkers: false });
   await app.persistence.ensureDevBypassUser();
+  await setRewardFunding(app.persistence);
   await app.persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
   const store = await app.persistence.loadStore("user-1");
   const main = store.accounts[0]!;
@@ -25,16 +26,49 @@ beforeEach(async () => {
   await app.persistence.saveStore(store);
 });
 afterEach(async () => {
-  vi.unstubAllEnvs();
   await app.close();
+});
+
+it("funded draft: revoke after preflight → no batch, rows or notification are published", async () => {
+  const db = app.persistence;
+  const read = db.getRewardFundingPolicy.bind(db);
+  vi.spyOn(db, "getRewardFundingPolicy").mockImplementationOnce(async () => {
+    const approved = await read();
+    await setRewardFunding(db, []);
+    return approved;
+  });
+  const notify = vi.spyOn(db, "createNotification");
+  await expect(createTransactionDraftBatch(deps(), { sourceLabel: batchLabel, candidates: [buy] }))
+    .rejects.toMatchObject({ code: "points_disabled" });
+  expect(await db.listAiTransactionDraftBatchesForOwner("user-1")).toEqual([]);
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("mixed draft: revoke funding → preserve the widget selection and allow independent cash edits", async () => {
+  const { batch } = await createTransactionDraftBatch(deps(), {
+    sourceLabel: batchLabel, candidates: [buy, { ...buy, rowNumber: 2, accountName: "Second", pointsFunding: undefined }],
+  });
+  const load = async () => (await getTransactionDraftBatchComponent(deps(), { batchId: batch.id })).widget;
+  const enabled = await load();
+  expect(enabled.permissions.canFund).toBe(true);
+  await setRewardFunding(app.persistence, []);
+  const revoked = await load();
+  expect(revoked.permissions.canFund).toBe(false);
+  expect(revoked.selectedRowIds).toEqual(enabled.selectedRowIds);
+  expect(revoked.postingPreview).toBeNull();
+  const edit = { batchLabel, rows: [{ rowNumber: 2, patch: { note: "Cash correction" } }] };
+  const approval = await updateTransactionDraftRowsByName(deps(), edit);
+  await updateTransactionDraftRowsByName(deps(), { ...edit, confirmationSummary: approval.confirmationSummary,
+    confirmationDigest: approval.confirmationDigest });
+  expect((await load()).rows[1]?.note).toBe("Cash correction");
 });
 
 it("named reward draft: change account → bind the approval and trade to the selected destination", async () => {
   await createTransactionDraftBatch(deps(), { sourceLabel: batchLabel, candidates: [buy] });
   const edit = { batchLabel, rows: [{ rowNumber: 1, patch: { accountName: "Second" } }] };
-  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+  await setRewardFunding(app.persistence, []);
   await expect(updateTransactionDraftRowsByName(deps(), edit)).rejects.toMatchObject({ code: "points_disabled" });
-  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1,second");
+  await setRewardFunding(app.persistence);
   const approval = await updateTransactionDraftRowsByName(deps(), edit);
   await updateTransactionDraftRowsByName(deps(), { ...edit, confirmationSummary: approval.confirmationSummary,
     confirmationDigest: approval.confirmationDigest });

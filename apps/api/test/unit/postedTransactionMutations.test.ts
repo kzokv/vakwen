@@ -1,3 +1,4 @@
+import { setRewardFunding } from "../helpers/rewardFunding.js";
 import { describe, expect, it, vi } from "vitest";
 import * as wallets from "../../src/services/currencyWalletSnapshotGeneration.js";
 import { MemoryPersistence } from "../../src/persistence/memory.js";
@@ -318,7 +319,7 @@ describe("posted transaction mutation service", () => {
       priceCurrency: "USD", isDayTrade: false, pointsFunding: { currency: "USD", cashAmount: 0, evidence } });
     await persistence.saveStore(store);
     const identity = { ownerUserId: "user-1", actorUserId: "user-1", appBaseUrl: "http://localhost" };
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1,usd");
+    await setRewardFunding(persistence);
     try {
       const preview = await previewPostedTransactionUpdateBatch(persistence, {
         ...identity, reason: "Correct reward attribution", items: [
@@ -334,7 +335,7 @@ describe("posted transaction mutation service", () => {
       const run = await confirmPostedTransactionMutation(persistence, { ...identity,
         confirmation: { previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest } });
       expect(run.summary).toEqual(preview.summary);
-    } finally { vi.unstubAllEnvs(); }
+    } finally { await setRewardFunding(persistence, []); }
   });
 
   it("broker gross: change BUY to SELL → reject incompatible purchase facts", async () => {
@@ -396,21 +397,21 @@ describe("posted transaction mutation service", () => {
     const identity = { ownerUserId: "user-1", actorUserId: "delegate-user", appBaseUrl: "http://localhost" };
     const pointsFunding = { currency: "TWD", evidence: "USER_INSTRUCTION" as const, amount: 1000, program: "A" };
     const request = { ...identity, reason: "Correct redemption", items: [{ transactionId, patch: { pointsFunding } }] };
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "");
+    await setRewardFunding(persistence, []);
     try {
       await expect(previewPostedTransactionUpdateBatch(persistence, request)).rejects.toMatchObject({ code: "points_disabled" });
-      vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+      await setRewardFunding(persistence);
       const { previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest } =
         await previewPostedTransactionUpdateBatch(persistence, request);
       const confirmation = { previewId, previewVersion, operation, fingerprint, confirmationSummary, confirmationDigest };
       await expect(confirmPostedTransactionMutation(persistence, { ...identity, ownerUserId: "other", confirmation }))
         .rejects.toMatchObject({ code: "posted_transaction_mutation_unauthorized_or_missing" });
-      vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "");
+      await setRewardFunding(persistence, []);
       await expect(confirmPostedTransactionMutation(persistence, { ...identity, confirmation })).rejects.toMatchObject({ code: "points_disabled" });
-      vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
-      vi.stubEnv("POINTS_PURCHASE_NEW_WRITES_PAUSED", "true");
+      await setRewardFunding(persistence);
+      await setRewardFunding(persistence, ["user-1"], true);
       await expect(confirmPostedTransactionMutation(persistence, { ...identity, confirmation })).rejects.toMatchObject({ code: "points_paused" });
-      vi.stubEnv("POINTS_PURCHASE_NEW_WRITES_PAUSED", "false");
+      await setRewardFunding(persistence, ["user-1"], false);
       const altered = await persistence.getPostedTransactionMutationPreview(previewId);
       altered!.items[0]!.after!.pointsFunding = { ...pointsFunding, program: "B" };
       vi.spyOn(persistence, "getPostedTransactionMutationPreview").mockResolvedValueOnce(altered);
@@ -425,7 +426,7 @@ describe("posted transaction mutation service", () => {
       await expect(previewPostedTransactionUpdateBatch(persistence, request))
         .rejects.toMatchObject({ code: "posted_transaction_mutation_no_changes" });
     } finally {
-      vi.unstubAllEnvs();
+      await setRewardFunding(persistence, []);
     }
   });
 

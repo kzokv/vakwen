@@ -1,3 +1,4 @@
+import { setRewardFunding } from "../helpers/rewardFunding.js";
 import { rewardPurchaseFixture } from "../helpers/fixtures.js";
 import { DEFAULT_DASHBOARD_PERFORMANCE_RANGES } from "@vakwen/shared-types";
 import type { MemoryPersistence } from "../../src/persistence/memory.js";
@@ -2473,7 +2474,7 @@ describe("mcp routes", () => {
     const sessionId = await initializeMcpSession(headers);
     const selfPortfolio = await getSelfPortfolio(headers, sessionId);
 
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    await setRewardFunding(app.persistence);
     try {
       const portfolio = { label: selfPortfolio.label };
       const pointsFunding = { evidence: "BROKER_STATEMENT", currency: "TWD", cashAmount: 0, program: "A", count: 500 };
@@ -2495,7 +2496,7 @@ describe("mcp routes", () => {
       });
       expect(parseMcpJson<{ result: { isError?: boolean } }>(approved.body).result.isError).not.toBe(true);
     } finally {
-      vi.unstubAllEnvs();
+      await setRewardFunding(app.persistence, []);
     }
   });
 
@@ -2906,7 +2907,7 @@ describe("mcp routes", () => {
   }
 
   it("contribution report: read-only MCP and REST → identical native totals before paging, private evidence excluded", async () => {
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    await setRewardFunding(app.persistence);
     try {
       const entries = [
         [{ id: "a", kind: "INDIVIDUAL", program: "A", amount: 6000 },
@@ -2922,7 +2923,7 @@ describe("mcp routes", () => {
             note: "private note", pointsFunding: { currency: "TWD", evidence: "BROKER_STATEMENT", redemptions } } });
         expect(response.statusCode, response.body).toBe(200);
       }
-    } finally { vi.unstubAllEnvs(); }
+    } finally { await setRewardFunding(app.persistence, []); }
     await createTrade(app, { type: "SELL", quantity: 2, unitPrice: 5100, tradeDate: "2026-01-09" });
     const base = "/portfolio/points-contributions";
     const get = async (query: string) => (await app.inject({ method: "GET", url: base + "?" + query })).json();
@@ -2967,7 +2968,7 @@ describe("mcp routes", () => {
     expect(usd.statusCode, usd.body).toBe(200);
     const accountId = usd.json().id;
     await app.persistence.upsertInstruments("user-1", [{ ticker: "SYNTH", marketCode: "US", type: "STOCK", name: "No quotes" }]);
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+    await setRewardFunding(app.persistence);
     try {
       const response = await app.inject({ method: "POST", url: "/portfolio/transactions",
         headers: { "idempotency-key": "synthetic-us-points" }, payload: {
@@ -2976,7 +2977,7 @@ describe("mcp routes", () => {
           pointsFunding: { currency: "USD", evidence: "USER_INSTRUCTION", amount: 1.2345, program: "A" },
         } });
       expect(response.statusCode, response.body).toBe(200);
-    } finally { vi.unstubAllEnvs(); }
+    } finally { await setRewardFunding(app.persistence, []); }
     for (const offset of [0, 2, 4]) {
       const rest = await get("limit=2&offset=" + offset);
       expect(rest).toMatchObject({ total: 5, totals: [{ currency: "TWD", amount: 9900 }, { currency: "USD", amount: 1.2345 }] });
@@ -3015,7 +3016,7 @@ describe("mcp routes", () => {
 
   it("funded draft: edit broker gross → preview, post and retry bind the corrected breakdown", async () => {
     const { call, headers, session } = await draftTools();
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    await setRewardFunding(app.persistence);
     try {
       const pointsFunding = { evidence: "BROKER_STATEMENT", currency: "TWD", cashAmount: 101,
         redemptions: [{ kind: "INDIVIDUAL", id: "A", amount: 600 }, { kind: "INDIVIDUAL", id: "B", count: 3000 }] };
@@ -3062,7 +3063,7 @@ describe("mcp routes", () => {
       expect(tradeEvents).toMatchObject([{ pointsFunding, brokerGrossAmount: 1000, note: "Evidence", settlementDate: "2026-01-08", purchaseMethod: "RECURRING" }]);
       expect(cashLedgerEntries).toMatchObject([{ amount: -101 }]);
     } finally {
-      vi.unstubAllEnvs();
+      await setRewardFunding(app.persistence, []);
     }
   });
 

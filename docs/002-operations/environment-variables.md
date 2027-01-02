@@ -6,13 +6,7 @@ Complete reference for all environment variables, schemas, validation rules, and
 
 ## Reward purchases
 
-| Variable | Where | Default | Behavior |
-| --- | --- | --- | --- |
-| `POINTS_PURCHASE_ACCOUNT_IDS` | API runtime | empty | Comma-separated account IDs allowed to write reward funding, including corrections |
-| `POINTS_PURCHASE_NEW_WRITES_PAUSED` | API runtime | `false` | Set to `true` to block new funding while retaining corrections to existing funded purchases |
-| `NEXT_PUBLIC_POINTS_PURCHASES` | Web build and runtime | `false` | Show reward entry and correction controls. Rebuild and recreate the web image when changing this flag |
-
-See [rollout and recovery](./points-purchase-rollout.md) before changing these settings.
+Administrators manage reward funding in **Admin Settings → Reward funding**. The database policy defaults to off. See [rollout and recovery](./points-purchase-rollout.md) for migration of legacy account grants.
 
 ## Env File Architecture
 

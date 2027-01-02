@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CapitalReductionTradePreviewDto, LocaleCode, SellAvailabilityDto, TradeConfirmationProofDto } from "@vakwen/shared-types";
+import { fundingAccessError } from "../tradeCopy";
 import { resolveErrorMessage } from "../../../lib/utils";
 import type { TransactionInput } from "../../../components/portfolio/types";
 import {
@@ -358,7 +359,7 @@ export function useTransactionSubmission({
       return true;
     } catch (error) {
       setTradeReview(null);
-      setErrorMessage(resolveErrorMessage(error));
+      setErrorMessage(fundingAccessError(locale, error, resolveErrorMessage(error)));
       if (reviewed?.dependentCapitalReductions.length && tradeInputKeyRef.current === tradeInputKey) {
         try {
           const updated = await previewTransaction(draftTransaction);
@@ -372,7 +373,7 @@ export function useTransactionSubmission({
     } finally {
       setIsSubmitting(false);
     }
-  }, [capitalCopy.dependentPreviewReady, capitalCopy.postingPreviewRefreshed, capitalReductionPreview, draftTransaction, feeEstimate, noAccountsMessage, refresh, successMessage, tickerRequiredMessage, tradeInputKey]);
+  }, [locale, capitalCopy.dependentPreviewReady, capitalCopy.postingPreviewRefreshed, capitalReductionPreview, draftTransaction, feeEstimate, noAccountsMessage, refresh, successMessage, tickerRequiredMessage, tradeInputKey]);
 
   const markUnitPriceEdited = useCallback(() => {
     hasUserEditedUnitPriceRef.current = true;

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setRewardFunding } from "../helpers/rewardFunding.js";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 
 let app: Awaited<ReturnType<typeof buildApp>>;
@@ -9,12 +10,11 @@ describe("ai transactions", () => {
   });
 
   afterEach(async () => {
-    vi.unstubAllEnvs();
     if (app) await app.close();
   });
 
   it("AI funding: capture an explicit redemption → require reviewed proof and post once", async () => {
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    await setRewardFunding(app.persistence);
     const call = (action: string, payload: object) => app.inject({ method: "POST", url: "/ai/transactions/" + action, payload });
     const ambiguous = await call("parse", { text: "BUY 2330 37 27.05 2026-01-06 points" });
     expect(ambiguous.json().proposals[0]).toMatchObject({ needsClarification: true });
@@ -32,6 +32,11 @@ describe("ai transactions", () => {
     const approved = { ...payload, capitalReductionPreviewId: previewId, capitalReductionDependencyDigest,
       capitalReductionConfirmationDigest: confirmationDigest };
     expect((await call("confirm", { ...approved, proposals: [{ ...proposal, pointsFunding: { ...proposal.pointsFunding, cashAmount: 1 } }] })).statusCode).toBe(409);
+    await setRewardFunding(app.persistence, ["user-1"], true);
+    expect((await call("parse", { text: JSON.stringify(proposal) })).statusCode).toBe(403);
+    expect((await call("confirm", approved)).statusCode).toBe(403);
+    expect((await app.persistence.loadStore("user-1")).accounting.facts.tradeEvents).toHaveLength(0);
+    await setRewardFunding(app.persistence);
     for (let attempt = 0; attempt < 2; attempt++) expect((await call("confirm", approved)).json()).toMatchObject({ created: [proposal] });
     expect((await app.persistence.loadStore("user-1")).accounting.facts.cashLedgerEntries).toMatchObject([{ amount: 0 }]);
   });

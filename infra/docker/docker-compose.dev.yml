@@ -135,7 +135,6 @@ services:
         CACHE_BUST: ${CACHE_BUST:-0}
         NEXT_PUBLIC_API_BASE_URL: https://${PUBLIC_DOMAIN_API:-vakwen-dev-api.kzokvdevs.dpdns.org}
         NEXT_PUBLIC_AUTH_MODE: oauth
-        NEXT_PUBLIC_POINTS_PURCHASES: "${NEXT_PUBLIC_POINTS_PURCHASES:-false}"
     image: vakwen-dev-web:${IMAGE_TAG:-latest}
     container_name: vakwen-dev-web
     restart: unless-stopped
@@ -151,7 +150,6 @@ services:
       # Build-time NEXT_PUBLIC_* args are NOT inherited by the Dockerfile runtime
       # stage; the web server (proxy.ts, auth.ts) reads process.env at runtime.
       NEXT_PUBLIC_AUTH_MODE: oauth
-      NEXT_PUBLIC_POINTS_PURCHASES: "${NEXT_PUBLIC_POINTS_PURCHASES:-false}"
       DEMO_MODE_ENABLED: ${DEMO_MODE_ENABLED:-false}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN:-.kzokvdevs.dpdns.org}
       SERVER_API_BASE_URL: http://vakwen-dev-api:4000

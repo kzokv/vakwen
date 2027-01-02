@@ -13,6 +13,7 @@ import {
   Copy,
   Database,
   Gauge,
+  Gift,
   KeyRound,
   LayoutDashboard,
   Link2,
@@ -47,6 +48,7 @@ import {
 } from "../ui/shadcn/select";
 import { Switch } from "../ui/shadcn/switch";
 import { SortableRangeList, type SortableRangeRow } from "../settings/SortableRangeList";
+import { RewardFundingSettings } from "./RewardFundingSettings";
 import { NumericOverrideRow } from "./NumericOverrideRow";
 import { MaskedSecretInput } from "./MaskedSecretInput";
 import { useAdminI18n } from "./admin-i18n";
@@ -64,6 +66,7 @@ import {
 const TAB_SLUGS = [
   "rate-limits",
   "sharing",
+  "reward-funding",
   "provider-health",
   "backfill-repair",
   "catalog-metadata",
@@ -78,6 +81,7 @@ const ROUTE_CACHE_POLICY_DEFAULT_SELECT_VALUE = "__effective_policy";
 const TAB_LABELS: Record<TabSlug, string> = {
   "rate-limits": "Rate limits",
   "sharing": "Sharing",
+  "reward-funding": "Reward funding",
   "provider-health": "Provider operations",
   "backfill-repair": "Backfill & repair",
   "catalog-metadata": "Catalog & metadata",
@@ -88,6 +92,7 @@ const TAB_LABELS: Record<TabSlug, string> = {
 
 const TAB_DESCRIPTIONS: Record<TabSlug, string> = {
   "rate-limits": "Traffic windows, budgets, and request throttles.",
+  "reward-funding": "Manage points purchases by portfolio owner.",
   "sharing": "Public-link caps and anonymous share guardrails.",
   "provider-health": "Guardrails, operation pacing, health thresholds, and retention.",
   "backfill-repair": "Repair retries and backfill pacing defaults.",
@@ -103,6 +108,7 @@ const TAB_NAV_ITEMS: Array<{
   hint: string;
 }> = [
   { slug: "rate-limits", icon: Gauge, hint: "Traffic controls" },
+  { slug: "reward-funding", icon: Gift, hint: "Purchase access" },
   { slug: "sharing", icon: Link2, hint: "Public access" },
   { slug: "provider-health", icon: Activity, hint: "Provider operations" },
   { slug: "backfill-repair", icon: Wrench, hint: "Worker pacing" },
@@ -115,6 +121,9 @@ const TAB_NAV_ITEMS: Array<{
 const ADMIN_SETTINGS_ZH: Record<string, string> = {
   "Rate limits": "速率限制",
   "Sharing": "分享",
+  "Reward funding": "點數折抵",
+  "Purchase access": "購買權限",
+  "Manage points purchases by portfolio owner.": "依投資組合擁有者管理點數折抵權限。",
   "Provider health": "資料提供者健康度",
   "Backfill & repair": "回補與修復",
   "Catalog & metadata": "目錄與中繼資料",
@@ -2246,6 +2255,10 @@ export function AdminSettingsClient({ initial }: AdminSettingsClientProps) {
         </TabsContent>
 
         {/* ── Sharing tab (KZO-199 NEW) ─────────────────────────────────── */}
+        <TabsContent value="reward-funding" data-testid="admin-settings-panel-reward-funding">
+          {activeTab === "reward-funding" && <RewardFundingSettings />}
+        </TabsContent>
+
         <TabsContent value="sharing" data-testid="admin-settings-panel-sharing">
           <Card data-testid="admin-settings-sharing-section">
             <div className="space-y-5">

@@ -3,6 +3,10 @@ import type { DraftRowPatch } from "./service";
 import { MARKET_CODES, PURCHASE_METHODS, type TransactionDraftRowDto } from "@vakwen/shared-types";
 import { draftBlocker, tradeCopy } from "../portfolio/tradeCopy";
 
+export function fundingBlockedFor(enabled: boolean, rows: DraftPurchaseInput[]) {
+  return !enabled && rows.some(row => row.pointsFunding);
+}
+
 export function requiresPaymentReview(row: DraftPurchaseInput) {
   return row.pointsFunding != null || row.brokerGrossAmount != null || ("funding" in row && row.funding === "CASH_ONLY");
 }

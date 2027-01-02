@@ -12,6 +12,7 @@ export function tradeCopy(locale: LocaleCode) {
     aggregate: "僅知道多個計畫的合計折抵金額", combined: "已確認的合計折抵金額",
     modeNotice: "切換模式會保留計畫與點數，並清除折抵金額。可補充已知的計畫與點數。",
     unknown: "未知計畫", unallocated: "未分配", requiredProgram: "點數計畫", shortfall: "不足", excess: "超出",
+    fundingDenied: "此投資組合目前無法新增點數折抵。請重新整理權限或聯絡管理員。",
     pointsHelp: "只有現金會影響錢包餘額。取得成本包含點數折抵金額，並於交易日將折抵金額列為非現金投入，不計入投資損益。",
     usePoints: "確認使用外部獲得的點數支付部分或全部成本",
     brokerCash: "現金金額來自券商對帳單", brokerRedemption: "折抵金額來自券商對帳單",
@@ -42,6 +43,7 @@ export function tradeCopy(locale: LocaleCode) {
     aggregate: "I only know the combined value across programs", combined: "Confirmed combined value",
     modeNotice: "Switching clears redemption values and keeps program details. Include any known program details.",
     unknown: "Unknown program", unallocated: "Unallocated", requiredProgram: "Program", shortfall: "Shortfall", excess: "Excess",
+    fundingDenied: "Reward funding is unavailable for this portfolio. Refresh access or contact an administrator.",
     pointsHelp: "Only cash changes your wallet balance. Booked cost includes the redeemed value. We record that value as a non-cash contribution on the trade date and exclude it from investment gains.",
     usePoints: "I used externally earned reward points for part or all of this purchase",
     brokerCash: "Cash amount from broker statement", brokerRedemption: "Redemption from broker statement",
@@ -64,12 +66,26 @@ export function tradeCopy(locale: LocaleCode) {
   };
 }
 
+export function fundingAccessError(locale: LocaleCode, error: unknown, fallback: string) {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  switch (code) {
+    case "policy_conflict":
+    case "points_unavailable":
+    case "points_disabled":
+    case "points_paused":
+      return fundingMessage(locale, code, tradeCopy(locale).fundingDenied);
+    default: return fallback;
+  }
+}
+
 export function fundingMessage(locale: LocaleCode, code: unknown, fallback: string) {
   if (locale !== "zh-TW") return fallback;
   switch (code) {
     case "invalid_purchase":
     case "invalid_points_settlement": return tradeCopy(locale).pointsError;
-    case "points_disabled": return "此帳戶尚未開放點數折抵。";
+    case "policy_conflict":
+    case "points_unavailable":
+    case "points_disabled": return tradeCopy(locale).fundingDenied;
     case "points_paused": return "目前暫停新增點數折抵。";
     case "posted_transaction_mutation_no_changes": return "請先修改付款資料再預覽。";
     case "posted_transaction_mutation_inventory_conflict": return "更正後持股不足，請核對交易時間、數量及後續賣出紀錄。";

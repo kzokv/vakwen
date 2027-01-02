@@ -1,5 +1,12 @@
 import { resolvePurchaseAmounts, type PointsFunding } from "@vakwen/domain";
-import type { PostedTransactionMutationConfirmRequestDto, PostedTransactionMutationUpdateItemDto, TransactionHistoryItemDto } from "@vakwen/shared-types";
+import type { RewardFundingAccess, PostedTransactionMutationConfirmRequestDto, PostedTransactionMutationUpdateItemDto, TransactionHistoryItemDto } from "@vakwen/shared-types";
+
+// History lists omit the detailed payment evidence returned for a single trade.
+export function canAmendPurchase(item: Pick<TransactionHistoryItemDto, "type" | "funding" | "pointsFunding">, access: RewardFundingAccess) {
+  if (item.type !== "BUY") return false;
+  const funded = item.funding === "SPLIT" || item.funding === "POINTS_ONLY" || !!item.pointsFunding;
+  return funded ? access.canCorrect : access.canFund;
+}
 
 export function editableFunding(recorded?: PointsFunding) {
   if (!recorded) return null;

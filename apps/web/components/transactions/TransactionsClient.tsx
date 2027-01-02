@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import type { TransactionPrimaryDto } from "@vakwen/shared-types";
+import { canAmendPurchase } from "../../features/portfolio/fundingAmendmentMapper";
+import { useRewardFunding } from "../../features/portfolio/hooks/useRewardFunding";
+import { tradeCopy } from "../../features/portfolio/tradeCopy";
+import type { TransactionHistoryItemDto, TransactionPrimaryDto } from "@vakwen/shared-types";
 import { formatNumber } from "../../lib/utils";
 import { useTransactionHistory } from "../../features/portfolio/hooks/useTransactionHistory";
 import { useTransactionsPrimaryData } from "../../features/portfolio/hooks/useTransactionsPrimaryData";
@@ -31,7 +34,7 @@ import { PointsContributions } from "./PointsContributions";
 import { TransactionHistoryBrowser } from "./TransactionHistoryBrowser";
 import { resolveTransactionMarketCapabilityState } from "../../features/portfolio/transactionMarketCapabilities";
 
-function AmendmentTarget({ tradeEventId, canAmend, onPosted }: { tradeEventId: string; canAmend: boolean; onPosted: () => void }) {
+function AmendmentTarget({ tradeEventId, canAmend, onPosted }: { tradeEventId: string; canAmend: (item: TransactionHistoryItemDto) => boolean; onPosted: () => void }) {
   const { uiDict: dict, locale } = useAppShellData();
   const query = useMemo(() => ({ tradeEventId, type: "BUY" as const, limit: 1 }), [tradeEventId]);
   const { data, errorMessage, isLoading, refresh } = useTransactionHistory(query);
@@ -43,14 +46,14 @@ function AmendmentTarget({ tradeEventId, canAmend, onPosted }: { tradeEventId: s
       <h2 className="font-semibold">{dict.recompute.reviewPurchase} · {item.ticker}</h2>
       <p className="text-sm">{item.tradeDate} · {item.id}</p>
       <HistoryTradeContext item={item} locale={locale} />
-      {canAmend && <FundingAmendment item={item} locale={locale} feeLabel={dict.tickerHistory.commissionLabel}
+      {!canAmend(item) && <p role="status">{tradeCopy(locale).fundingDenied}</p>}
+      {canAmend(item) && <FundingAmendment item={item} locale={locale} feeLabel={dict.tickerHistory.commissionLabel}
         onPosted={() => { void refresh(); onPosted(); }} />}
     </section>
   );
 }
 
 interface TransactionsClientProps {
-  fundingAmendmentsEnabled?: boolean;
   initialTab?: "posted" | "ai-inbox";
   initialBatchId?: string | null;
   initialContextId?: string | null;
@@ -58,7 +61,6 @@ interface TransactionsClientProps {
 }
 
 export function TransactionsClient({
-  fundingAmendmentsEnabled = false,
   initialTab = "posted",
   initialBatchId = null,
   initialContextId = null,
@@ -117,7 +119,8 @@ export function TransactionsClient({
     ? transactionAccountOptions
     : primary.data.accountOptions;
   const canWriteTransactions = !isSharedContext || sharedContextPermissions.canWriteTransactions;
-  const canAmend = canWriteTransactions && fundingAmendmentsEnabled;
+  const fundingAccess = useRewardFunding();
+  const canAmend = (item: TransactionHistoryItemDto) => canWriteTransactions && canAmendPurchase(item, fundingAccess);
   const canReadAiDrafts = !isSharedContext || sharedContextPermissions.canReadAiDrafts;
   const canManageAccounts = !isSharedContext || sharedContextPermissions.canManageAccounts;
   const transactionCapabilities = primary.isBootstrapping ? null : primary.data.capabilities ?? null;
@@ -461,6 +464,7 @@ export function TransactionsClient({
                         <p className="mt-2 text-sm leading-6 text-muted-foreground">{dict.transactions.description}</p>
                       </div>
                       <AddTransactionCard
+                        fundingAccess={fundingAccess}
                         value={transactionSubmission.draftTransaction}
                         accountOptions={effectiveTransactionAccountOptions}
                         availableMarkets={marketCapabilities.configuredMarkets}
@@ -500,7 +504,7 @@ export function TransactionsClient({
         {canReadAiDrafts ? (
           <TabsContent value="ai-inbox">
             <AiInboxPanel
-              pointsEnabled={fundingAmendmentsEnabled}
+              pointsEnabled={fundingAccess.canFund}
               initialBatchId={initialBatchId}
               initialContextId={initialContextId}
               locale={locale}

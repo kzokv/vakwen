@@ -2,7 +2,7 @@
 
 import { tradeCopy } from "../../features/portfolio/tradeCopy";
 import Link from "next/link";
-import { MARKET_CODES, type LocaleCode, type MarketCode, type TransactionAccountOptionDto, type TransactionHistoryPageDto } from "@vakwen/shared-types";
+import { MARKET_CODES, type LocaleCode, type MarketCode, type TransactionAccountOptionDto, type TransactionHistoryItemDto, type TransactionHistoryPageDto } from "@vakwen/shared-types";
 import type { AppDictionary } from "../../lib/i18n";
 import { cn, formatCurrencyAmount, formatNumber } from "../../lib/utils";
 import { SingleCapabilityContext } from "../../features/portfolio-capabilities/components/SingleCapabilityContext";
@@ -18,7 +18,7 @@ import {
 } from "../../features/portfolio/transactionHistoryRouteState";
 
 interface TransactionHistoryBrowserProps {
-  canAmend?: boolean;
+  canAmend?: (item: TransactionHistoryItemDto) => boolean;
   accountOptions: TransactionAccountOptionDto[];
   availableMarkets?: readonly MarketCode[];
   data: TransactionHistoryPageDto;

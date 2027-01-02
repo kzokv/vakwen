@@ -1,3 +1,4 @@
+import { configureFunding } from "../rewardPurchase";
 import { Buffer } from "node:buffer";
 import type { APIRequestContext, Locator } from "@playwright/test";
 import { TestEnv } from "@vakwen/config/test";
@@ -125,6 +126,7 @@ test.describe("ai inbox", () => {
     testUser,
     transactions,
   }) => {
+    await configureFunding(page, "all");
     const batchId = await seedDraftBatch(request, testUser.userId);
 
     await page.goto(`/transactions?tab=ai-inbox&batch=${batchId}&context=${encodeURIComponent(testUser.userId)}`);
@@ -166,3 +168,5 @@ test.describe("ai inbox", () => {
     await transactions.assert.historyContainsPurchase("Inbox cash", "2026-01-12", "1,001");
   });
 });
+
+test.afterEach(async ({ page }) => { await configureFunding(page, "off"); });

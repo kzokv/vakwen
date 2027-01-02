@@ -133,10 +133,11 @@ describe("ChatGptTransactionDraftWidget", () => {
     });
     await flushEffects();
 
-    expect(callTool).toHaveBeenNthCalledWith(1, initial.tools.previewPosting, { batchId: initial.batch.id, rowIds: initial.selectedRowIds, expectedBatchVersion: initial.batch.version });
+    expect(callTool).toHaveBeenNthCalledWith(1, initial.tools.previewPosting, { portfolioContextUserId: initial.batch.ownerUserId, batchId: initial.batch.id, rowIds: initial.selectedRowIds, expectedBatchVersion: initial.batch.version });
     expect(callTool).toHaveBeenCalledWith(
       "post_transaction_draft_rows",
       expect.objectContaining({
+        portfolioContextUserId: initial.batch.ownerUserId,
         batchId: initial.batch.id,
         expectedBatchVersion: initial.batch.version,
         rowIds: initial.selectedRowIds,
@@ -241,6 +242,7 @@ describe("ChatGptTransactionDraftWidget", () => {
     await flushEffects();
 
     expect(callTool).toHaveBeenCalledWith("update_transaction_draft_rows", {
+      portfolioContextUserId: initial.batch.ownerUserId,
       batchId: initial.batch.id,
       rows: [{
         rowId: "row-3",
@@ -396,6 +398,42 @@ describe("ChatGptTransactionDraftWidget", () => {
     expect(document.body.textContent).toContain("Reconnect in ChatGPT and opt in during consent");
     expect(buttonByText("Post selected").disabled).toBe(true);
   });
+  it("shared draft: refresh the owner on mount → drop stale funding on a portfolio switch", async () => {
+    const initial = buildMockTransactionDraftWidgetData();
+    initial.mode = "post";
+    initial.selectedRowIds = ["row-1"];
+    initial.permissions.canFund = true;
+    initial.batch.ownerUserId = "shared-owner";
+    initial.rows[0]!.pointsFunding = { currency: "TWD", evidence: "USER_INSTRUCTION", cashAmount: 0 };
+    const other = structuredClone(initial);
+    other.batch.ownerUserId = "other-owner";
+    other.batch.id = "other-batch";
+    const callTool = vi.fn().mockResolvedValueOnce({ structuredContent: initial })
+      .mockResolvedValueOnce({ structuredContent: { ...other, permissions: { ...other.permissions, canFund: false } } });
+    window.openai = { toolOutput: initial, callTool };
+    await act(async () => root.render(<ChatGptTransactionDraftWidget />));
+    await flushEffects();
+    expect(callTool).toHaveBeenCalledWith(initial.tools.refresh, { batchId: initial.batch.id, portfolioContextUserId: "shared-owner" });
+    expect(buttonByText("Post selected").disabled).toBe(false);
+    window.openai.toolOutput = other;
+    await act(async () => { window.dispatchEvent(new Event("openai:set_globals")); });
+    await flushEffects();
+    expect(callTool).toHaveBeenLastCalledWith(other.tools.refresh, { batchId: other.batch.id, portfolioContextUserId: "other-owner" });
+    expect(buttonByText("Post selected").disabled).toBe(true);
+  });
+
+  it("[points draft]: funding revoked → retain payment and block posting", async () => {
+    const initial = buildMockTransactionDraftWidgetData();
+    initial.selectedRowIds = ["row-1"];
+    initial.permissions.canFund = false;
+    initial.rows[0]!.pointsFunding = { currency: "TWD", evidence: "USER_INSTRUCTION", cashAmount: 0 };
+    initial.mode = "post";
+    await act(async () => root.render(<ChatGptTransactionDraftWidget fallbackData={initial} />));
+    await flushEffects();
+    expect(buttonByText("Post selected").disabled).toBe(true);
+    expect(document.body.textContent).toContain("Reward funding is unavailable");
+  });
+
   it("[points draft]: reviewed cash and contribution → second explicit review click posts the exact selected-row digest", async () => {
     const initial = buildMockTransactionDraftWidgetData(); initial.selectedRowIds = ["row-1"];
     const canonical = selectedPreview(initial); Object.assign(canonical.rows[0]!, {
@@ -406,7 +444,7 @@ describe("ChatGptTransactionDraftWidget", () => {
     window.openai = { toolOutput: initial, toolResponseMetadata: { widget: initial }, widgetState: { mode: "post", selectedRowIds: initial.selectedRowIds, editRowId: null, confirmText: "POST 1 TRADES" }, callTool, setWidgetState: vi.fn(), notifyIntrinsicHeight: vi.fn() };
     await act(async () => root.render(<ChatGptTransactionDraftWidget />)); await flushEffects();
     await act(async () => { buttonByText("Post selected").click(); await Promise.resolve(); }); await flushEffects();
-    expect(callTool).toHaveBeenCalledTimes(1); expect(callTool).toHaveBeenNthCalledWith(1, initial.tools.previewPosting, { batchId: initial.batch.id, rowIds: ["row-1"], expectedBatchVersion: initial.batch.version });
+    expect(callTool).toHaveBeenCalledTimes(1); expect(callTool).toHaveBeenNthCalledWith(1, initial.tools.previewPosting, { portfolioContextUserId: initial.batch.ownerUserId, batchId: initial.batch.id, rowIds: ["row-1"], expectedBatchVersion: initial.batch.version });
     const review = document.querySelector('[aria-label="Review payments"]');
     expect(review?.textContent).toContain("1,001.1234");
     expect(review?.textContent).toContain("Points contribution");
@@ -423,7 +461,7 @@ describe("ChatGptTransactionDraftWidget", () => {
     window.openai = { toolOutput: initial, toolResponseMetadata: { widget: initial }, widgetState: { mode: "post", selectedRowIds: initial.selectedRowIds, editRowId: null, confirmText: "POST 1 TRADES" }, callTool, setWidgetState: vi.fn(), notifyIntrinsicHeight: vi.fn() };
     await act(async () => root.render(<ChatGptTransactionDraftWidget />)); await flushEffects();
     await act(async () => { buttonByText("Post selected").click(); await Promise.resolve(); }); await flushEffects();
-    expect(callTool).toHaveBeenCalledTimes(1); expect(callTool).toHaveBeenNthCalledWith(1, initial.tools.previewPosting, { batchId: initial.batch.id, rowIds: ["row-1"], expectedBatchVersion: initial.batch.version });
+    expect(callTool).toHaveBeenCalledTimes(1); expect(callTool).toHaveBeenNthCalledWith(1, initial.tools.previewPosting, { portfolioContextUserId: initial.batch.ownerUserId, batchId: initial.batch.id, rowIds: ["row-1"], expectedBatchVersion: initial.batch.version });
     expect(document.body.textContent).toContain("synthetic-event-B"); expect(document.body.textContent).toContain("340"); expect(document.body.textContent).toContain("300");
     const postButton = Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("Confirm") && button.textContent?.toLowerCase().includes("post"));
     expect(postButton).toBeDefined();
