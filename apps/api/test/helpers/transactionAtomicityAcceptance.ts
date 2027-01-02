@@ -1,3 +1,4 @@
+import { setRewardFunding } from "./rewardFunding.js";
 import { draftContext } from "./draftContext.js";
 import { createTransactionDraftBatch, getTransactionDraftPostingPreview, updateTransactionDraftRows, postTransactionDraftRows } from "../../src/services/mcpDrafts.js";
 import { walkPositionHistory } from "../../src/services/snapshotGeneration.js";
@@ -1027,7 +1028,7 @@ export async function verifyPointsPurchase(app: TestApp) {
   const post = (body: object, suffix = "") => app.inject({ method: "POST", url: "/portfolio/transactions" + suffix,
     headers: { "idempotency-key": randomUUID() }, payload: body });
   expect((await post(payload)).statusCode).toBe(403);
-  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+  await setRewardFunding(app.persistence);
   try {
     for (const invalid of [{ ...payload, type: "SELL" }, { ...payload, pointsFunding: { cashAmount: 0 } },
       { ...payload, cashAmount: 0, pointsFunding: undefined }, { ...payload, pointsFunding: { ...pointsFunding, currency: "USD" } },
@@ -1064,7 +1065,7 @@ export async function verifyPointsPurchase(app: TestApp) {
     const history = await app.inject({ method: "GET", url: "/transactions/history" });
     expect(history.json().items.filter((row: {id: string}) => row.id === id)).toMatchObject([{ ...expected, tradeDate: payload.tradeDate }]);
   } finally {
-    vi.unstubAllEnvs();
+    await setRewardFunding(app.persistence, []);
   }
 }
 
@@ -1078,7 +1079,7 @@ export async function verifySplitPurchase(app: TestApp) {
     tradeDate: "2026-01-02", pointsFunding };
   const post = (body: object, suffix = "") => app.inject({ method: "POST", url: "/portfolio/transactions" + suffix,
     headers: { "idempotency-key": randomUUID() }, payload: body });
-  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+  await setRewardFunding(app.persistence);
   try {
     const expected = { funding: "SPLIT", settlementAmount: 0.0125, cashImpactAmount: -0.0125,
       pointsRedemptionAmount: 10, bookedCostAmount: 10.0125, cashSource: "DERIVED", redemptionSource: "BROKER" };
@@ -1126,7 +1127,7 @@ export async function verifySplitPurchase(app: TestApp) {
     const zero = await post({ ...payload, tradeDate: "2026-01-04", commissionAmount: 0 });
     expect(zero.json()).toMatchObject({ funding: "POINTS_ONLY", settlementAmount: 0, cashImpactAmount: 0, cashSource: "DERIVED" });
   } finally {
-    vi.unstubAllEnvs();
+    await setRewardFunding(app.persistence, []);
   }
 }
 
@@ -1143,7 +1144,7 @@ export async function verifyRedemptions(app: TestApp) {
   const first = { id: "first", kind: "INDIVIDUAL", program: "A", count: 3000, amount: 600, source: "BROKER" };
   const next = { id: "next", kind: "INDIVIDUAL", program: "B" };
   const aggregate = { id: "combined", kind: "AGGREGATE", amount: 900, programs: [{ program: "A" }, { program: "B", count: 150 }] };
-  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+  await setRewardFunding(app.persistence);
   try {
     const cases = [
       { lines: [first, next], cash: 100, expected: { pointsRedemptionAmount: 900, cashImpactAmount: -100,
@@ -1180,7 +1181,7 @@ export async function verifyRedemptions(app: TestApp) {
         redemptions: expected.redemptions.map(line => expect.objectContaining(line)) }));
     }
   } finally {
-    vi.unstubAllEnvs();
+    await setRewardFunding(app.persistence, []);
   }
 }
 
@@ -1251,7 +1252,7 @@ export async function verifyFundingAmendment(app: TestApp) {
     expect(facts.cashLedgerEntries.filter(row => row.relatedTradeEventId === transactionId)).toMatchObject([{ amount }]);
   };
   const funding = { currency: "TWD", evidence: "USER_INSTRUCTION", amount: 1001 };
-  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+  await setRewardFunding(app.persistence);
   try {
     const aggregate = { ...funding, amount: undefined, redemptions: [
       { id: "combined", kind: "AGGREGATE", amount: 900, programs: [{ program: "A" }, { program: "B" }] },
@@ -1338,7 +1339,7 @@ export async function verifyFundingAmendment(app: TestApp) {
     expect((await app.inject({ method: "GET", url: "/portfolio/points-contributions" })).json().total).toBe(0);
     expect((await persistence.loadStore(userId)).accounting.facts.tradeEvents).toHaveLength(0);
   } finally {
-    vi.unstubAllEnvs();
+    await setRewardFunding(app.persistence, []);
   }
 }
 
@@ -1349,7 +1350,7 @@ export async function verifyFundedDraft(app: TestApp) {
   const accountId = (await persistence.loadStore(userId)).accounts[0]!.id;
   await persistence.saveAiConnectorPolicySettings({ groupToggles: { write: true } });
   const deps = { app, requestContext: draftContext(app) };
-  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
+  await setRewardFunding(app.persistence);
   try {
     const direct = await app.inject({ method: "POST", url: "/portfolio/transactions/preview",
       payload: { ...transactionPayload({ accountId, ticker }), ...rewardPurchaseFixture() } });
@@ -1391,5 +1392,5 @@ export async function verifyFundedDraft(app: TestApp) {
     expect((await persistence.loadStore(userId)).accounting.facts).toMatchObject({
       tradeEvents: [{ pointsFunding, brokerGrossAmount: 1000 }], cashLedgerEntries: [{ amount: 0 }],
     });
-  } finally { vi.unstubAllEnvs(); }
+  } finally { await setRewardFunding(app.persistence, []); }
 }

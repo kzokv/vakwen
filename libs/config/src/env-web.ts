@@ -11,5 +11,4 @@ export type { WebEnvConfig } from "./env-schema.js";
 export const WebEnv: WebEnvConfig = Object.freeze(webEnvSchema.parse({
   ...process.env,
   // Keep the Next.js build-time public flag aligned with the purchase form.
-  NEXT_PUBLIC_POINTS_PURCHASES: process.env.NEXT_PUBLIC_POINTS_PURCHASES,
 }));

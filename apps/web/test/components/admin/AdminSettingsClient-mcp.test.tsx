@@ -149,6 +149,22 @@ describe("AdminSettingsClient — MCP settings", () => {
     container.remove();
   });
 
+  it("reward funding: enable selected owners → save the reviewed version and report a stale save", async () => {
+    mockParams = new URLSearchParams({ tab: "reward-funding" });
+    const policy = { mode: "off", ownerIds: [], paused: false, version: 2 };
+    mockGetJson.mockResolvedValue(policy);
+    mockPatchJson.mockRejectedValue(Object.assign(new Error("conflict"), { code: "policy_conflict" }));
+    await act(async () => root.render(<AdminSettingsClient initial={buildAppConfigDto()} />));
+    await flushEffects();
+    expect(mockGetJson).toHaveBeenCalledWith("/admin/settings/reward-funding");
+    const choose = container.querySelector<HTMLInputElement>('[value="selected"]')!;
+    await act(async () => choose.click());
+    expect(container.textContent).toContain("No owners selected");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="save-reward-funding"]')!.click());
+    expect(mockPatchJson).toHaveBeenCalledWith("/admin/settings/reward-funding", { ...policy, mode: "selected" });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Reload");
+  });
+
   it("warns admins when every MCP tool group is disabled", async () => {
     mockGetJson.mockResolvedValue(buildPolicy());
 

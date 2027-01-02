@@ -54,7 +54,6 @@ import { CapitalReductionDependentChanges } from "../../features/capital-reducti
 import { getCapitalReductionCopy } from "../../features/capital-reduction/i18n";
 
 interface ChatGptTransactionDraftWidgetProps {
-  pointsEnabled?: boolean;
   fallbackData?: ChatGptTransactionDraftWidgetDto | null;
   locale?: LocaleCode | string;
 }
@@ -253,8 +252,15 @@ function previewAccountLabel(
   return mappedName?.trim() || chatGptTransactionDraftCopy[locale].unassigned;
 }
 
+function widgetFailure(content: unknown, locale: LocaleCode, fallback: string) {
+  if (content && typeof content === "object" && "code" in content &&
+      ["points_disabled", "points_paused", "points_unavailable", "policy_conflict"].includes(String(content.code))) {
+    return tradeCopy(locale).fundingDenied;
+  }
+  return fallback;
+}
+
 export function ChatGptTransactionDraftWidget({
-  pointsEnabled = false,
   fallbackData = null,
   locale = "en",
 }: ChatGptTransactionDraftWidgetProps) {
@@ -326,6 +332,8 @@ export function ChatGptTransactionDraftWidget({
     () => new Map(accountOptions.map((account) => [account.id, account.name])),
     [accountOptions],
   );
+  const pointsEnabled = data?.permissions.canFund === true;
+  const fundingBlocked = !pointsEnabled && readySelectedRows.some(row => row.pointsFunding);
   const draftSelectionKey = JSON.stringify([data?.batch.ownerUserId, data?.batch.id, data?.batch.version, readySelectedRows.map(row => [row.id, row.version]).sort()]);
   const draftSelectionKeyRef = useRef(draftSelectionKey);
   draftSelectionKeyRef.current = draftSelectionKey;
@@ -369,7 +377,7 @@ export function ChatGptTransactionDraftWidget({
     setMessage("");
     try {
       const result = await bridge.callTool(toolName, args);
-      if (result.isError) throw new Error(copy.widgetActionFailed);
+      if (result.isError) throw new Error(widgetFailure(result.structuredContent, resolvedLocale, copy.widgetActionFailed));
       const payload = extractToolPayload(result);
       let nextMessage = successMessage;
       if (payload.widget) {
@@ -443,7 +451,7 @@ export function ChatGptTransactionDraftWidget({
     setBusyAction(data.tools.previewPosting);
     try {
       const result = await bridge.callTool(data.tools.previewPosting, { batchId: data.batch.id, rowIds: readySelectedRows.map(row => row.id), expectedBatchVersion: data.batch.version });
-      if (result.isError) throw new Error(capitalCopy.dependentPreviewUnavailable);
+      if (result.isError) throw new Error(widgetFailure(result.structuredContent, resolvedLocale, capitalCopy.dependentPreviewUnavailable));
       const preview = extractToolPayload(result).draftPostingPreview;
       if (draftSelectionKeyRef.current !== draftSelectionKey) return null;
       if (!preview || !matchesDraftPreview(preview, data.batch, readySelectedRows)) throw new Error(capitalCopy.dependentPreviewUnavailable);
@@ -562,6 +570,7 @@ export function ChatGptTransactionDraftWidget({
             {message}
           </div>
         ) : null}
+        {fundingBlocked && <p role="alert">{tradeCopy(resolvedLocale).fundingDenied}</p>}
         {error ? (
           <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
             {error}
@@ -967,6 +976,7 @@ export function ChatGptTransactionDraftWidget({
                             onClick={() => void postSelectedRows()}
                             disabled={
                               busyAction !== null
+                              || fundingBlocked
                               || !data.permissions.canPost
                               || readySelectedRows.length === 0
                               || (requiresTypedConfirmation && confirmText !== typedPhrase)
@@ -1088,7 +1098,7 @@ export function ChatGptTransactionDraftWidget({
                           </label>
                         </div>
                         <div className="mt-4 flex justify-end">
-                          <Button onClick={() => void saveEdit()} disabled={busyAction !== null}>
+                          <Button onClick={() => void saveEdit()} disabled={busyAction !== null || (!pointsEnabled && !!editDraft.payment.pointsFunding)}>
                             {copy.saveRow}
                           </Button>
                         </div>

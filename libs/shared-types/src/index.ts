@@ -4054,6 +4054,7 @@ export interface ChatGptTransactionDraftWidgetAuditItemDto {
 }
 
 export interface ChatGptTransactionDraftWidgetPermissionsDto {
+  canFund?: boolean;
   canEdit: boolean;
   canArchive: boolean;
   canDelete: boolean;
@@ -5754,4 +5755,16 @@ export interface PointsContributionsDto {
     unallocatedAmount: number;
     programs: Array<{ program: string; amount: number }>;
   }>;
+}
+
+export interface RewardFundingPolicy {
+  mode: "off" | "selected" | "all";
+  ownerIds: string[];
+  paused: boolean;
+  version: number;
+}
+
+export interface RewardFundingAccess {
+  canFund: boolean;
+  canCorrect: boolean;
 }

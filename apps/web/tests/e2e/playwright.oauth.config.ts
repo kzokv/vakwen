@@ -49,8 +49,6 @@ export default createPlaywrightConfig({
     RATE_LIMIT_WINDOW_MS: "1000",
     DEMO_MODE_ENABLED: "true",
     PERSISTENCE_BACKEND: "memory",
-    POINTS_PURCHASE_ACCOUNT_IDS: "acc-1",
-    POINTS_PURCHASE_NEW_WRITES_PAUSED: "false",
     GOOGLE_CLIENT_ID: TestEnv.oauth.clientId,
     GOOGLE_CLIENT_SECRET: TestEnv.oauth.clientSecret,
     GOOGLE_REDIRECT_URI: TestEnv.googleRedirectUri,

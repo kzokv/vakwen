@@ -1,13 +1,25 @@
+import { TestEnv } from "@vakwen/config/test";
 import type { Page } from "@playwright/test";
 import type { TAppPagesFixtures } from "@vakwen/test-e2e/fixtures/appPages";
 
 type PurchaseFixtures = Pick<TAppPagesFixtures, "appShell" | "dashboard" | "settings" | "transactions"> & { page: Page };
+
+export async function configureFunding(page: Page, mode: "off" | "all") {
+  const url = new URL("/admin/settings/reward-funding", TestEnv.apiBaseUrl).href;
+  const current = await page.request.get(url);
+  if (!current.ok()) throw new Error("Failed to load reward policy " + current.status());
+  const response = await page.request.patch(url, {
+    data: { mode, ownerIds: [], paused: false, version: (await current.json()).version },
+  });
+  if (!response.ok()) throw new Error("Failed to set reward policy " + response.status());
+}
 
 function orderNote(ticker: string) {
   return ticker === "8327" ? "Monthly ETF order" : "OAuth order " + ticker;
 }
 
 export async function enterPurchase({ appShell, dashboard, settings, transactions, page }: PurchaseFixtures, ticker = "8327") {
+  await configureFunding(page, "all");
   await settings.arrange.seedInstruments([
     { ticker, name: "Synthetic ETF " + ticker, instrumentType: "ETF", marketCode: "TW", barsBackfillStatus: "pending" },
   ]);

@@ -1,5 +1,5 @@
 import { test } from "@vakwen/test-e2e/fixtures/oauthPages";
-import { amendPurchase, enterPurchase, postAndReload, postWithPoints } from "../rewardPurchase";
+import { configureFunding, amendPurchase, enterPurchase, postAndReload, postWithPoints } from "../rewardPurchase";
 
 test("[OAuth points purchase]: confirm external points → reload full cost and zero cash", async ({
   appShell, dashboard, settings, transactions, page,
@@ -18,3 +18,5 @@ test("[OAuth payment correction]: amend a cash purchase → report only the appr
   await transactions.actions.filterContributions("Confirmed program");
   await transactions.assert.contributionTotal("NT$1,001");
 });
+
+test.afterEach(async ({ page }) => { await configureFunding(page, "off"); });

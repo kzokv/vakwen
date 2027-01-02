@@ -3,7 +3,7 @@
 import type { DraftPurchaseInput } from "@vakwen/shared-types";
 import { DraftPaymentReview, DraftPurchaseFields } from "../transactions/DraftPurchase";
 import { buildDraftPatch, draftPayment, requiresReview, requiresPaymentReview, matchesDraftPreview, draftIssues } from "../../features/ai-inbox/draftPayment";
-import { tradeCopy } from "../../features/portfolio/tradeCopy";
+import { fundingMessage, tradeCopy } from "../../features/portfolio/tradeCopy";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, CheckCircle2, Pencil, RefreshCw, Trash2, XCircle } from "lucide-react";
 import type { LocaleCode, McpTransactionDraftPostingPreviewDto } from "@vakwen/shared-types";
@@ -222,8 +222,9 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
   const canEditDrafts = permissions?.canEditDrafts ?? true;
   const canArchiveDrafts = permissions?.canArchiveDrafts ?? true;
   const canDeleteDrafts = permissions?.canDeleteDrafts ?? true;
-  const canPostDraftRows = permissions?.canWriteTransactions ?? true;
-  const canSelectRows = canEditDrafts || canPostDraftRows;
+  const fundingBlocked = !pointsEnabled && selectedReadyRows.some(row => row.pointsFunding);
+  const canPostDraftRows = (permissions?.canWriteTransactions ?? true) && !fundingBlocked;
+  const canSelectRows = canEditDrafts || (permissions?.canWriteTransactions ?? true);
   const typedPhrase = `POST ${selectedReadyRows.length} TRADES`;
   const requiresTypedConfirm = selectedReadyRows.length >= 6 || selectedGrossTwd >= 1_000_000;
   const draftSelectionKey = JSON.stringify([initialContextId, readContextCookie(), detail?.batch.ownerUserId, detail?.batch.id, detail?.batch.version, selectedReadyRows.map(row => [row.id, row.version]).sort()]);
@@ -254,7 +255,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
       setMessage(success);
       void load("batch" in result ? result.batch.id : null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : copy.actionError);
+      setError(fundingMessage(locale, err instanceof Error && "code" in err ? err.code : null, err instanceof Error ? err.message : copy.actionError));
     } finally {
       setIsMutating(false);
     }
@@ -274,7 +275,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
           setMessage(reviewed.dependentCapitalReductions?.length ? capitalCopy.dependentPreviewReady : tradeCopy(locale).reviewPayments);
           return;
         }
-      } catch (cause) { setError(cause instanceof Error ? cause.message : copy.actionError); return; }
+      } catch (cause) { setError(fundingMessage(locale, cause instanceof Error && "code" in cause ? cause.code : null, cause instanceof Error ? cause.message : copy.actionError)); return; }
       finally { setIsMutating(false); }
     }
     const acceptedPreview = reviewed;
@@ -340,6 +341,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
       </Card>
 
       {message ? <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{message}</div> : null}
+      {fundingBlocked && <p role="alert">{tradeCopy(locale).fundingDenied}</p>}
       {error ? <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div> : null}
 
       <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
@@ -700,7 +702,7 @@ export function AiInboxPanel({ initialBatchId, initialContextId, locale, permiss
                   </div>
                   <div className="mt-4 flex justify-end">
                     <Button
-                      disabled={isMutating || !canEditDrafts}
+                      disabled={isMutating || !canEditDrafts || (!pointsEnabled && !!editDraft.payment.pointsFunding)}
                       onClick={() => {
                         const patch = buildDraftPatch(editDraft, activeEditRow);
                         if (!patch) { setError(tradeCopy(locale).invalidAmounts); return; }

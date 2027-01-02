@@ -1,3 +1,4 @@
+import { rewardFundingSchema } from "../services/rewardFunding.js";
 import { isoDateTimeSchema } from "../validation/isoDateTime.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
@@ -10026,6 +10027,36 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
   });
 
   // ── Admin settings (KZO-142) ───────────────────────────────────────────────
+
+  app.get("/settings/reward-funding", async (req, reply) => {
+    requireAdminRole(req);
+    reply.header("Cache-Control", "private, no-store");
+    const policy = await app.persistence.getRewardFundingPolicy();
+    if (!policy.ownerIds.length) return policy;
+    const owners = [];
+    for (const userId of policy.ownerIds) {
+      const owner = await app.persistence.getAuthUserById(userId);
+      if (owner && !owner.deletedAt) owners.push({ userId, displayName: owner.displayName, email: owner.email });
+    }
+    return { ...policy, owners };
+  });
+
+  app.patch("/settings/reward-funding", async (req) => {
+    requireAdminRole(req);
+    const { sessionUserId, ipAddress } = resolveAdminContext(req, app);
+    const policy = rewardFundingSchema.parse(req.body);
+    // A retired identity in an existing audience must never prevent a pause or removal.
+    const previous = await app.persistence.getRewardFundingPolicy();
+    const existing = new Set(previous.ownerIds);
+    for (const id of policy.ownerIds) {
+      if (policy.paused && existing.has(id)) continue;
+      const owner = await app.persistence.getAuthUserById(id);
+      if (!owner || owner.deletedAt || owner.deactivatedAt || owner.isDemo) {
+        throw routeError(400, "invalid_reward_owner", "Select active portfolio owners");
+      }
+    }
+    return app.persistence.saveRewardFundingPolicy({ policy, actorUserId: sessionUserId, ipAddress });
+  });
 
   app.get("/settings", async (req): Promise<AppConfigDto> => {
     requireAdminRole(req);

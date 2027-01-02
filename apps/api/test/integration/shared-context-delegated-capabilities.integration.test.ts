@@ -1,3 +1,4 @@
+import { setRewardFunding } from "../helpers/rewardFunding.js";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
@@ -488,6 +489,27 @@ describe("shared-context delegated capabilities", () => {
         routeKey: "GET /portfolio/transactions/sell-availability",
       },
     });
+  });
+
+  it("[shared rewards]: selecting the delegate grants nothing on the owner portfolio → owner access and a write grant are both required", async () => {
+    const { viewerUserId, shareId } = await createViewerShare(["portfolio:mcp_read", "transaction:write"]);
+    const headers = { "x-user-id": viewerUserId, "x-user-role": "viewer", "x-context-user-id": "user-1" };
+    const access = async () => (await app.inject({ headers, url: "/portfolio/reward-funding" })).json();
+    const buy = () => app.inject({ method: "POST", url: "/portfolio/transactions",
+      headers: { ...headers, "idempotency-key": "delegated-reward" },
+      payload: { accountId: "acc-1", ticker: "2330", marketCode: "TW", quantity: 1, unitPrice: 100,
+        priceCurrency: "TWD", tradeDate: "2026-01-02", type: "BUY",
+        pointsFunding: { currency: "TWD", evidence: "USER_INSTRUCTION", cashAmount: 0 } } });
+    await setRewardFunding(app.persistence, [viewerUserId]);
+    expect(await access()).toEqual({ canFund: false, canCorrect: false });
+    expect((await buy()).statusCode).toBe(403);
+    await setRewardFunding(app.persistence);
+    expect(await access()).toEqual({ canFund: true, canCorrect: true });
+    await app.persistence.setShareCapabilities({ shareId, capabilities: ["portfolio:mcp_read"], grantedByUserId: "user-1" });
+    expect((await buy()).statusCode).toBe(403);
+    await app.persistence.setShareCapabilities({ shareId, capabilities: ["portfolio:mcp_read", "transaction:write"], grantedByUserId: "user-1" });
+    expect((await buy()).statusCode).toBe(200);
+    expect((await app.persistence.loadStore("user-1")).accounting.facts.tradeEvents).toHaveLength(1);
   });
 
   it("[shared transaction mutation]: delegated actor can open its preview and run deep links", async () => {

@@ -85,7 +85,7 @@ describe("AiInboxPanel", () => {
       capitalReductionDependencyDigest: "d".repeat(64) };
     vi.mocked(fetchDraftPostingPreview).mockResolvedValueOnce(preview).mockResolvedValueOnce({ ...preview,
       rows: [{ ...preview.rows[0]!, pointsFunding, netCashImpactAmount: 0, bookedCostAmount: 812010, pointsRedemptionAmount: 812010 }] });
-    await act(async () => root.render(<AiInboxPanel locale="en" />));
+    await act(async () => root.render(<AiInboxPanel pointsEnabled locale="en" />));
     await flushEffects();
     await act(async () => { container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
     const click = async (label: string) => {
@@ -106,7 +106,7 @@ describe("AiInboxPanel", () => {
     const widget = buildMockTransactionDraftWidgetData();
     const row = { ...widget.rows[0], pointsFunding: { currency: "TWD", cashAmount: 0 } };
     mockFetchDraftBatch.mockResolvedValue({ ...widget, rows: [row] });
-    await act(async () => root.render(<AiInboxPanel locale="zh-TW" />));
+    await act(async () => root.render(<AiInboxPanel pointsEnabled locale="zh-TW" />));
     await flushEffects();
     const click = async (label: string) => {
       const button = Array.from(container.querySelectorAll("button")).find(entry => entry.textContent?.includes(label));

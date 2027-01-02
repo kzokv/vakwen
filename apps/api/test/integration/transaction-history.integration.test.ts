@@ -1,3 +1,4 @@
+import { setRewardFunding } from "../helpers/rewardFunding.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { replayPositionHistory } from "../../src/services/replayPositionHistory.js";
 import { buildApp } from "../../src/app.js";
@@ -11,12 +12,11 @@ describe("transaction history route", () => {
   });
 
   afterEach(async () => {
-    vi.unstubAllEnvs();
     if (app) await app.close();
   });
 
   it.each(["missing", "duplicate"])("points purchase: %s settlement → reject replay before replacing facts", async fault => {
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    await setRewardFunding(app.persistence);
     const buy = await app.inject({ method: "POST", url: "/portfolio/transactions", headers: { "idempotency-key": fault },
       payload: { ...transactionPayload(), pointsFunding: { evidence: "USER_INSTRUCTION", currency: "TWD", cashAmount: 0 } } });
     expect(buy.statusCode).toBe(200);
@@ -37,7 +37,7 @@ describe("transaction history route", () => {
   });
 
   it("points purchase: sale after 3,000 points → retain contribution and realize only the gain", async () => {
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", "acc-1");
+    await setRewardFunding(app.persistence);
     const post = (payload: object, key: string) => app.inject({ method: "POST", url: "/portfolio/transactions",
       headers: { "idempotency-key": key }, payload });
     const trade = transactionPayload({ commissionAmount: 0, taxAmount: 0 });

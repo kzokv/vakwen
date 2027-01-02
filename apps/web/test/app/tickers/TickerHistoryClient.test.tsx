@@ -1008,7 +1008,7 @@ describe("TickerHistoryClient", () => {
   });
 
   it("ticker purchase: confirm external points → retain the funding controls", async () => {
-    vi.stubEnv("NEXT_PUBLIC_POINTS_PURCHASES", "true");
+    funding.mockReturnValue({ canFund: true, canCorrect: true });
     try {
       vi.mocked(fetchTickerDetailsHydration).mockImplementation(async input => input.primaryDetails);
       const accounts = [testAccount("acc-twd", "TWD Brokerage", "TWD")];
@@ -1589,10 +1589,6 @@ describe("TickerHistoryClient", () => {
   });
 });
 
-vi.mock("@vakwen/config/web", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@vakwen/config/web")>();
-  return { ...original, WebEnv: {
-    ...original.WebEnv,
-    get NEXT_PUBLIC_POINTS_PURCHASES() { return process.env.NEXT_PUBLIC_POINTS_PURCHASES ?? "false"; },
-  } };
-});
+const funding = vi.hoisted(() => vi.fn(() => ({ canFund: false, canCorrect: false })));
+vi.mock("../../../features/portfolio/hooks/useRewardFunding", () => ({ useRewardFunding: funding }));
+afterEach(() => funding.mockReset());

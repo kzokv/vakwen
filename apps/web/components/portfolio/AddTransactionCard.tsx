@@ -1,6 +1,7 @@
 "use client";
 
-import { WebEnv } from "@vakwen/config/web";
+import type { RewardFundingAccess } from "@vakwen/shared-types";
+import { useRewardFunding } from "../../features/portfolio/hooks/useRewardFunding";
 import type { CapitalReductionTradePreviewDto } from "@vakwen/shared-types";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -56,6 +57,7 @@ export interface TransactionAccountOption {
 }
 
 interface AddTransactionCardProps {
+  fundingAccess?: RewardFundingAccess;
   capitalReductionPreview?: CapitalReductionTradePreviewDto | null;
   value: TransactionInput;
   accountOptions: TransactionAccountOption[];
@@ -177,6 +179,7 @@ function chipLabel(dict: AppDictionary, chip: MarketCode): string {
 }
 
 export function AddTransactionCard({
+  fundingAccess,
   value,
   accountOptions,
   availableMarkets,
@@ -200,6 +203,7 @@ export function AddTransactionCard({
 }: AddTransactionCardProps) {
   const accountSelectId = useId();
   const pointsHelpId = useId();
+  const { canFund } = useRewardFunding(fundingAccess);
   const constrainedMarkets = useMemo(() => {
     if (!availableMarkets) {
       return [...MARKET_CHIPS];
@@ -400,6 +404,7 @@ export function AddTransactionCard({
     : null;
 
   const submitDisabled =
+    (!!points && !canFund) ||
     ((points || value.brokerGrossAmount !== undefined) && effectiveCommissionAmount === null) ||
     pending ||
     !value.accountId ||
@@ -752,7 +757,7 @@ export function AddTransactionCard({
         </label>
       )}
 
-      {value.type === "BUY" && WebEnv.NEXT_PUBLIC_POINTS_PURCHASES === "true" && (
+      {value.type === "BUY" && (canFund || !!points) && (
         <fieldset className="mt-4 space-y-3 text-sm">
           <label className="flex items-center gap-2">
             <input type="checkbox" data-testid="points-only" aria-describedby={pointsHelpId} checked={!!points}
@@ -760,6 +765,7 @@ export function AddTransactionCard({
                 ? { evidence: "USER_INSTRUCTION", currency: value.priceCurrency, redemptions: [newRedemption()] } : undefined)} />
             {copy.usePoints}
           </label>
+          {!canFund && <p role="alert">{copy.fundingDenied}</p>}
           <p id={pointsHelpId}>{copy.pointsHelp}</p>
           {points && <>
             <RedemptionFields points={points} locale={locale} onChange={next => setField("pointsFunding", next)} />

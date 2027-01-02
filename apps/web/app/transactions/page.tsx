@@ -1,4 +1,3 @@
-import { WebEnv } from "@vakwen/config/web";
 import { Suspense } from "react";
 import type { UserSettings } from "@vakwen/shared-types";
 import { DashboardLoading } from "../../components/dashboard/DashboardLoading";
@@ -47,7 +46,6 @@ export default async function TransactionsPage({ searchParams }: TransactionsPag
         initialSidebarOpen={sidebarOpen}
       >
         <TransactionsClient
-          fundingAmendmentsEnabled={WebEnv.NEXT_PUBLIC_POINTS_PURCHASES === "true"}
           initialTab={tab}
           initialBatchId={batchId}
           initialContextId={contextId}

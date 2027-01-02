@@ -1,23 +1,16 @@
 import { describe, it, expect } from "vitest";
 import { envSchema, rootLocalSchema, webEnvSchema } from "../src/env-schema.js";
 
-it("points rollout: validate pause separately from account access → reject ambiguous switches", () => {
-  expect(envSchema.parse({})).toMatchObject({ POINTS_PURCHASE_ACCOUNT_IDS: "", POINTS_PURCHASE_NEW_WRITES_PAUSED: false });
-  expect(envSchema.parse({ POINTS_PURCHASE_NEW_WRITES_PAUSED: "true" }).POINTS_PURCHASE_NEW_WRITES_PAUSED).toBe(true);
-  expect(envSchema.safeParse({ POINTS_PURCHASE_NEW_WRITES_PAUSED: "pause" }).success).toBe(false);
-});
-
 // Group A: webEnvSchema behavioral tests (QA-owned)
 describe("webEnvSchema", () => {
-  it("has exactly 8 shape keys", () => {
+  it("has exactly 7 shape keys", () => {
     const keys = Object.keys(webEnvSchema.shape);
-    expect(keys).toHaveLength(8);
+    expect(keys).toHaveLength(7);
     expect(keys.sort()).toEqual([
       "COOKIE_DOMAIN",
       "DEMO_MODE_ENABLED",
       "NEXT_PUBLIC_API_BASE_URL",
       "NEXT_PUBLIC_AUTH_MODE",
-      "NEXT_PUBLIC_POINTS_PURCHASES",
       "SERVER_API_BASE_URL",
       "SESSION_COOKIE_NAME",
       "SESSION_SECRET",
@@ -27,11 +20,6 @@ describe("webEnvSchema", () => {
   it("defaults NEXT_PUBLIC_AUTH_MODE to dev_bypass", () => {
     const result = webEnvSchema.parse({});
     expect(result.NEXT_PUBLIC_AUTH_MODE).toBe("dev_bypass");
-  });
-
-  it("purchase rollout: require explicit opt-in → default to disabled", () => {
-    expect(webEnvSchema.parse({}).NEXT_PUBLIC_POINTS_PURCHASES).toBe("false");
-    expect(webEnvSchema.parse({ NEXT_PUBLIC_POINTS_PURCHASES: "true" }).NEXT_PUBLIC_POINTS_PURCHASES).toBe("true");
   });
 
   it("defaults NEXT_PUBLIC_API_BASE_URL to http://localhost:4000", () => {

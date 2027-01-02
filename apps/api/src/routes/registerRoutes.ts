@@ -187,7 +187,8 @@ import { generateCurrencyWalletSnapshots } from "../services/currencyWalletSnaps
 import { ReadPathTiming } from "../services/readPathTiming.js";
 import { pointsContributions } from "../services/pointsContributions.js";
 import { draftPurchaseInput } from "../services/draftPurchase.js";
-import { contributionFilterFields, checkPointsAccess, currencyCodeSchema, draftPurchaseFields, fundingAmendmentSchema, purchaseAmountsSchema } from "../validation/purchase.js";
+import { checkPointsAccess, rewardFundingAccess } from "../services/rewardFunding.js";
+import { contributionFilterFields, currencyCodeSchema, draftPurchaseFields, fundingAmendmentSchema, purchaseAmountsSchema } from "../validation/purchase.js";
 import { bookedChargeFieldSchema, isValidBookedCharge } from "../validation/bookedCharge.js";
 import {
   createFxTransfer,
@@ -1225,6 +1226,8 @@ const ADMIN_ROUTE_KEYS = new Set([
   "GET /admin/audit-log",
   "GET /admin/settings",
   "PATCH /admin/settings",
+  "GET /admin/settings/reward-funding",
+  "PATCH /admin/settings/reward-funding",
   "GET /admin/mcp/settings",
   "POST /admin/mcp/fresh-auth",
   "PATCH /admin/mcp/settings",
@@ -5516,15 +5519,19 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
+  app.get("/portfolio/reward-funding", async (req, reply) => {
+    const { contextUserId } = resolveUserId(req, app.oauthConfig?.sessionSecret);
+    reply.header("Cache-Control", "private, no-store");
+    return rewardFundingAccess(app.persistence, contextUserId);
+  });
+
   app.post("/portfolio/transactions/preview", async (req) => {
     const input = transactionSchema.parse(req.body);
-    checkPointsAccess(input);
     return previewCapitalReductionTrades(app.persistence, capitalReductionRequestContext(app, req, true), "TRANSACTION", [input]);
   });
 
   app.post("/portfolio/transactions", async (req) => {
     const body = transactionSchema.parse(req.body);
-    checkPointsAccess(body);
     const proof = capitalReductionTradeProofSchema.parse(req.body);
     const idempotencyKey = req.headers["idempotency-key"];
     if (!idempotencyKey || Array.isArray(idempotencyKey)) throw routeError(400, "idempotency_key_required", "idempotency-key header required");
@@ -5602,7 +5609,7 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
     }).refine(validPurchaseAmounts, "Invalid purchase amounts").parse(req.body);
 
     const { contextUserId } = resolveUserId(req, app.oauthConfig?.sessionSecret);
-    checkPointsAccess(body);
+    if (body.pointsFunding) await checkPointsAccess(app.persistence, contextUserId);
     const feeContext = await app.persistence.loadTransactionFeeContext(contextUserId, body.accountId, body.ticker);
     if (!feeContext) {
       throw routeError(404, "account_not_found", "Account not found");
@@ -9039,12 +9046,14 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
         };
       });
 
+    if (proposals.some(row => "pointsFunding" in row && row.pointsFunding)) {
+      await checkPointsAccess(app.persistence, resolveUserId(req, app.oauthConfig?.sessionSecret).contextUserId);
+    }
     return { proposals };
   });
 
   app.post("/ai/transactions/preview", async (req) => {
     const body = legacyAiTransactionSchema.parse(req.body);
-    for (const proposal of body.proposals) checkPointsAccess({ ...proposal, accountId: body.accountId });
     const context = capitalReductionRequestContext(app, req, true);
     await context.authorize();
     const accountContext = await app.persistence.loadTradeAccountContext(context.ownerUserId);
@@ -9055,7 +9064,6 @@ export async function registerRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/ai/transactions/confirm", async (req) => {
     const body = legacyAiTransactionSchema.parse(req.body);
-    for (const proposal of body.proposals) checkPointsAccess({ ...proposal, accountId: body.accountId });
     const proof = capitalReductionTradeProofSchema.parse(req.body);
     const context = capitalReductionRequestContext(app, req, true);
     const committed = await app.persistence.withTransactionWriteLock(context.ownerUserId, async writer => {

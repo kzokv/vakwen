@@ -1,3 +1,4 @@
+import { checkPointsAccess } from "./rewardFunding.js";
 import { groupDraftPayments } from "./draftPurchase.js";
 import { transactionHistoryAmounts } from "./transactionHistoryItem.js";
 import { assertPointsSettlements } from "./pointsSettlement.js";
@@ -106,6 +107,7 @@ async function simulate(store: Store, trades: readonly BookedTradeEvent[], opera
 export async function previewCapitalReductionTrades(persistence: Persistence, context: CapitalReductionContext, kind: Kind, inputs: readonly TradeInput[]): Promise<CapitalReductionTradePreviewDto> {
   return persistence.withTransactionWriteLock(context.ownerUserId, async writer => {
     const accessDigest = await context.authorize(writer);
+    if (inputs.some(input => input.pointsFunding)) await checkPointsAccess(writer, context.ownerUserId);
     const store = structuredClone(await writer.loadStore(context.ownerUserId, { marketDataTickers: inputs.map(input => input.ticker) }));
     const affectedAccountIds = [...new Set(inputs.map(t => t.accountId))].sort();
     const replayInput = tradePreviewReplayInput(store);
@@ -155,6 +157,7 @@ export async function previewCapitalReductionTrades(persistence: Persistence, co
 /** Caller holds the owner lock. Source, derived effects and consumed result publish once. */
 export async function commitCapitalReductionTrades(writer: TransactionWriteContext, context: CapitalReductionContext, kind: Kind, inputs: readonly TradeInput[], proof: CapitalReductionTradeProof, retryOnly = false): Promise<CapitalReductionTradeCommitResult> {
   const accessDigest = await context.authorize(writer);
+  if (inputs.some(input => input.pointsFunding)) await checkPointsAccess(writer, context.ownerUserId);
   const store = structuredClone(await writer.loadStore(context.ownerUserId, { marketDataTickers: inputs.map(input => input.ticker) }));
   const supplied = Object.values(proof).some(value => value !== undefined);
   if (!supplied && kind === "AI_BATCH" && inputs.some(input => input.pointsFunding || input.brokerGrossAmount != null)) {

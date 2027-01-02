@@ -1,7 +1,8 @@
+import { setRewardFunding } from "../helpers/rewardFunding.js";
 import { rewardPurchaseFixture } from "../helpers/fixtures.js";
 import { Buffer } from "node:buffer";
 import type { AiConnectorScope } from "@vakwen/shared-types";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../../src/app.js";
 import { listMcpToolDefinitions } from "../../src/mcp/tools.js";
 import { createAiConnectorConnection } from "../../src/services/mcpConnectorLifecycle.js";
@@ -130,7 +131,6 @@ describe("mcp name-first delegation", () => {
   });
 
   afterEach(async () => {
-    vi.unstubAllEnvs();
     await app.close();
   });
 
@@ -993,7 +993,7 @@ describe("mcp name-first delegation", () => {
     expect(delegated).toBeDefined();
     const portfolio = { label: delegated!.label, ...(delegated!.email ? { email: delegated!.email } : {}) };
 
-    vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", account.id);
+    await setRewardFunding(app.persistence);
     const payment = funded ? rewardPurchaseFixture() : {};
     const candidates = [
       {
@@ -1015,6 +1015,14 @@ describe("mcp name-first delegation", () => {
       },
     ];
 
+    if (funded) {
+      await setRewardFunding(app.persistence, [sharedUserId]);
+      const denied = await callMcpTool(headers, sessionId, "preflight_transaction_draft_candidates_by_name", {
+        portfolio, sourceLabel: "name-first preview import", candidates,
+      });
+      expect(denied.body).toContain("disabled for this portfolio");
+      await setRewardFunding(app.persistence);
+    }
     const preflight = await callMcpTool(headers, sessionId, "preflight_transaction_draft_candidates_by_name", {
       portfolio,
       sourceLabel: "name-first preview import",

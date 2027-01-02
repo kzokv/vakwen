@@ -25,7 +25,8 @@ export function DraftPurchaseFields({ value, currency, locale, onChange, pointsE
       <input type="checkbox" checked={!!points} onChange={event => change(event.target.checked ? { currency } : null)} />
       {copy.usePoints}
     </label>}
-    {points && <>
+    {points && !pointsEnabled && <p role="alert">{copy.fundingDenied}</p>}
+    {points && pointsEnabled && <>
       <label>{copy.evidence}
         <select className={fieldClassName} aria-label={copy.evidence} value={evidence ?? ""} onChange={event => {
           const source = event.target.value;

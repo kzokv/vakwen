@@ -1,3 +1,4 @@
+import { preparePolicyChange, checkFundingAmendments, type PolicyChange, rewardFundingSchema } from "../services/rewardFunding.js";
 import { assertPointsSettlements } from "../services/pointsSettlement.js";
 import { capitalReductionDigest, snapshotReplacementMatches, completeSnapshotReplacement, assertCapitalReductionMetadataOnly, invalidateCapitalReductionGenerations, capitalReductionGenerationMatches, completeCapitalReductionGeneration, mergeCapitalReductionFacts } from "../services/capitalReductionReplay.js";
 import { normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp, assertExecutableAccountingTimestamp } from "../services/accountingTimestamp.js";
@@ -1929,6 +1930,33 @@ export class PostgresPersistence implements Persistence {
     }
   }
 
+  private async readRewardPolicy(client: Pool | PoolClient, lock: "" | "FOR SHARE" | "FOR UPDATE") {
+    const { rows } = await client.query(`SELECT policy FROM reward_funding_policy WHERE singleton ${lock}`);
+    return rewardFundingSchema.parse(rows[0]?.policy);
+  }
+
+  getRewardFundingPolicy() {
+    return this.readRewardPolicy(this.pool, "");
+  }
+
+  async saveRewardFundingPolicy(input: PolicyChange) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const before = await this.readRewardPolicy(client, "FOR UPDATE");
+      const { audit, after } = preparePolicyChange(before, input);
+      await client.query("UPDATE reward_funding_policy SET policy = $1 WHERE singleton", [after]);
+      await this.appendAuditLogTx(client, audit);
+      await client.query("COMMIT");
+      return after;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   private transactionAuthorizationReader(client: PoolClient): TransactionAuthorizationReader {
     return {
       getAuthUserById: userId => this.getAuthUserByIdWithClient(client, userId),
@@ -1937,6 +1965,7 @@ export class PostgresPersistence implements Persistence {
       listInboundSharesForGrantee: actor => this.listInboundSharesForGranteeWithClient(client, actor),
       getShareCapabilities: shareId => this.getShareCapabilitiesWithClient(client, shareId),
       getAiConnectorConnection: id => this.getAiConnectorConnectionTx(client, id),
+      getRewardFundingPolicy: () => this.readRewardPolicy(client, "FOR SHARE"),
       getAiConnectorPolicySettings: () => this.getAiConnectorPolicySettingsWithClient(client),
     };
   }
@@ -10562,6 +10591,7 @@ export class PostgresPersistence implements Persistence {
     try {
       await client.query("BEGIN");
       await client.query("SELECT pg_advisory_xact_lock(hashtext('transaction_write:' || $1::text))",[input.userId]);
+      await checkFundingAmendments(this.transactionAuthorizationReader(client), input.preview);
       if (input.options.expectedAccountRevision) {
         const revisionResult = await client.query<{ accounting_revision: string }>(
           `SELECT accounting_revision::text AS accounting_revision

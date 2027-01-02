@@ -20,8 +20,6 @@ const envBool = z
 export const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   AUTH_MODE: z.enum(["oauth", "dev_bypass"]).default("dev_bypass"),
-  POINTS_PURCHASE_ACCOUNT_IDS: z.string().default(""),
-  POINTS_PURCHASE_NEW_WRITES_PAUSED: envBool,
   MCP_SESSION_IDLE_MINUTES: z.coerce.number().int().positive().max(525600).default(30),
   MCP_SESSION_MAX: z.coerce.number().int().positive().max(100000).default(128),
   // Freeze new consent/code exchanges during cutover; existing access and refresh remain available.
@@ -269,7 +267,6 @@ export const webEnvSchema = envSchema
   .extend({
     NEXT_PUBLIC_AUTH_MODE: z.enum(["oauth", "dev_bypass"]).default("dev_bypass"),
     NEXT_PUBLIC_API_BASE_URL: z.string().default("http://localhost:4000"),
-    NEXT_PUBLIC_POINTS_PURCHASES: z.enum(["true", "false"]).default("false"),
     /** Server-side API base URL. In Docker, route handlers fetch via container network
      *  (e.g. http://vakwen-local-api:4000) instead of the host-published port. */
     SERVER_API_BASE_URL: z.string().url().optional(),

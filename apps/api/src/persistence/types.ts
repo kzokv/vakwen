@@ -369,7 +369,7 @@ export interface SnapshotReplacementCommit {
 /** Authorization reads available on the already-held transaction client. */
 export type TransactionAuthorizationReader = Pick<Persistence,
   "getAuthUserById" | "validateActiveShare" | "listSharesForOwner" | "listInboundSharesForGrantee" | "getShareCapabilities" |
-  "getAiConnectorConnection" | "getAiConnectorPolicySettings">;
+  "getAiConnectorConnection" | "getAiConnectorPolicySettings" | "getRewardFundingPolicy">;
 
 /** Limit market reference reads while retaining the complete owner accounting state. */
 export type TransactionStoreLoadOptions =
@@ -2943,6 +2943,8 @@ export interface Persistence {
   ): Promise<ResolveOrCreateUserResult>;
   /** @internal — used by resolveOrCreateUser and dev_bypass loadStore. Not for direct use from routes. */
   ensureDefaultPortfolioData(userId: string): Promise<void>;
+  getRewardFundingPolicy(): Promise<import("@vakwen/shared-types").RewardFundingPolicy>;
+  saveRewardFundingPolicy(input: import("../services/rewardFunding.js").PolicyChange): Promise<import("@vakwen/shared-types").RewardFundingPolicy>;
   getAuthUserById(userId: string): Promise<AuthUserRecord | null>;
   getAuthUserByEmail(email: string): Promise<AuthUserRecord | null>;
   ensureDevBypassUser(): Promise<void>;

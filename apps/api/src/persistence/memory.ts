@@ -1,3 +1,4 @@
+import { preparePolicyChange, checkFundingAmendments, type PolicyChange } from "../services/rewardFunding.js";
 import { assertPointsSettlements } from "../services/pointsSettlement.js";
 import { compareAccountingTimestamps, normalizeExecutableAccountingTimestamp } from "../services/accountingTimestamp.js";
 import { isDeepStrictEqual } from "node:util";
@@ -1223,6 +1224,7 @@ export class MemoryPersistence implements Persistence {
         },
         getShareCapabilities: shareId => authority.getShareCapabilities(shareId),
         getAiConnectorConnection: id => authority.getAiConnectorConnection(id),
+        getRewardFundingPolicy: () => authority.getRewardFundingPolicy(),
         getAiConnectorPolicySettings: () => authority.getAiConnectorPolicySettings(),
         getAccountMarketDividendSettings:(userId,accountId,marketCode)=>{
           if(userId!==ownerUserId) throw new Error("transaction writer owner mismatch");
@@ -1373,6 +1375,12 @@ export class MemoryPersistence implements Persistence {
       shadow.holdingSnapshots.push(...structuredClone(beforeHoldings));
       shadow.currencyWalletSnapshots.push(...structuredClone(beforeWallets));
       const writer=shadow.transactionWriter(ownerUserId,this);
+      let fundingVersion: number | undefined;
+      writer.getRewardFundingPolicy = async () => {
+        const policy = await this.getRewardFundingPolicy();
+        fundingVersion ??= policy.version;
+        return policy;
+      };
       const result=await execute(shadow,writer);
       const finalStore=structuredClone(await shadow.loadStoreMutable(ownerUserId));
       if (!this.accountingReplaySimulation) assertPointsSettlements(ownerUserId, finalStore.accounting);
@@ -1384,6 +1392,9 @@ export class MemoryPersistence implements Persistence {
       const publishMaps=preparations.map(prepare=>prepare());
       if(!isDeepStrictEqual(this.holdingSnapshots.filter(row=>row.userId===ownerUserId),beforeHoldings) || !isDeepStrictEqual(this.currencyWalletSnapshots.filter(row=>row.userId===ownerUserId),beforeWallets)) throw routeError(409,"transaction_write_conflict","Snapshot metadata changed during the transaction");
       const holdings=structuredClone(shadow.holdingSnapshots),wallets=structuredClone(shadow.currencyWalletSnapshots),audits=structuredClone(shadow.auditLog);
+      if (fundingVersion !== undefined && fundingVersion !== this.rewardPolicy.version) {
+        throw routeError(409, "policy_conflict", "Reward funding changed. Review again.");
+      }
       // No await or externally observable partial state exists in this publication section.
       this.stores.set(ownerUserId,finalStore);
       for(const publish of publishMaps) publish();
@@ -2017,6 +2028,24 @@ export class MemoryPersistence implements Persistence {
       .filter((record) => record.userId === userId)
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
       .map((record) => ({ ...record, status: this.connectorStatus(record), capabilities: [...record.capabilities], scopes: [...record.scopes], toolToggles: { ...record.toolToggles } }));
+  }
+
+  private rewardPolicy: PolicyChange["policy"] = { mode: "off", ownerIds: [], paused: false, version: 0 };
+  private policySave = Promise.resolve();
+
+  async getRewardFundingPolicy() {
+    return structuredClone(this.rewardPolicy);
+  }
+
+  saveRewardFundingPolicy(input: PolicyChange) {
+    const saving = this.policySave.then(async () => {
+      const { audit, after } = preparePolicyChange(this.rewardPolicy, input);
+      await this.appendAuditLog(audit);
+      this.rewardPolicy = after;
+      return structuredClone(after);
+    });
+    this.policySave = saving.then(() => undefined, () => undefined);
+    return saving;
   }
 
   async getAiConnectorPolicySettings(): Promise<AiConnectorPolicySettingsRecord> {
@@ -3611,7 +3640,10 @@ export class MemoryPersistence implements Persistence {
     };
   }): Promise<void> {
     const captured=structuredClone({input});
-    return this.withOwnerTransaction(input.userId,shadow=>shadow.commitPostedTransactionMutationInternal(captured.input));
+    return this.withOwnerTransaction(input.userId, async (shadow, writer) => {
+      await checkFundingAmendments(writer, captured.input.preview);
+      return shadow.commitPostedTransactionMutationInternal(captured.input);
+    });
   }
 
   private async commitPostedTransactionMutationInternal(input: {

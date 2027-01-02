@@ -3,7 +3,7 @@ import { calculateBuyFees, resolvePurchaseAmounts, resolvePurchaseGross, roundTo
 import type { DraftPurchaseInput, McpTransactionDraftPostingPreviewGroupDto, McpTransactionDraftPostingPreviewRowDto } from "@vakwen/shared-types";
 import type { AiTransactionDraftRowRecord } from "../persistence/types.js";
 import { routeError } from "../lib/routeError.js";
-import { checkPointsAccess, draftPurchaseFields, purchaseAmountsSchema } from "../validation/purchase.js";
+import { draftPurchaseFields, purchaseAmountsSchema } from "../validation/purchase.js";
 
 const payloadKey = "__vakwenPurchase";
 const payloadSchema = z.strictObject({ version: z.literal(1), ...draftPurchaseFields });
@@ -26,9 +26,8 @@ export function draftPurchaseInput(row: Pick<AiTransactionDraftRowRecord, "norma
   return { brokerGrossAmount, pointsFunding };
 }
 
-export function confirmedDraftPurchase(input: DraftPurchaseInput, accountId: string) {
+export function confirmedDraftPurchase(input: DraftPurchaseInput) {
   const { brokerGrossAmount, pointsFunding } = input;
-  checkPointsAccess({ accountId, pointsFunding });
   const parsed = purchaseAmountsSchema.pointsFunding.safeParse(pointsFunding ?? undefined);
   if (!parsed.success) throw routeError(400, "invalid_draft_payment", "Confirm the source and settlement currency for reward points");
   return { brokerGrossAmount: brokerGrossAmount ?? undefined, pointsFunding: parsed.data };
@@ -36,8 +35,8 @@ export function confirmedDraftPurchase(input: DraftPurchaseInput, accountId: str
 
 export function reviewDraftPurchase(input: DraftPurchaseInput & {
   quantity: number; unitPrice: number; commissionAmount?: number | null; taxAmount?: number | null;
-}, accountId: string, priceCurrency: string, profile: FeeProfile) {
-  const purchase = confirmedDraftPurchase(input, accountId);
+}, priceCurrency: string, profile: FeeProfile) {
+  const purchase = confirmedDraftPurchase(input);
   const price = { quantity: input.quantity, unitPrice: input.unitPrice, ...purchase };
   const gross = resolvePurchaseGross(price);
   const fees = calculateBuyFees(profile, gross.effectiveGrossAmount, priceCurrency);

@@ -158,6 +158,15 @@ test.describe("MCP name-first delegation", () => {
       data: { groupToggles: { read: true, drafts: true, write: true } },
     });
     await sharesApi.assert.statusIs(settingsResponse, 200);
+    const policyUrl = new URL("/admin/settings/reward-funding", TestEnv.apiBaseUrl).href;
+    const adminHeaders = { cookie: owner.cookieHeader };
+    const currentPolicy = await request.get(policyUrl, { headers: adminHeaders });
+    await sharesApi.assert.statusIs(currentPolicy, 200);
+    const enabled = await request.patch(policyUrl, {
+      headers: adminHeaders,
+      data: { mode: "selected", ownerIds: [owner.userId], paused: false, version: (await currentPolicy.json()).version },
+    });
+    await sharesApi.assert.statusIs(enabled, 200);
 
     const headers = {
       authorization: `Bearer ${devToken({ userId: grantee.userId, scopes: capabilities })}`,

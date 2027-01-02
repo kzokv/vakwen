@@ -396,6 +396,18 @@ describe("ChatGptTransactionDraftWidget", () => {
     expect(document.body.textContent).toContain("Reconnect in ChatGPT and opt in during consent");
     expect(buttonByText("Post selected").disabled).toBe(true);
   });
+  it("[points draft]: funding revoked → retain payment and block posting", async () => {
+    const initial = buildMockTransactionDraftWidgetData();
+    initial.selectedRowIds = ["row-1"];
+    initial.permissions.canFund = false;
+    initial.rows[0]!.pointsFunding = { currency: "TWD", evidence: "USER_INSTRUCTION", cashAmount: 0 };
+    initial.mode = "post";
+    await act(async () => root.render(<ChatGptTransactionDraftWidget fallbackData={initial} />));
+    await flushEffects();
+    expect(buttonByText("Post selected").disabled).toBe(true);
+    expect(document.body.textContent).toContain("Reward funding is unavailable");
+  });
+
   it("[points draft]: reviewed cash and contribution → second explicit review click posts the exact selected-row digest", async () => {
     const initial = buildMockTransactionDraftWidgetData(); initial.selectedRowIds = ["row-1"];
     const canonical = selectedPreview(initial); Object.assign(canonical.rows[0]!, {

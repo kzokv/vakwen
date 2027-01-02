@@ -1,3 +1,4 @@
+import { checkPointsAccess, rewardFundingAccess } from "./rewardFunding.js";
 import type { DraftWarningCode } from "@vakwen/shared-types";
 import { normalizeAccountingTimestamp, normalizeExecutableAccountingTimestamp } from "./accountingTimestamp.js";
 import { tradePreviewReplayInput } from "./capitalReductionTradePreview.js";
@@ -291,6 +292,7 @@ function getCurrentQuantity(
 async function runPreflight(
   deps: McpDraftServiceDeps,
   candidates: DraftCandidateInput[],
+  affectedRows?: ReadonlySet<number>,
 ): Promise<PreflightResult> {
   assertNoRawSourcePayload(candidates);
   assertCandidateSourceMetadataCaps(candidates);
@@ -298,6 +300,10 @@ async function runPreflight(
     throw routeError(400, "mcp_invalid_candidate_count", "Draft candidate batches must contain 1 to 200 rows");
   }
   const { store } = await loadDraftStore(deps, candidates);
+  // Duplicate detection still needs the entire batch when editing just one row.
+  if (candidates.some(row => row.pointsFunding && (!affectedRows || affectedRows.has(row.rowNumber)))) {
+    await checkPointsAccess(deps.app.persistence, deps.requestContext.resolvedContext.portfolioContextUserId);
+  }
   const accountsById = new Map(store.accounts.map((account) => [account.id, account]));
   const accountsByName = new Map<string, typeof store.accounts>();
   for (const account of store.accounts) {
@@ -455,7 +461,7 @@ async function runPreflight(
       } else if (candidate.type === "BUY" && candidate.quantity && candidate.unitPrice) {
         try {
           payment = reviewDraftPurchase({ ...candidate, quantity: candidate.quantity, unitPrice: candidate.unitPrice },
-            account.id, priceCurrency, profile);
+            priceCurrency, profile);
           if (payment.grossMismatch) warnings.push(draftWarnings.gross_mismatch);
         } catch (error) {
           if (!(error instanceof RangeError || (error instanceof Error && "code" in error && error.code === "invalid_draft_payment"))) throw error;
@@ -706,9 +712,10 @@ export async function getTransactionDraftTemplate() {
 export async function preflightTransactionDraftCandidates(
   deps: McpDraftServiceDeps,
   input: DraftBatchMetadataInput & { candidates: DraftCandidateInput[] },
+  affectedRows?: ReadonlySet<number>,
 ) {
   ensureMetadataCaps(input);
-  const result = await runPreflight(deps, input.candidates);
+  const result = await runPreflight(deps, input.candidates, affectedRows);
   return {
     summary: {
       rowCount: input.candidates.length,
@@ -1115,7 +1122,7 @@ function buildPostingPreview(
     const payment = row.tradeType === "BUY" ? reviewDraftPurchase({
       ...draftPurchaseInput(row), quantity: row.quantity, unitPrice: row.unitPrice,
       commissionAmount: row.commissionAmount, taxAmount: row.taxAmount,
-    }, account.id, row.priceCurrency, profile) : undefined;
+    }, row.priceCurrency, profile) : undefined;
     const tradeValueAmount = payment?.effectiveGrossAmount ?? roundToDecimal(row.quantity * row.unitPrice, 2);
     const fees = payment
       ? { commissionAmount: payment.calculatedCommissionAmount, taxAmount: payment.calculatedTaxAmount }
@@ -1223,6 +1230,7 @@ function draftTimestampForBooking(row: AiTransactionDraftRowRecord): string | un
 async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTransactionDraftBatchAggregate, selectedRows: AiTransactionDraftRowRecord[], { issuePreviewProof = true } = {}) {
   const owner=aggregate.batch.ownerUserId;
   return deps.app.persistence.withTransactionWriteLock(owner,async writer => {
+    if (selectedRows.some(row => draftPurchaseInput(row).pointsFunding)) await checkPointsAccess(writer, owner);
     const accessDigest=await draftPostingAccessDigest(deps,!issuePreviewProof,writer);
     const before = structuredClone(await writer.loadStore(owner, {
       marketDataTickers: selectedRows.map(row => row.ticker!),
@@ -1234,7 +1242,7 @@ async function buildBoundDraftPosting(deps: McpDraftServiceDeps, aggregate: AiTr
     const ids=selectedRows.map(reservedDraftTradeId);
     for (const row of [...selectedRows].sort((a,b)=>a.rowNumber-b.rowNumber || a.id.localeCompare(b.id))) {
       const trade = buildTransactionRecord(draft, owner, {
-        ...confirmedDraftPurchase(draftPurchaseInput(row), row.accountId!),
+        ...confirmedDraftPurchase(draftPurchaseInput(row)),
         id: reservedDraftTradeId(row),
         accountId: row.accountId!,
         ticker: row.ticker!,
@@ -1373,8 +1381,11 @@ export async function getTransactionDraftBatchComponent(
   const lineageByTradeId = buildDeletedDraftLineageByTradeId(deletedDraftLineages);
   const lineageByRowId = buildDeletedDraftLineageByRowId(deletedDraftLineages);
   const settings = await deps.app.persistence.getAiConnectorPolicySettings();
-  const selectedRows = aggregate.rows.filter((row) => row.state === "ready");
-  const postingPreview = selectedRows.length > 0 ? (await buildBoundDraftPosting(deps,aggregate,selectedRows)).preview : null;
+  const canFund = await rewardFundingAccess(deps.app.persistence, aggregate.batch.ownerUserId)
+    .then(access => access.canFund, () => false);
+  const selectedRows = aggregate.rows.filter(row => row.state === "ready");
+  const blocked = !canFund && selectedRows.some(row => draftPurchaseInput(row).pointsFunding);
+  const postingPreview = !blocked && selectedRows.length > 0 ? (await buildBoundDraftPosting(deps,aggregate,selectedRows)).preview : null;
   const widget: ChatGptTransactionDraftWidgetDto = {
     mode: "review",
     title: "Review transaction draft rows",
@@ -1398,11 +1409,12 @@ export async function getTransactionDraftBatchComponent(
       rowMappingCount: countRowMappings(aggregate),
     },
     permissions: {
+      canFund,
       canEdit: canUseScope(deps, settings, "transaction_draft:edit", "update_transaction_draft_rows"),
       canArchive: canUseScope(deps, settings, "transaction_draft:archive", "archive_transaction_draft_batch"),
       canDelete: canUseScope(deps, settings, "transaction_draft:delete", "delete_unconfirmed_transaction_draft_batch"),
       canPost: aggregate.batch.status === "open"
-        && selectedRows.length > 0
+        && selectedRows.some(row => canFund || !draftPurchaseInput(row).pointsFunding)
         && canUseScope(deps, settings, "transaction:write", "post_transaction_draft_rows"),
       writeScopeGranted: deps.requestContext.auth.scopes.includes("transaction:write"),
       requiresWriteReconsent: settings.groupToggles.write && !deps.requestContext.auth.scopes.includes("transaction:write"),
@@ -1624,7 +1636,12 @@ export async function postTransactionDraftRows(
       record.result={outcome:"posted",batchId:aggregate.batch.id,batchVersion:aggregate.batch.version+1,postedRowIds,createdTransactionIds,remainingUnresolvedRowIds:aggregate.rows.filter(row=>!postedRowIds.includes(row.id)&&["needs_clarification","pending_validation","invalid","duplicate_blocked"].includes(row.state)).map(row=>row.id),confirmation:{selectedRowCount:selectedRows.length,totalRowsRequested:input.rowIds.length,typedPhraseRequired:confirmation.typedPhraseRequired,typedPhraseSatisfied:true,grossValueTwd:confirmation.grossValueTwd},deepLinkUrl:buildDeepLink(deps.app.appBaseUrl,aggregate.batch.id,aggregate.batch.ownerUserId),eventIds:[eventId],rowErrors:[]};
     }
     const confirmed = await deps.app.persistence.confirmAiTransactionDraftPosting({
-      authorize:async reader=>{if(await draftPostingAccessDigest(deps,true,reader)!==planned.accessDigest) throw routeError(403,"draft_access_changed","Draft posting authorization changed");},
+      authorize: async reader => {
+        if (await draftPostingAccessDigest(deps, true, reader) !== planned.accessDigest) {
+          throw routeError(403, "draft_access_changed", "Draft posting authorization changed");
+        }
+        if (selectedRows.some(row => draftPurchaseInput(row).pointsFunding)) await checkPointsAccess(reader, contextUserId);
+      },
       expectedAccountRevisions:planned.expectedAccountRevisions,
       ownerUserId: contextUserId,
       accounting: draftStore.accounting,
@@ -1795,7 +1812,8 @@ export async function updateTransactionDraftRows(
     const patch = patchById.get(current.id)?.patch;
     return patch ? applyDraftEdit(candidate, patch) : candidate;
   });
-  const preflight = await runPreflight(deps, nextCandidates);
+  const affected = new Set(aggregate.rows.filter(row => patchById.has(row.id)).map(row => row.rowNumber));
+  const preflight = await runPreflight(deps, nextCandidates, affected);
   const preflightByRowNumber = new Map(preflight.rows.map((row) => [row.rowNumber, row]));
 
   for (const current of aggregate.rows) {
@@ -1965,7 +1983,8 @@ export async function reincludeTransactionDraftRows(
     if (!rowIds.has(current.id)) return candidate;
     return { ...candidate, recordType: "trade" as const };
   });
-  const preflight = await runPreflight(deps, nextCandidates);
+  const affected = new Set(aggregate.rows.filter(row => rowIds.has(row.id)).map(row => row.rowNumber));
+  const preflight = await runPreflight(deps, nextCandidates, affected);
   const byRowNumber = new Map(preflight.rows.map((row) => [row.rowNumber, row]));
   for (const row of aggregate.rows) {
     if (!rowIds.has(row.id)) continue;

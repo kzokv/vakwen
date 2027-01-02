@@ -1,5 +1,6 @@
+import { setRewardFunding } from "./rewardFunding.js";
 import { randomUUID } from "node:crypto";
-import { expect, vi } from "vitest";
+import { expect } from "vitest";
 import type { SubmittedPointsFunding } from "@vakwen/shared-types";
 import type { buildApp } from "../../src/app.js";
 import { buildCurrencyWalletSnapshots } from "../../src/services/currencyWalletSnapshotBuilder.js";
@@ -12,7 +13,6 @@ import { rewardPurchaseFixture } from "./fixtures.js";
 type App = Awaited<ReturnType<typeof buildApp>>;
 const userId = "user-1";
 const ticker = "8477";
-const pauseEnvKey = "POINTS_PURCHASE_NEW_WRITES_PAUSED";
 
 // Replay persisted settlements with an independent FX gain as a regression control.
 async function verifyWalletGain(app: App, accountId: string, balance: number) {
@@ -25,7 +25,7 @@ async function verifyWalletGain(app: App, accountId: string, balance: number) {
   expect(snapshots.at(-1)).toMatchObject({ balanceNative: balance + 4000, realizedFxPnlLifetime: 2 });
 }
 
-export async function verifyPointsRollout(app: App) {
+export async function verifyPointsRollout(app: App, replica = app.persistence) {
   const { persistence } = app;
   await persistence.upsertInstruments(userId, [{ ticker, marketCode: "TW", type: "STOCK", name: "Synthetic rollout" }]);
   const load = () => persistence.loadStore(userId);
@@ -49,8 +49,8 @@ export async function verifyPointsRollout(app: App) {
     expect(mcp).toMatchObject(rest);
     return rest.totals;
   };
-  vi.stubEnv("POINTS_PURCHASE_ACCOUNT_IDS", accountId);
-  vi.stubEnv(pauseEnvKey, "false");
+  expect(await replica.getRewardFundingPolicy()).toMatchObject({ mode: "off", version: 0 });
+  await setRewardFunding(app.persistence);
   try {
     const { batch } = await createTransactionDraftBatch(deps, { candidates: [{ ...buy, rowNumber: 1, recordType: "trade",
       pointsFunding, purchaseMethod: "RECURRING", settlementDate: "2026-01-08", note: "Synthetic recurring order" }] });
@@ -67,9 +67,9 @@ export async function verifyPointsRollout(app: App) {
     const confirm = () => postTransactionDraftRows(deps, { batchId: batch.id, expectedBatchVersion: preview.batchVersion,
       rowIds: [row.id], expectedRowVersions: [{ rowId: row.id, expectedVersion: row.version }],
       capitalReductionDependencyDigest: preview.capitalReductionDependencyDigest, idempotencyKey: "synthetic-rollout" });
-    vi.stubEnv(pauseEnvKey, "true");
+    await setRewardFunding(replica, ["user-1"], true);
     await expect(confirm()).rejects.toMatchObject({ code: "points_paused" });
-    vi.stubEnv(pauseEnvKey, "false");
+    await setRewardFunding(app.persistence, ["user-1"], false);
     const posted = await confirm();
     expect(await confirm()).toEqual(posted);
     const fundedId = posted.createdTransactionIds[0]!;
@@ -131,7 +131,7 @@ export async function verifyPointsRollout(app: App) {
     await amend(rewardPurchaseFixture().pointsFunding);
     expect(await report()).toMatchObject([{ amount: 9900, unknownAmount: 1000, unallocatedAmount: 900,
       programs: [{ program: "A", amount: 6000 }, { program: "B", amount: 2000 }] }]);
-    vi.stubEnv(pauseEnvKey, "true");
+    await setRewardFunding(replica, ["user-1"], true);
     expect((await post("/portfolio/transactions", { ...buy, tradeDate: "2026-01-10", pointsFunding })).statusCode).toBe(403);
     await amend({ evidence: "BROKER_STATEMENT", currency: "TWD", redemptions: [
       { kind: "INDIVIDUAL", id: "a", amount: 600, program: "A" }, { kind: "INDIVIDUAL", id: "b", amount: 300, program: "B" },
@@ -150,5 +150,5 @@ export async function verifyPointsRollout(app: App) {
     expect(wallets.find(item => item.currency === "TWD")).toMatchObject({ balanceNative: opening + 1098, realizedFxPnlLifetime: 0 });
     await verifyWalletGain(app, accountId, opening + 1098);
     return { fundedId, cashId };
-  } finally { vi.unstubAllEnvs(); }
+  } finally { await setRewardFunding(replica, []); }
 }
