@@ -113,3 +113,19 @@ it("selected owner: add a new brokerage account → post a split purchase withou
   expect((await app.persistence.loadStore(other.userId)).accounting.facts.tradeEvents).toHaveLength(0);
   expect(await app.persistence.getRewardFundingPolicy()).toEqual(saved.json());
 });
+
+it("selected audience: inactive retained owner permits targeted revocation but cannot receive a new grant", async () => {
+  const { userId } = await app.persistence.resolveOrCreateUser("google", "retired", { email: "retired@example.test" });
+  const save = (ownerIds: string[], version: number, paused = false) =>
+    app.inject({ url, headers, method: "PATCH", payload: { ...selected, ownerIds, paused, version } });
+  expect((await save(["user-1", userId], 0)).statusCode).toBe(200);
+  await app.persistence.disableUser(userId, { actorUserId: "user-1" });
+  const reduced = await save([userId], 1);
+  expect(reduced.statusCode, reduced.body).toBe(200);
+  expect(await access()).toEqual({ canFund: false, canCorrect: false });
+  expect((await save([userId], 2, true)).statusCode).toBe(200);
+  expect((await save([userId], 3)).statusCode).toBe(400);
+  expect((await save([], 3)).statusCode).toBe(200);
+  expect((await save([userId], 4)).statusCode).toBe(400);
+  expect(await app.persistence.getRewardFundingPolicy()).toMatchObject({ ownerIds: [], version: 4 });
+});

@@ -10044,8 +10044,10 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     requireAdminRole(req);
     const { sessionUserId, ipAddress } = resolveAdminContext(req, app);
     const policy = rewardFundingSchema.parse(req.body);
-    // A retired identity in an existing audience must never prevent a pause or removal.
-    const retained = new Set(policy.paused ? (await app.persistence.getRewardFundingPolicy()).ownerIds : []);
+    // Validate grants and resumed access. A retired identity must not block a pause or removal.
+    const previous = await app.persistence.getRewardFundingPolicy();
+    const resuming = previous.paused && !policy.paused;
+    const retained = new Set(resuming ? [] : previous.ownerIds);
     const ids = policy.ownerIds.filter(id => !retained.has(id));
     const owners = await app.persistence.getAuthUsersByIds(ids);
     if (owners.length !== ids.length || owners.some(owner => owner.deletedAt || owner.deactivatedAt || owner.isDemo)) {
